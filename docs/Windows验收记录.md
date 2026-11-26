@@ -15,9 +15,9 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
-构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 54 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
+构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 55 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
-已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,484,945 字节（291.33 MiB）。SHA-256 为 `9B54AD584ED98973F484EDEF06AF7706292C2C2DCCE06B33EED1C08FE37796F9`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、随行附件导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,509,640 字节（291.36 MiB）。SHA-256 为 `A8B95B729FBA4A23806509B559CC411692F7A0AAC119017F088C1CA116A62B64`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、随行附件导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -52,7 +52,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | A21 | 部分 | 核心导入含 PDF、GIF、Markdown、其他二进制的目录，核对逻辑层级及关联，移走原文件后仍可预览、另存并核对字节。原生拖放待复测。 |
 | A22 | 通过 | 同散列的独立附件共用一个物理位置，与各自的关系随包往返。解除方向一的关联后重新打开，方向二的关联和可用状态保持，另存字节一致。 |
 | A23 | 通过 | `data_consistency.rs` 验证 pending、available 和 fault 及匹配散列修复，修复后备份还原通过。 |
-| A24 | 部分 | 核心已验证 GIF、Markdown、PDF、WAV 和通用二进制文件及另存字节。系统打开入口使用扩展名受控、与原资产散列一致的副本。PDF 和 WAV 副本可用，脚本及伪装的二进制头被拒绝，编辑副本后原资产仍可用。无窗口联动验证按钮请求的附件 ID，实际另存的 WAV 与来源一致。Windows 实际启动关联程序待复测。 |
+| A24 | 部分 | 核心已验证 GIF、Markdown、PDF、WAV 和通用二进制文件及另存字节。Windows 宿主实测内置 PDF 的两页栅格内容与比例，以及损坏文件和越界页码的处理。系统打开入口使用扩展名受控、散列一致的副本，脚本及伪装的二进制头被拒绝。无窗口联动检查了 PDF 翻页、跳转、放大、失败提示，实际另存 PDF、WAV 的字节与来源一致。Windows 实际启动关联程序待复测。 |
 | A25 | 通过 | 正向 8 分与负向 8 分等权得 5 分。范围、权重和归一化使用同一 Rust 业务逻辑。 |
 | A26 | 通过 | 缺失的正权重维度保留未知，部分分和覆盖率单独计算。不同模板版本禁止直接排名，映射后持有原快照。 |
 | A27 | 通过 | 同一方向的当前分为 5，选题从未选评估到选择 9 分后方向仍为 5。方向和选题统计独立，AI 新增候选不覆盖原当前评分。 |
@@ -113,6 +113,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | rusqlite，zip | 0.43.0，8.6.0 | MIT |
 | clap | 4.6.9 | MIT OR Apache-2.0 |
 | notify | 8.2.1 | CC0-1.0 |
+| windows | 0.62.2 | MIT OR Apache-2.0 |
 | React，React DOM，Vite | 19.2.7，19.2.7，7.3.2 | MIT |
 | react-markdown，KaTeX | 10.1.0，0.16.45 | MIT |
 | lucide-react | 0.577.0 | ISC |
@@ -149,4 +150,6 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 
 评估筛选、比较对象和导出范围可保存为本机预设。生产前端在无窗口 Chromium 中连接发行版 CLI，退出浏览器并使用原测试配置重启后恢复筛选及比较对象，切换工作区后只显示对应预设，并实际导出 ZIP 核对根对象。归档唯一预设根对象后，预览与导出保持禁用，直到重新选定有效范围。导出窗口提供完整数据包、AI 调研包、科研报告、参考文献及附件资料五种内置配置。
 
-内置 PDF 阅读器尚未交付，PDF 可手动通过系统关联程序打开。安装包采用 NSIS，包含 WebView2 离线安装程序。
+常见 PDF 可从文献和研究对象的附件详情逐页预览。Windows 宿主通过本地接口将已核对散列的 PDF 页面转换成 PNG，预览只传输页面图像，源工作区修订和附件散列保持一致。超过 64 MiB 或无法由本地接口渲染的 PDF 可手动通过系统关联程序打开。安装包采用 NSIS，包含 WebView2 离线安装程序。
+
+P1 中仍待实现离线 HTML 报告和 BibTeX/RIS 文献交换。评估比较目前使用表格，雷达图、条形图和排名变化仍待实现。

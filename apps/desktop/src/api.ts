@@ -147,6 +147,9 @@ export function openResearchLink(url: string) {
 export function openAssociatedAttachment(token: string, id: string) {
   return invoke<void>("open_associated_attachment", { token, id });
 }
+export function previewPdfPage(token: string, id: string, page: number) {
+  return invoke<{page_count: number; data_url: string}>("preview_pdf_page", { token, id, page });
+}
 
 export function errorText(error: unknown) {
   if (typeof error === "object" && error !== null && "message" in error) {

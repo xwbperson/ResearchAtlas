@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod pdf_preview;
+
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
     Error, ExportFormat, ExportRequest, ExportScope, PackageLimits, RepairOptions, RepairPlan,
@@ -969,6 +971,19 @@ async fn open_associated_attachment(
 }
 
 #[tauri::command]
+async fn preview_pdf_page(
+    state: State<'_, Session>,
+    token: Uuid,
+    id: Uuid,
+    page: u32,
+) -> Result<pdf_preview::PdfPreview> {
+    let workspace = state.selected(token)?;
+    let result = worker(move || pdf_preview::render(&workspace, id, page)).await;
+    state.selected(token)?;
+    result
+}
+
+#[tauri::command]
 async fn save_map_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<bool> {
     let header = |name: &str| {
         request
@@ -1137,6 +1152,7 @@ fn main() {
             set_attachment_drop_target,
             open_research_link,
             open_associated_attachment,
+            preview_pdf_page,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run ResearchAtlas");

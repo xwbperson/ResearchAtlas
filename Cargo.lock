@@ -3131,7 +3131,9 @@ dependencies = [
 name = "research-atlas"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "notify",
+ "png",
  "research-core",
  "serde",
  "serde_json",
@@ -3140,6 +3142,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tempfile",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

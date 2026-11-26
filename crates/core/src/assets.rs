@@ -215,6 +215,34 @@ impl Workspace {
         self.read(|db, _| info_for_attachment(self, db, &require_record(db, id)?))
     }
 
+    pub fn verified_pdf_attachment(&self, id: Uuid) -> Result<Vec<u8>> {
+        const MAX_BYTES: u64 = 64 * 1024 * 1024;
+        self.read(|db, _| {
+            let asset = info_for_attachment(self, db, &require_record(db, id)?)?;
+            if asset.availability != "available" {
+                return Err(Error::new("ASSET_UNAVAILABLE", "附件字节当前不可用"));
+            }
+            let size = asset.size_bytes as u64;
+            if size > MAX_BYTES {
+                return Err(Error::new(
+                    "FILE_TOO_LARGE",
+                    "PDF 超过 64 MiB，请使用系统程序打开",
+                ));
+            }
+            let mut bytes = Vec::with_capacity(size as usize);
+            fs::File::open(self.resolve(&asset.relative_path)?)?
+                .take(size + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != size || crate::journal::digest(&bytes) != asset.sha256 {
+                return Err(Error::new("ASSET_FAULT", "预览时附件字节发生变化"));
+            }
+            if !bytes.starts_with(b"%PDF-") {
+                return Err(Error::new("INVALID_INPUT", "请选择 PDF 附件"));
+            }
+            Ok(bytes)
+        })
+    }
+
     pub fn attachment_preview(&self, id: Uuid) -> Result<Value> {
         self.read(|db,_|{
             let record=require_record(db,id)?;

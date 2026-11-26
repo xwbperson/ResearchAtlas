@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowUpRight, Download, FileText, Link2Off, Paperclip, Plus, Save } from "lucide-react";
-import { errorText, field, label, openAssociatedAttachment, openResearchLink, request, saveAttachment, type BatchResult, type Item, type List } from "./api";
+import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
 
@@ -55,6 +55,7 @@ export function AttachmentPreview({token,item,link,onClose,onChanged}: {
   return <Modal title={name.trim()||label(item)} wide onClose={onClose}>
     {preview?.format==="image"&&preview.data_url&&<img className="attachment-image" alt={label(item)} src={preview.data_url}/>}
     {preview?.format==="text"&&<pre className="attachment-text">{preview.text}</pre>}
+    {preview?.format==="pdf"&&<PdfReader key={token+item.id} token={token} id={item.id}/>}
     {preview?.system_open&&<Button icon={ArrowUpRight} onClick={()=>void openAssociatedAttachment(token,item.id).catch(error=>setFailure(errorText(error)))}>
       {preview.format==="pdf"?"用系统程序打开 PDF":"用系统程序打开副本"}</Button>}
     {preview?.format==="pending"&&<Status state="pending">附件待补齐字节</Status>}
@@ -76,6 +77,51 @@ export function AttachmentPreview({token,item,link,onClose,onChanged}: {
     </div>
     {unlink&&link&&<UnlinkDialog token={token} link={link} onClose={()=>setUnlink(false)} onChanged={()=>{onChanged?.();onClose();}}/>}
   </Modal>;
+}
+
+function PdfReader({token,id}: {token:string; id:string}) {
+  const [page,setPage]=useState(1);
+  const [pageNumber,setPageNumber]=useState("1");
+  const [pageCount,setPageCount]=useState(0);
+  const [source,setSource]=useState("");
+  const [failure,setFailure]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [fullWidth,setFullWidth]=useState(false);
+
+  useEffect(()=>{
+    let active=true;
+    void previewPdfPage(token,id,page).then(result=>{
+      if(active){setPageCount(result.page_count);setSource(result.data_url);}
+    }).catch(error=>{if(active)setFailure(errorText(error));})
+      .finally(()=>{if(active)setLoading(false);});
+    return()=>{active=false;};
+  },[token,id,page]);
+
+  function goTo(next:number) {
+    if(!Number.isInteger(next)||next<1||next>pageCount) return;
+    setPageNumber(String(next));
+    if(next===page) return;
+    setFailure("");setSource("");setLoading(true);setPage(next);
+  }
+  const validJump=Number.isInteger(Number(pageNumber))&&Number(pageNumber)>=1&&Number(pageNumber)<=pageCount;
+
+  return <section aria-label="PDF 预览">
+    {pageCount>0&&<div className="pdf-toolbar">
+      <Button disabled={loading||page<=1} onClick={()=>goTo(page-1)}>上一页</Button>
+      <label>页码<input aria-label="PDF 页码" type="number" min={1} max={pageCount} step={1} value={pageNumber}
+        disabled={loading} onChange={event=>setPageNumber(event.target.value)}
+        onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();goTo(Number(pageNumber));}}}/></label>
+      <span className="muted">共 {pageCount} 页</span>
+      <Button disabled={loading||!validJump||Number(pageNumber)===page} onClick={()=>goTo(Number(pageNumber))}>跳转</Button>
+      <Button disabled={loading||page>=pageCount} onClick={()=>goTo(page+1)}>下一页</Button>
+      <Button aria-pressed={fullWidth} onClick={()=>setFullWidth(value=>!value)}>{fullWidth?"适应宽度":"放大阅读"}</Button>
+    </div>}
+    {loading&&<p role="status" className="muted">正在渲染 PDF 第 {page} 页</p>}
+    {source&&<div key={page} className={fullWidth?"pdf-sheet pdf-sheet-full":"pdf-sheet"} tabIndex={0} aria-label={`PDF 第 ${page} 页滚动区域`}>
+      <img alt={`PDF 第 ${page} 页，共 ${pageCount} 页`} src={source}/>
+    </div>}
+    {failure&&<p role="alert" className="form-error">{failure}</p>}
+  </section>;
 }
 
 export function ReferenceView({token,item,link,onClose,onChanged}:{

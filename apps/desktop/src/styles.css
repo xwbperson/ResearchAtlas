@@ -419,6 +419,12 @@ kbd {
 .changes h3 { padding:5px 0; }
 .attachment-image { display:block; max-width:100%; max-height:43vh; margin:8px auto; object-fit:contain; }
 .attachment-text { max-height:43vh; overflow:auto; white-space:pre-wrap; padding:9px; background:var(--layer); }
+.pdf-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+.modal .pdf-toolbar label { flex-direction:row; align-items:center; margin:0; }
+.modal .pdf-toolbar input { width:5.2em; }
+.pdf-sheet { max-height:52vh; overflow:auto; margin-bottom:10px; padding:8px; background:var(--layer); border:1px solid var(--line); }
+.pdf-sheet img { display:block; max-width:100%; height:auto; margin:0 auto; }
+.pdf-sheet-full img { max-width:none; }
 .record-detail-button { min-width:0;flex:1;text-align:left;border:0;background:transparent;
   color:var(--accent);padding:6px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .record-detail-button:hover { text-decoration:underline; }
