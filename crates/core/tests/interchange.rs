@@ -1,6 +1,6 @@
 use research_core::{
-    ExportFormat, ExportRequest, ExportScope, ImportRequest, Kind, PackageLimits, RecordQuery,
-    Workspace,
+    AttachmentAdd, ExportFormat, ExportRequest, ExportScope, ImportRequest, Kind, PackageLimits,
+    RecordQuery, Workspace,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -121,6 +121,192 @@ fn reading_reports_keep_markdown_and_export_relative_verified_attachments() {
             .contains(&format!("[材料](#attachment-{})", attachment.id))
     );
     assert_eq!(workspace.info().unwrap().workspace_revision, revision);
+}
+
+#[test]
+fn html_report_keeps_scoped_content_and_attachment_links_safe_and_portable() {
+    use std::fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "离线阅读").unwrap();
+    apply(&workspace, serde_json::from_value(json!({
+        "path": fixture("方向快照往返示例"), "adopt_current_evaluation": true, "adopt_content_template": true
+    })).unwrap());
+    let first = |kind| {
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(kind),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let direction = first(Kind::Category);
+    let reference = first(Kind::Reference);
+    let source = temporary.path().join("示意.gif");
+    let html_asset = temporary.path().join("原始网页.html");
+    let html_bytes = b"<title>original attachment</title><script>window.reportCheck=true</script>";
+    let bytes = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    fs::write(&source, bytes).unwrap();
+    fs::write(&html_asset, html_bytes).unwrap();
+    let uploaded = workspace
+        .add_attachments(
+            Uuid::new_v4(),
+            AttachmentAdd {
+                paths: vec![source.clone(), html_asset.clone()],
+                owner_id: Some(direction.id),
+                expect_revision: None,
+                folder_id: None,
+            },
+        )
+        .unwrap();
+    let image = uploaded["data"]["results"][0]["id"].as_str().unwrap();
+    let copied_html = uploaded["data"]["results"][1]["id"].as_str().unwrap();
+    fs::remove_file(source).unwrap();
+    fs::remove_file(html_asset).unwrap();
+    let sections = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let section = sections
+        .iter()
+        .find(|row| row.fields["personal"] != true)
+        .unwrap();
+    let topic = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{
+        "action":"create","kind":"topic","id":topic,"fields":{"title":"同范围选题","direction_id":direction.id}
+    }]})).unwrap();
+    let private = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|row| row.fields["personal"] == true)
+        .unwrap();
+    let body = format!(
+        r#"研究正文
+
+| 数据 | 值 |
+| --- | --- |
+| 温度 | 20 |
+
+![本地图](attachment:{image})
+
+[图像下载](attachment:{image})
+
+[网页原件](attachment:{copied_html})
+
+<ref:{}>
+
+[论文来源](https://example.invalid/report?x=1&y=2)
+
+![远程替代文字](https://example.invalid/image.png)
+
+<script>window.reportCheck = true</script>
+
+<iframe src="https://example.invalid/embed"></iframe>
+
+[脚本格式文本](javascript:reportCheck)
+
+[绝对路径文本](file:///C:/temp/example.txt)
+
+[上级路径文本](../example.txt)
+
+[伪造锚点文本](#missing)
+"#,
+        reference.id
+    );
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":section.id,"expect_revision":section.revision,"expect_body_hash":section.body_hash,"body":body},
+        {"action":"update","id":private.id,"expect_revision":private.revision,"expect_body_hash":private.body_hash,"body":"仅个人可见的验收字串"}
+    ]})).unwrap();
+    let before = workspace.info().unwrap();
+    let path = temporary.path().join("无线 # 报告.html");
+    let request = ExportRequest {
+        path: path.clone(),
+        format: ExportFormat::Html,
+        scope: ExportScope {
+            title: Some("研究 <离线> & \"中文\"".into()),
+            roots: vec![direction.id],
+            ..Default::default()
+        },
+        limits: PackageLimits::default(),
+    };
+    let result = workspace.export_data(request.clone()).unwrap();
+    let output = fs::read_to_string(&path).unwrap();
+    assert_eq!(result["format"], "html");
+    assert!(output.contains("<title>研究 &lt;离线&gt; &amp; &quot;中文&quot;</title>"));
+    assert!(output.contains("<nav aria-label=\"报告目录\">"));
+    assert!(output.contains(&format!("href=\"#category-{}\"", direction.id)));
+    assert!(output.contains(&format!("<section id=\"reference-{}\"", reference.id)));
+    assert!(output.contains(&format!("href=\"#reference-{}\"", reference.id)));
+    assert!(output.contains("<td>温度</td>"));
+    assert!(output.contains("当前评分 6.00 / 10"));
+    assert!(output.contains("href=\"https://example.invalid/report?x=1&amp;y=2\""));
+    assert!(output.contains("远程替代文字"));
+    assert!(output.contains("&lt;script&gt;window.reportCheck"));
+    assert!(!output.contains("<script"));
+    assert!(!output.contains("<iframe"));
+    assert!(!output.contains("<img src=\"https://"));
+    assert!(!output.contains("href=\"javascript:"));
+    assert!(!output.contains("href=\"file:"));
+    assert!(!output.contains("href=\"../"));
+    assert!(!output.contains("href=\"#missing"));
+    assert!(!output.contains("仅个人可见的验收字串"));
+    let companion = temporary.path().join("无线 # 报告.html.assets");
+    let stored_html = fs::read_dir(&companion)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "html"))
+        .unwrap();
+    assert_eq!(fs::read(&stored_html).unwrap(), html_bytes);
+    let stored_name = stored_html.file_name().unwrap().to_string_lossy();
+    assert!(output.contains(&format!("网页原件（随行文件 <code>{stored_name}</code>）")));
+    assert!(!output.contains(&format!(".html.assets/{stored_name}\"")));
+    let copied = fs::read_dir(&companion)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "gif"))
+        .unwrap();
+    assert_eq!(fs::read(&copied).unwrap(), bytes);
+    let uri = format!(
+        "%E6%97%A0%E7%BA%BF%20%23%20%E6%8A%A5%E5%91%8A.html.assets/{}",
+        copied.file_name().unwrap().display()
+    );
+    assert!(output.contains(&format!("<img src=\"{uri}\" alt=\"本地图\"")));
+    assert_eq!(output.matches("<img ").count(), 1);
+    assert!(output.contains(&format!("<a download href=\"{uri}\">图像下载</a>")));
+    assert_eq!(
+        workspace.export_data(request.clone()).unwrap_err().code,
+        "OUTPUT_EXISTS"
+    );
+
+    let without = temporary.path().join("无附件.html");
+    let result = workspace
+        .export_data(ExportRequest {
+            path: without.clone(),
+            scope: ExportScope {
+                asset_bytes: false,
+                ..request.scope.clone()
+            },
+            ..request
+        })
+        .unwrap();
+    let compact = fs::read_to_string(&without).unwrap();
+    assert!(result["attachment_directory"].is_null());
+    assert!(!temporary.path().join("无附件.html.assets").exists());
+    assert!(compact.contains(&format!("href=\"#attachment-{image}\"")));
+    assert!(!compact.contains("<img "));
+    assert_eq!(workspace.info().unwrap(), before);
 }
 
 #[test]

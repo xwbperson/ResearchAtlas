@@ -84,7 +84,7 @@ export interface ResearchTask {
   output_path: string | null;
   returns: string[];
 }
-export type ExportFormat = "zip" | "directory" | "markdown" | "json" | "csv";
+export type ExportFormat = "zip" | "directory" | "markdown" | "html" | "json" | "csv";
 export interface PackageLimits { entries: number; single_bytes: number; total_bytes: number; compression_ratio: number; records: number }
 export const DEFAULT_PACKAGE_LIMITS: PackageLimits = { entries: 250000, single_bytes: 2 * 1024 ** 3, total_bytes: 10 * 1024 ** 3, compression_ratio: 1000, records: 250000 };
 

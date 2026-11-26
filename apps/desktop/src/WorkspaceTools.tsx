@@ -5,7 +5,8 @@ import { Button, Modal, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
 
 const FORMATS: Array<[ExportFormat, string]> = [
-  ["zip", "标准 ZIP 数据包"], ["directory", "标准目录包"], ["markdown", "Markdown 报告"], ["json", "JSON 记录"], ["csv", "CSV 清单"],
+  ["zip", "标准 ZIP 数据包"], ["directory", "标准目录包"], ["markdown", "Markdown 报告"],
+  ["html", "离线 HTML 报告"], ["json", "JSON 记录"], ["csv", "CSV 清单"],
 ];
 
 const EXPORT_FLAGS = [
@@ -145,7 +146,8 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
     <div className="export-options">{EXPORT_FLAGS.map(([key, title]) => (
       <label className="check-field" key={key}><input type="checkbox" checked={flags[key]}
         disabled={busy || (key === "asset_bytes" && !flags.attachments)
-          || (key === "evaluation_details" && (!flags.evaluations || format !== "markdown" && format !== "csv"))}
+          || (key === "evaluation_details" && (!flags.evaluations
+            || (format !== "markdown" && format !== "html" && format !== "csv")))}
         onChange={event => { setFlags(previous => ({...previous, [key]:event.target.checked})); invalidate(); }}/>{title}</label>
     ))}</div>
     {exchange && <PackageLimitFields limits={limits} disabled={busy} onChange={value => { setLimits(value); invalidate(); }}/>}

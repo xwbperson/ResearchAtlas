@@ -15,9 +15,9 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
-构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 55 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
+构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 56 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
-已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,509,640 字节（291.36 MiB）。SHA-256 为 `A8B95B729FBA4A23806509B559CC411692F7A0AAC119017F088C1CA116A62B64`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、随行附件导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,725,967 字节（291.56 MiB）。SHA-256 为 `1434CC40F3811052B0E46BD1519017327691894B0D44FFD9759FDE6C8F1C5C5D`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、Markdown 和 HTML 报告导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -81,7 +81,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | A50 | 通过 | 对普通正文写入和官方快照导入均在写日志后、首文件后、DB 提交前后注入失败。重开得到完整旧库或新库，已提交导入重放返回原结果。 |
 | A51 | 通过 | 软删除整枝后撤销并恢复父子关系。最新批次的历史正文可恢复，更早的批次因后续修订被拒绝。 |
 | A52 | 通过 | 完整备份在空目录还原身份、历史、正文、附件、模板、持久任务和当前 6 分。篡改正文且改写归档清单后，因与数据库散列不符被拒绝。实际 Windows 归档已开始写入时保存外部正文，备份以 `FILE_CHANGED` 中止且未发布，外部新正文和原登记散列均可核对，同步后通过 doctor。 |
-| A53 | 通过 | Windows 阅读页对照恶意脚本、远程图片和 `file:` 链接的合成测试。脚本未生效，远程图片仅显示替代文字，本机路径仅显示纯文字。原生路径校验另有测试。 |
+| A53 | 通过 | Windows 阅读页对照恶意脚本、远程图片和 `file:` 链接的合成测试。脚本未生效，远程图片仅显示替代文字，本机路径仅显示纯文字。离线 HTML 报告另测原始标签、脚本链接、任意文件路径和 HTML 附件处理。 |
 | A54 | 部分 | 安装脚本用不可达的 WebView2 代理检查启动。生产前端在无窗口浏览器仅开放环回资源，连接真实发行版 CLI 完成新建、导入、中文搜索、6 分评估读取、ZIP 导出和重开，未发起外部请求。整机断网后的原生桌面流程待实测。 |
 | A55 | 通过 | 当前 Windows 发布包安装后桌面宿主及 WebView2 初始化，随包 CLI 完成测试业务。卸载后 EXE 移除，工作区清单和数据库散列一致，并可重新读取相同工作区 ID。 |
 | A56 | 通过 | 目标由来源快照创建且板块 ID、revision、正文散列相同。五类包预览及提交均拒绝跨区更新，包括排除更新记录的情况。缺来源身份不能用目标提示替代。原区合法更新、跨区显式快照合并通过。 |
@@ -114,6 +114,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | clap | 4.6.9 | MIT OR Apache-2.0 |
 | notify | 8.2.1 | CC0-1.0 |
 | windows | 0.62.2 | MIT OR Apache-2.0 |
+| pulldown-cmark | 0.13.6 | MIT |
 | React，React DOM，Vite | 19.2.7，19.2.7，7.3.2 | MIT |
 | react-markdown，KaTeX | 10.1.0，0.16.45 | MIT |
 | lucide-react | 0.577.0 | ISC |
@@ -152,4 +153,6 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 
 常见 PDF 可从文献和研究对象的附件详情逐页预览。Windows 宿主通过本地接口将已核对散列的 PDF 页面转换成 PNG，预览只传输页面图像，源工作区修订和附件散列保持一致。超过 64 MiB 或无法由本地接口渲染的 PDF 可手动通过系统关联程序打开。安装包采用 NSIS，包含 WebView2 离线安装程序。
 
-P1 中仍待实现离线 HTML 报告和 BibTeX/RIS 文献交换。评估比较目前使用表格，雷达图、条形图和排名变化仍待实现。
+从生产前端选择单个方向并调用 CLI 实际导出离线 HTML。将中文文件名的报告与附件目录一并移到新位置，在关闭网络请求的 Chromium 中通过 `file:` 打开，核对目录跳转、Markdown 表格、6 分评分、本地图像、附件链接及文件散列，读取报告时未发起 HTTP 请求。核心另测私有笔记省略、危险链接转换为文本、HTML 附件保留字节和输出冲突保护。
+
+P1 中仍待实现 BibTeX/RIS 文献交换。评估比较目前使用表格，雷达图、条形图和排名变化仍待实现。

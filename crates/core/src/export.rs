@@ -6,6 +6,7 @@ use crate::package::{
     RECORDS_BYTES, WireRef, check_decoded_size,
 };
 use crate::records::{field_id, record_page, required_string};
+use crate::report_html::{HtmlSection, render_html};
 use crate::templates::{Template, template_by_version};
 use crate::workspace::now;
 use crate::{Error, Fields, Kind, Record, RecordQuery, Result, Workspace};
@@ -24,6 +25,7 @@ pub enum ExportFormat {
     Zip,
     Directory,
     Markdown,
+    Html,
     Json,
     Csv,
 }
@@ -126,10 +128,10 @@ impl Workspace {
     pub fn export_data(&self, request: ExportRequest) -> Result<Value> {
         let output = outside_workspace(self, &request.path)?;
         self.read(|db, workspace| {
-            let reader_output = matches!(request.format, ExportFormat::Markdown | ExportFormat::Json | ExportFormat::Csv);
+            let reader_output = matches!(request.format, ExportFormat::Markdown | ExportFormat::Html | ExportFormat::Json | ExportFormat::Csv);
             let data = gather(self, db, workspace.workspace_id, &workspace.name, &request.scope, reader_output)?;
-            if request.format == ExportFormat::Markdown {
-                return export_markdown(data, &output);
+            if matches!(request.format, ExportFormat::Markdown | ExportFormat::Html) {
+                return export_reading_report(data, &output, request.format);
             }
             if reader_output {
                 let bytes = match request.format {
@@ -756,15 +758,21 @@ fn local_title_path(records: &BTreeMap<Uuid, Record>, record: &Record) -> String
     found.join(" / ")
 }
 
-fn export_markdown(mut data: ExportData, output: &Path) -> Result<Value> {
+fn export_reading_report(
+    mut data: ExportData,
+    output: &Path,
+    format: ExportFormat,
+) -> Result<Value> {
     let mut filenames = BTreeMap::new();
     let mut links = HashMap::new();
-    let stem = output
-        .file_stem()
-        .and_then(|part| part.to_str())
-        .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "报告需要合法文件名"))?;
-    let companion = output.with_file_name(format!("{stem}.assets"));
-    let companion_uri = uri_segment(&format!("{stem}.assets"));
+    let companion_name = match format {
+        ExportFormat::Html => output.file_name(),
+        _ => output.file_stem(),
+    }
+    .and_then(|part| part.to_str())
+    .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "报告需要合法文件名"))?;
+    let companion = output.with_file_name(format!("{companion_name}.assets"));
+    let companion_uri = uri_segment(&format!("{companion_name}.assets"));
     for row in &data.report {
         let record = &row.record;
         if record.kind != Kind::Attachment {
@@ -791,7 +799,10 @@ fn export_markdown(mut data: ExportData, output: &Path) -> Result<Value> {
         });
         links.insert(record.id, format!("{companion_uri}/{filename}"));
     }
-    let report = markdown_report(&data, &links)?;
+    let report = match format {
+        ExportFormat::Html => html_report(&data, &links)?,
+        _ => markdown_report(&data, &links)?,
+    };
     let entry = BundleEntry::bytes("report", report.into_bytes());
     let assets = filenames
         .into_iter()
@@ -811,7 +822,7 @@ fn export_markdown(mut data: ExportData, output: &Path) -> Result<Value> {
         companion.as_deref().map(|path| (path, assets.as_slice())),
     )?;
     Ok(
-        json!({"path": output, "format": ExportFormat::Markdown, "size_bytes": entry.size,
+        json!({"path": output, "format": format, "size_bytes": entry.size,
         "sha256": entry.sha256, "records": data.included.len(), "omitted": data.manifest.omitted,
         "attachment_directory": companion, "attachment_files": assets.len()}),
     )
@@ -830,28 +841,30 @@ fn uri_segment(name: &str) -> String {
     encoded
 }
 
-fn markdown_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<String> {
-    let mut text = format!("# {}\n\n", data.manifest.title.replace(['\r', '\n'], " "));
-    let records: HashMap<_, _> = data
-        .report
-        .iter()
-        .map(|row| (row.record.id, &row.record))
-        .collect();
+fn ordered_report_rows(data: &ExportData) -> Vec<&ReportRecord> {
     let mut rows = data
         .report
         .iter()
         .filter(|row| {
-            !matches!(
-                row.record.kind,
-                Kind::Relation | Kind::Evaluation | Kind::AttachmentFolder
-            )
+            !row.record.title().is_empty()
+                && !matches!(
+                    row.record.kind,
+                    Kind::Relation | Kind::Evaluation | Kind::AttachmentFolder
+                )
         })
         .collect::<Vec<_>>();
     rows.sort_by_cached_key(|row| (row.path.clone(), row.record.id));
-    for row in rows {
-        if row.record.title().is_empty() {
-            continue;
-        }
+    rows
+}
+
+fn markdown_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<String> {
+    let mut text = format!("# {}\n\n", data.manifest.title.replace(['\r', '\n'], " "));
+    let records = data
+        .report
+        .iter()
+        .map(|row| (row.record.id, &row.record))
+        .collect();
+    for row in ordered_report_rows(data) {
         let record = &row.record;
         if matches!(record.kind, Kind::Reference | Kind::Attachment) {
             text.push_str(&format!(
@@ -861,57 +874,95 @@ fn markdown_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<S
             ));
         }
         text.push_str(&format!("## {}\n\n", row.path.replace(['\r', '\n'], " ")));
-        if let Some(summary) = row
-            .record
-            .fields
-            .get("summary")
-            .or_else(|| row.record.fields.get("note"))
-            .and_then(Value::as_str)
-        {
-            text.push_str(summary);
-            text.push_str("\n\n");
+        text.push_str(&report_row_content(
+            row,
+            &records,
+            links,
+            data.evaluation_details,
+        )?);
+    }
+    Ok(text)
+}
+
+fn html_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<String> {
+    let records = data
+        .report
+        .iter()
+        .map(|row| (row.record.id, &row.record))
+        .collect();
+    let sections = ordered_report_rows(data)
+        .into_iter()
+        .map(|row| {
+            Ok(HtmlSection {
+                id: format!("{}-{}", row.record.kind.name(), row.record.id),
+                title: &row.path,
+                markdown: report_row_content(row, &records, links, data.evaluation_details)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(render_html(
+        &data.manifest.title,
+        &sections,
+        links.values().map(String::as_str).collect(),
+    ))
+}
+
+fn report_row_content(
+    row: &ReportRecord,
+    records: &HashMap<Uuid, &Record>,
+    links: &HashMap<Uuid, String>,
+    include_evaluation_details: bool,
+) -> Result<String> {
+    let mut text = String::new();
+    let record = &row.record;
+    if let Some(summary) = row
+        .record
+        .fields
+        .get("summary")
+        .or_else(|| row.record.fields.get("note"))
+        .and_then(Value::as_str)
+    {
+        text.push_str(summary);
+        text.push_str("\n\n");
+    }
+    if let Some(doi) = row.record.fields.get("doi").and_then(Value::as_str) {
+        text.push_str(&format!("DOI {doi}\n\n"));
+    }
+    if let Some(evaluation) = record
+        .identifier("current_evaluation_id")?
+        .and_then(|id| records.get(&id))
+    {
+        let summary = crate::evaluation::evaluation_summary(&evaluation.fields)?;
+        match summary.score {
+            Some(score) => text.push_str(&format!("当前评分 {score:.2} / 10\n\n")),
+            None => text.push_str("当前评分未完成\n\n"),
         }
-        if let Some(doi) = row.record.fields.get("doi").and_then(Value::as_str) {
-            text.push_str(&format!("DOI {doi}\n\n"));
-        }
-        if let Some(evaluation) = record
-            .identifier("current_evaluation_id")?
-            .and_then(|id| records.get(&id))
-        {
-            let summary = crate::evaluation::evaluation_summary(&evaluation.fields)?;
-            match summary.score {
-                Some(score) => text.push_str(&format!("当前评分 {score:.2} / 10\n\n")),
-                None => text.push_str("当前评分未完成\n\n"),
-            }
-            if data.evaluation_details {
-                for detail in evaluation_details(evaluation, &records) {
-                    text.push_str("- ");
-                    text.push_str(&detail);
-                    text.push('\n');
-                }
+        if include_evaluation_details {
+            for detail in evaluation_details(evaluation, records) {
+                text.push_str("- ");
+                text.push_str(&detail);
                 text.push('\n');
-                if let Some(conclusion) =
-                    evaluation.fields.get("conclusion").and_then(Value::as_str)
-                {
-                    text.push_str(conclusion);
-                    text.push_str("\n\n");
-                }
+            }
+            text.push('\n');
+            if let Some(conclusion) = evaluation.fields.get("conclusion").and_then(Value::as_str) {
+                text.push_str(conclusion);
+                text.push_str("\n\n");
             }
         }
-        if record.kind == Kind::Attachment {
-            match links.get(&record.id) {
-                Some(path) => text.push_str(&format!("[附件文件](<{path}>)\n\n")),
-                None => text.push_str("本报告未附附件文件。\n\n"),
-            }
+    }
+    if record.kind == Kind::Attachment {
+        match links.get(&record.id) {
+            Some(path) => text.push_str(&format!("[附件文件](<{path}>)\n\n")),
+            None => text.push_str("本报告未附附件文件。\n\n"),
         }
-        if let Some(body) = &row.body {
-            text.push_str(&report_body(
-                body.trim_start_matches('\u{feff}'),
-                &records,
-                links,
-            ));
-            text.push_str("\n\n");
-        }
+    }
+    if let Some(body) = &row.body {
+        text.push_str(&report_body(
+            body.trim_start_matches('\u{feff}'),
+            records,
+            links,
+        ));
+        text.push_str("\n\n");
     }
     Ok(text)
 }

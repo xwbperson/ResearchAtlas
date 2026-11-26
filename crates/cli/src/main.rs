@@ -124,7 +124,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "export",
         "范围预检与资料导出",
-        &["preview", "package", "markdown", "json", "csv"],
+        &["preview", "package", "markdown", "html", "json", "csv"],
     ),
     ("search", "检索工作区", &["query"]),
     (

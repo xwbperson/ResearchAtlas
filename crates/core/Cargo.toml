@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

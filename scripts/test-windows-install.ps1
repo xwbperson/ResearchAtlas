@@ -70,6 +70,16 @@ try {
     $report = Join-Path $root '科研报告.md'
     $exported = Invoke-ResearchCli @('export','markdown') @{path=$report;scope=@{roots=@($direction.record.id)}}
     if (!(Test-Path -LiteralPath $report) -or $exported.data.attachment_files -ne 1) { throw '报告或随行附件未生成。' }
+    $htmlReport = Join-Path $root '科研报告.html'
+    $html = Invoke-ResearchCli @('export','html') @{path=$htmlReport;scope=@{roots=@($direction.record.id)}}
+    $htmlText = Get-Content -LiteralPath $htmlReport -Encoding UTF8 -Raw
+    $htmlAssets = @(Get-ChildItem -LiteralPath $html.data.attachment_directory -File)
+    $sourceAsset = Join-Path $fixture 'assets\example.txt'
+    if ($html.data.format -ne 'html' -or !$htmlText.Contains('报告目录') -or !$htmlText.Contains('当前评分 6.00 / 10') -or
+        $htmlAssets.Count -ne 1 -or (Get-FileHash -LiteralPath $htmlReport).Hash -ne $html.data.sha256 -or
+        (Get-FileHash -LiteralPath $htmlAssets[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sourceAsset).Hash) {
+        throw '离线 HTML 报告或随行附件校验失败。'
+    }
 
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
@@ -117,6 +127,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     Workspace = $workspace
     WorkspaceId = $created.workspace_id
     VerifiedScore = $evaluation.data.score
+    HtmlReportVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

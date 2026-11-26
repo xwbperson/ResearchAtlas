@@ -473,6 +473,7 @@ async fn research_request(
             | "section export"
             | "export package"
             | "export markdown"
+            | "export html"
             | "export json"
             | "export csv"
     ) {
@@ -535,6 +536,9 @@ async fn export_research(
             }
             ExportFormat::Zip => choose_output(&app, "导出科研数据包", "科研数据包.zip", &["zip"])?,
             ExportFormat::Markdown => choose_output(&app, "导出科研报告", "科研报告.md", &["md"])?,
+            ExportFormat::Html => {
+                choose_output(&app, "导出 HTML 报告", "科研报告.html", &["html"])?
+            }
             ExportFormat::Csv => choose_output(&app, "导出 CSV 清单", "科研清单.csv", &["csv"])?,
             ExportFormat::Json => {
                 choose_output(&app, "导出 JSON 记录", "科研记录.json", &["json"])?

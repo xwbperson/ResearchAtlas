@@ -23,6 +23,7 @@ mod prompts;
 mod queries;
 mod records;
 mod repair;
+mod report_html;
 mod specifications;
 mod task;
 mod templates;

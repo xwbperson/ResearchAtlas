@@ -125,7 +125,7 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                 .unwrap_or_default();
             workspace.preview_export(scope, limits)
         }
-        ("export", "package" | "markdown" | "json" | "csv") => {
+        ("export", "package" | "markdown" | "html" | "json" | "csv") => {
             let mut payload = payload;
             if action != "package" {
                 payload["format"] = json!(action);

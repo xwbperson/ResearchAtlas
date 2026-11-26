@@ -13,7 +13,7 @@
 | 附件和关联 | attachment add、attachment export、relation graph |
 | 评分 | evaluation add、evaluation set-current、evaluation overview --role direction、evaluation compare |
 | 调研提示词和任务 | prompt render、task create、task export、task list |
-| 交换和备份 | import inspect、import preview、import apply、export package、workspace backup、workspace restore |
+| 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace restore |
 | 历史与维修 | history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
 | 接口规范 | schema version、schema export --name records |
 
@@ -27,9 +27,12 @@ $workspace = 'D:\科研工作区'
 & $cli --workspace $workspace --json import inspect --path 'D:\交换\方向包.zip'
 & $cli --workspace $workspace --json import preview --input 'D:\交换\导入选项.json'
 & $cli --workspace $workspace --json import apply --input 'D:\交换\导入确认.json'
+& $cli --workspace $workspace --json export html --path 'D:\交换\科研报告.html'
 ```
 
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
+
+HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 
 工作区完整备份保留身份和调研任务。恢复完整备份时指定新位置。选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
 
