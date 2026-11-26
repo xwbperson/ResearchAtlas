@@ -23,6 +23,8 @@ cargo test --offline --locked --workspace
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
 ```
 
+项目内的示例工作区位于 `target/示例科研工作区`，含一条方向、一个选题、一篇文献、附件与当前 6 分评估。相邻目录 `target/示例科研工作区-增量包` 可预览一份板块更新。验收时将示例完整备份还原到另一目录，再提交同一增量包并核对正文，原示例工作区仍可重复预览。使用说明见 [Windows 用户手册](用户手册.md)。
+
 ## A01–A66
 
 | 编号 | 结果 | 证据与剩余条件 |

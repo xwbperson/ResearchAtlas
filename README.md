@@ -17,6 +17,8 @@ Set-Location -LiteralPath '..\..'
 
 安装包输出到 `target/x86_64-pc-windows-msvc/release/bundle/nsis`。运行 `ResearchAtlas_0.1.0_x64-setup.exe` 安装桌面端。安装目录中的 `research-cli.exe` 可独立使用。
 
+安装、示例工作区、调研任务、导入、备份和修复的操作步骤见 [Windows 用户手册](docs/用户手册.md)。
+
 ## 验证
 
 ```powershell
