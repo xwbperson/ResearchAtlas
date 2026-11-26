@@ -163,6 +163,94 @@ fn soft_delete(workspace: &Workspace, id: Uuid) {
 }
 
 #[test]
+fn archived_and_recycled_branches_leave_shared_references_and_assets_available() {
+    let (temp, ws) = setup();
+    let branch = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let paper = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":branch,"kind":"category","fields":{"role":"branch","title":"待归档分类"}},
+        {"action":"create","id":direction,"kind":"category","fields":{"role":"direction","title":"待删除方向","parent_id":branch}},
+        {"action":"create","id":other,"kind":"category","fields":{"role":"direction","title":"仍在使用的方向"}},
+        {"action":"create","id":paper,"kind":"reference","fields":{"type":"article","title":"多人共用的合成文献"}},
+        {"action":"create","kind":"relation","fields":{"from_id":direction,"from_type":"category","to_id":paper,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":other,"from_type":"category","to_id":paper,"to_type":"reference","relation_type":"reference_link"}}
+    ]})).unwrap();
+    let file = temp.path().join("共享.txt");
+    std::fs::write(&file, "共享字节").unwrap();
+    for owner in [direction, other] {
+        ws.add_attachments(
+            Uuid::new_v4(),
+            research_core::AttachmentAdd {
+                paths: vec![file.clone()],
+                owner_id: Some(owner),
+                expect_revision: None,
+                folder_id: None,
+            },
+        )
+        .unwrap();
+    }
+    let attachment = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert!(!attachment.is_empty());
+    let archive = |state| {
+        ws.apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{"action":"archive","id":branch,
+        "expect_revision":ws.record(branch).unwrap().revision,"archived":state}]}),
+        )
+        .unwrap()
+    };
+    archive(true);
+    assert!(
+        !ws.tree(Default::default())
+            .unwrap()
+            .iter()
+            .any(|row| row.record.id == branch)
+    );
+    assert!(
+        ws.tree(research_core::TreeQuery {
+            include_archived: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .iter()
+        .any(|row| row.record.id == direction)
+    );
+    archive(false);
+    soft_delete(&ws, branch);
+    let deleted = ws.record(branch).unwrap();
+    assert!(ws.record(direction).unwrap().deleted_at.is_some());
+    assert!(ws.record(other).unwrap().deleted_at.is_none());
+    assert!(ws.record(paper).unwrap().deleted_at.is_none());
+    for item in attachment {
+        assert_eq!(
+            ws.attachment_info(item.id).unwrap().availability,
+            "available"
+        );
+    }
+    let batch = deleted.delete_batch_id.unwrap();
+    let preview = ws.preview_undo(batch).unwrap();
+    ws.apply_undo(
+        Uuid::new_v4(),
+        batch,
+        preview["workspace_revision"].as_i64().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert!(ws.record(branch).unwrap().deleted_at.is_none());
+    assert_eq!(ws.record(direction).unwrap().scope_id, Some(branch));
+    assert!(ws.record(direction).unwrap().deleted_at.is_none());
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn scoring_accounts_for_negative_dimensions_and_refuses_mixed_template_ranking() {
     let (_root, ws) = setup();
     let first = Uuid::new_v4();

@@ -88,15 +88,45 @@ fn exchanges_a_complete_large_workspace_with_default_package_limits() {
     }
     let attachment = temp.path().join("规模样例.txt");
     std::fs::write(&attachment, "少量合成附件").unwrap();
+    let owner = directions[0];
     source
         .add_attachments(
             Uuid::new_v4(),
             AttachmentAdd {
                 paths: vec![attachment],
-                owner_id: Some(directions[0]),
+                owner_id: Some(owner),
                 expect_revision: None,
                 folder_id: None,
             },
+        )
+        .unwrap();
+    let template = source
+        .templates()
+        .unwrap()
+        .into_iter()
+        .find(|template| template.kind == "score" && template.applicable_to == ["direction"])
+        .unwrap();
+    let dimensions = &template.definition["dimensions"];
+    let evaluation = Uuid::new_v4();
+    let scores = dimensions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|dimension| {
+            let min = dimension["min"].as_f64().unwrap();
+            let max = dimension["max"].as_f64().unwrap();
+            json!({"dimension_key":dimension["key"],"value":(min + max) / 2.0})
+        })
+        .collect::<Vec<_>>();
+    source.apply_batch(Uuid::new_v4(),json!({"operations":[{"action":"create","kind":"evaluation","id":evaluation,
+        "fields":{"owner_id":owner,"owner_type":"category","template_id":template.id,"template_version":template.version,
+        "template_snapshot":{"template_id":template.id,"version":template.version,"title":template.title,"dimensions":dimensions},"scores":scores}}]})).unwrap();
+    source
+        .select_evaluation(
+            Uuid::new_v4(),
+            owner,
+            source.record(owner).unwrap().revision,
+            Some(evaluation),
         )
         .unwrap();
     let info = source.info().unwrap();
@@ -157,6 +187,25 @@ fn exchanges_a_complete_large_workspace_with_default_package_limits() {
     let verified = target.doctor().unwrap();
     assert!(verified.healthy);
     assert_eq!(verified.registered_bodies, original.registered_bodies);
+    assert_eq!(
+        target.record(owner).unwrap().fields["current_evaluation_id"],
+        json!(evaluation)
+    );
+    assert_eq!(
+        target.evaluation_score(evaluation).unwrap().score,
+        source.evaluation_score(evaluation).unwrap().score
+    );
+    let links = target
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(owner),
+            ..Default::default()
+        })
+        .unwrap();
+    let asset: Uuid = serde_json::from_value(links.items[0].fields["to_id"].clone()).unwrap();
+    let saved = temp.path().join("规模附件复核.txt");
+    target.export_attachment(asset, &saved).unwrap();
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), "少量合成附件");
     for item in results {
         assert_eq!(
             source.markdown(item.id).unwrap().body,
