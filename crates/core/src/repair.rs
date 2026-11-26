@@ -713,6 +713,60 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_storage_preserves_the_original_body_and_the_previous_durable_draft() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = Workspace::create(temporary.path().join("空间耗尽"), "存储验收").unwrap();
+        let item = sample(&workspace);
+        workspace
+            .apply_batch(Uuid::new_v4(), change(&item, "工作区原正文"))
+            .unwrap();
+        let item = workspace.record(item.id).unwrap();
+        let draft = crate::Draft {
+            id: item.id,
+            body: "先前已落盘的草稿".into(),
+            base_revision: item.revision,
+            base_hash: item.body_hash.clone(),
+            saved_at: String::new(),
+        };
+        let previous = workspace.save_draft(draft.clone()).unwrap();
+        let mut current = draft;
+        current.body = "编辑中的新内容\n第二行与完整基线".into();
+        let baseline = workspace.info().unwrap();
+        let operation = Uuid::new_v4();
+        crate::journal::inject_failure("staged_body_storage_full");
+        assert_eq!(
+            workspace
+                .apply_batch(operation, change(&item, &current.body))
+                .unwrap_err()
+                .code,
+            "STORAGE_FULL"
+        );
+        crate::journal::inject_failure("draft_storage_full");
+        assert_eq!(
+            workspace.save_draft(current.clone()).unwrap_err().code,
+            "STORAGE_FULL"
+        );
+        assert_eq!(workspace.info().unwrap(), baseline);
+        assert_eq!(workspace.record(item.id).unwrap(), item);
+        assert!(workspace.operation_status(operation).unwrap().is_none());
+        assert!(active_operations(&workspace).unwrap().is_empty());
+        let reopened = Workspace::open(workspace.root()).unwrap();
+        assert_eq!(reopened.draft(item.id).unwrap(), Some(previous));
+        assert_eq!(
+            reopened.markdown(item.id).unwrap().body.as_deref(),
+            Some("工作区原正文")
+        );
+        reopened
+            .apply_batch(operation, change(&item, &current.body))
+            .unwrap();
+        assert_eq!(
+            reopened.markdown(item.id).unwrap().body.as_deref(),
+            Some(current.body.as_str())
+        );
+        assert!(reopened.doctor().unwrap().healthy);
+    }
+
+    #[test]
     fn interrupted_normal_writes_restore_the_original_or_committed_file() {
         for (phase, committed) in [
             ("journal_prepared", false),

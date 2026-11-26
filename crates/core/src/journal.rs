@@ -198,6 +198,7 @@ impl FileChanges {
             }
             if let (Some(bytes), Some(expected)) = (&change.bytes, &change.after) {
                 let new = stage.join(format!("{index}.new"));
+                failure_point("staged_body_storage_full")?;
                 bytes.copy_to(&new)?;
                 verify_copy(&new, expected)?;
             }
@@ -632,6 +633,9 @@ pub(crate) fn failure_point(point: &str) -> Result<()> {
     #[cfg(test)]
     if FAILURE_POINT.get() == Some(point) {
         FAILURE_POINT.set(None);
+        if matches!(point, "staged_body_storage_full" | "draft_storage_full") {
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+        }
         return Err(Error::new("INJECTED_FAILURE", point));
     }
     let _ = point;

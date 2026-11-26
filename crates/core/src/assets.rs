@@ -173,6 +173,27 @@ pub(crate) fn info_for_attachment(
     inspect_asset(workspace, asset)
 }
 
+fn association_extension(record: &Record, header: &[u8]) -> Option<String> {
+    let extension = record.fields.get("extension").and_then(Value::as_str);
+    if header.starts_with(b"%PDF-") {
+        return Some("pdf".into());
+    }
+    if header.starts_with(b"MZ") || header.starts_with(b"#!") {
+        return None;
+    }
+    let extension = extension?.to_ascii_lowercase();
+    let valid = match extension.as_str() {
+        "docx" | "xlsx" | "pptx" => header.starts_with(b"PK\x03\x04"),
+        "parquet" => header.starts_with(b"PAR1"),
+        "flac" => header.starts_with(b"fLaC"),
+        "wav" => header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WAVE"),
+        "mp4" => header.get(4..8) == Some(b"ftyp"),
+        "csv" | "tsv" | "txt" | "md" | "json" | "log" => !header.contains(&0),
+        _ => false,
+    };
+    valid.then_some(extension)
+}
+
 impl Workspace {
     pub fn attachment_folders(&self, owner: Uuid) -> Result<Vec<Record>> {
         self.read(|db, _| {
@@ -205,7 +226,7 @@ impl Workspace {
             let count=file.read(&mut header)?;
             let header=&header[..count];
             if header.starts_with(b"%PDF-") {
-                return Ok(json!({"format":"pdf","size_bytes":asset.size_bytes}));
+                return Ok(json!({"format":"pdf","size_bytes":asset.size_bytes,"system_open":true}));
             }
             let mime=if header.starts_with(b"\x89PNG\r\n\x1a\n"){Some("image/png")}
                 else if header.starts_with(b"\xff\xd8\xff"){Some("image/jpeg")}
@@ -224,38 +245,48 @@ impl Workspace {
                 if crate::journal::digest(&bytes)!=asset.sha256 {return Err(Error::new("ASSET_FAULT","预览时附件字节发生变化"));}
                 if let Ok(text)=String::from_utf8(bytes){return Ok(json!({"format":"text","text":text,"size_bytes":asset.size_bytes}));}
             }
-            Ok(json!({"format":"other","size_bytes":asset.size_bytes}))
+            Ok(json!({"format":"other","size_bytes":asset.size_bytes,"system_open":association_extension(&record, header).is_some()}))
         })
     }
 
-    pub fn readable_pdf_copy(&self, id: Uuid) -> Result<PathBuf> {
+    pub fn associated_attachment_copy(&self, id: Uuid) -> Result<PathBuf> {
         self.read(|db, _| {
-            let asset = info_for_attachment(self, db, &require_record(db, id)?)?;
+            let record = require_record(db, id)?;
+            let asset = info_for_attachment(self, db, &record)?;
             if asset.availability != "available" {
                 return Err(Error::new("ASSET_UNAVAILABLE", "附件字节当前不可用"));
             }
             let source = self.resolve(&asset.relative_path)?;
-            let mut header = [0; 5];
-            fs::File::open(&source)?.read_exact(&mut header)?;
-            if &header != b"%PDF-" {
-                return Err(Error::new("INVALID_INPUT", "请选择有效的 PDF 附件"));
-            }
+            let mut header = [0; 16];
+            let count = fs::File::open(&source)?.read(&mut header)?;
+            let extension = association_extension(&record, &header[..count]).ok_or_else(|| {
+                Error::new(
+                    "ATTACHMENT_OPEN_UNSUPPORTED",
+                    "此附件类型请另存后使用所需程序查看",
+                )
+            })?;
             let folder = self.resolve(".workspace/cache/open")?;
-            fs::create_dir_all(folder)?;
-            let path = self.resolve(&format!(".workspace/cache/open/{}.pdf", asset.sha256))?;
-            if path.exists() {
-                if file_digest(&path)? != (asset.sha256.clone(), asset.size_bytes as u64) {
-                    return Err(Error::new("ASSET_FAULT", "PDF 预览缓存与原附件不一致"));
-                }
-            } else {
-                let scratch =
-                    self.resolve(&format!(".workspace/cache/open/{}.copying", Uuid::new_v4()))?;
+            fs::create_dir_all(&folder)?;
+            let path = folder.join(format!("{}.{extension}", asset.sha256));
+            let expected = (asset.sha256, asset.size_bytes as u64);
+            if file_state(&path)?.is_none() {
+                let temporary = tempfile::tempdir_in(&folder)?;
+                let scratch = temporary.path().join("attachment.copying");
                 copy_new(&source, &scratch)?;
-                if file_digest(&scratch)? != (asset.sha256, asset.size_bytes as u64) {
-                    let _ = fs::remove_file(scratch);
+                if file_digest(&scratch)? != expected {
                     return Err(Error::new("ASSET_FAULT", "复制文件时原附件字节发生变化"));
                 }
-                durable_rename(&scratch, &path, false)?;
+                if let Err(error) = durable_rename(&scratch, &path, false) {
+                    if file_state(&path)?.as_ref() != Some(&expected) {
+                        return Err(error);
+                    }
+                }
+            }
+            if file_state(&path)?.as_ref() != Some(&expected) {
+                return Err(Error::new(
+                    "ASSET_FAULT",
+                    "用于打开的附件副本已变化，请使用另存",
+                ));
             }
             Ok(path)
         })

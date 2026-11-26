@@ -55,17 +55,145 @@ struct ImportSource {
 
 impl Session {
     fn selected(&self, token: Uuid) -> Result<Workspace> {
+        self.with_selected(token, |workspace| Ok(workspace.clone()))
+    }
+
+    fn with_selected<T>(
+        &self,
+        token: Uuid,
+        action: impl FnOnce(&Workspace) -> Result<T>,
+    ) -> Result<T> {
         let guard = self.active.lock().map_err(|_| session_error())?;
-        guard
+        let (_, workspace) = guard
             .as_ref()
             .filter(|(active, _)| *active == token)
-            .map(|(_, workspace)| workspace.clone())
-            .ok_or_else(|| Error::new("SESSION_CHANGED", "工作区已切换，请重新打开操作页面"))
+            .ok_or_else(|| Error::new("SESSION_CHANGED", "工作区已切换，请重新打开操作页面"))?;
+        action(workspace)
+    }
+
+    fn activate(
+        &self,
+        token: Uuid,
+        workspace: Workspace,
+        watcher: Option<RecommendedWatcher>,
+    ) -> Result<()> {
+        let mut active = self.active.lock().map_err(|_| session_error())?;
+        self.imports.lock().map_err(|_| session_error())?.clear();
+        self.repairs.lock().map_err(|_| session_error())?.clear();
+        *self.drop_target.lock().map_err(|_| session_error())? = None;
+        *self.watcher.lock().map_err(|_| session_error())? = watcher;
+        *active = Some((token, workspace));
+        Ok(())
+    }
+
+    fn set_drop_target(
+        &self,
+        token: Uuid,
+        owner: Option<Uuid>,
+        folder_id: Option<Uuid>,
+    ) -> Result<()> {
+        self.with_selected(token, |_| {
+            *self.drop_target.lock().map_err(|_| session_error())? =
+                owner.map(|owner| AttachmentDropTarget {
+                    token,
+                    owner,
+                    folder_id,
+                });
+            Ok(())
+        })
     }
 }
 
 fn session_error() -> Error {
     Error::new("SESSION_ERROR", "应用暂时无法读取工作区会话")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_workspace_switch_keeps_in_flight_tasks_bound_and_invalidates_old_file_choices() {
+        let temporary = tempfile::tempdir().unwrap();
+        let first = Workspace::create(temporary.path().join("工作区甲"), "甲").unwrap();
+        let second = Workspace::create(temporary.path().join("工作区乙"), "乙").unwrap();
+        let owner = Uuid::new_v4();
+        for workspace in [&first, &second] {
+            workspace
+                .apply_batch(
+                    Uuid::new_v4(),
+                    json!({"operations":[{"action":"create","id":owner,
+                "kind":"category","fields":{"role":"direction","title":"同一对象标识"}}]}),
+                )
+                .unwrap();
+        }
+        let session = Session::default();
+        let first_token = Uuid::new_v4();
+        let second_token = Uuid::new_v4();
+        let ticket = Uuid::new_v4();
+        session.activate(first_token, first.clone(), None).unwrap();
+        session
+            .imports
+            .lock()
+            .unwrap()
+            .insert(ticket, (first_token, temporary.path().join("已选择的目录")));
+        session
+            .set_drop_target(first_token, Some(owner), None)
+            .unwrap();
+
+        let in_flight = session.selected(first_token).unwrap();
+        let task = std::thread::scope(|scope| {
+            let (resume, wait) = mpsc::channel();
+            let work = scope.spawn(move || {
+                wait.recv().unwrap();
+                dispatch(
+                    &in_flight,
+                    "task create",
+                    json!({"target_id":owner,"create_topics":true}),
+                )
+                .unwrap()
+            });
+            session
+                .activate(second_token, second.clone(), None)
+                .unwrap();
+            resume.send(()).unwrap();
+            work.join().unwrap()
+        });
+        assert_eq!(
+            session.selected(first_token).unwrap_err().code,
+            "SESSION_CHANGED"
+        );
+        assert_eq!(
+            session.selected(second_token).unwrap().info().unwrap(),
+            second.info().unwrap()
+        );
+        assert!(!session.imports.lock().unwrap().contains_key(&ticket));
+        assert!(session.drop_target.lock().unwrap().is_none());
+        session
+            .set_drop_target(second_token, Some(owner), None)
+            .unwrap();
+        assert_eq!(
+            session
+                .set_drop_target(first_token, None, None)
+                .unwrap_err()
+                .code,
+            "SESSION_CHANGED"
+        );
+        assert_eq!(
+            session.drop_target.lock().unwrap().unwrap().token,
+            second_token
+        );
+        let task_id = Uuid::parse_str(task["payload"]["task_id"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            first.research_task(task_id).unwrap().payload.workspace_id,
+            first.info().unwrap().workspace_id
+        );
+        assert_eq!(
+            second.research_task(task_id).unwrap_err().code,
+            "TASK_NOT_FOUND"
+        );
+    }
 }
 
 async fn worker<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -121,17 +249,12 @@ fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
     if let Err(error) = remember(app, &workspace, &info.name) {
         eprintln!("{}", error.message);
     }
-    let state = app.state::<Session>();
-    state.imports.lock().map_err(|_| session_error())?.clear();
-    state.repairs.lock().map_err(|_| session_error())?.clear();
-    *state.active.lock().map_err(|_| session_error())? = Some((token, workspace.clone()));
-    *state.drop_target.lock().map_err(|_| session_error())? = None;
     let watcher = if recovery_required {
         None
     } else {
-        record_watcher(app, token, workspace).ok()
+        record_watcher(app, token, workspace.clone()).ok()
     };
-    *state.watcher.lock().map_err(|_| session_error())? = watcher;
+    app.state::<Session>().activate(token, workspace, watcher)?;
     Ok(ActiveWorkspace {
         token,
         path,
@@ -561,11 +684,14 @@ async fn choose_repair_plan(
             asset_sha256,
             source_file,
         })?;
-        session
-            .repairs
-            .lock()
-            .map_err(|_| session_error())?
-            .insert(plan.recovery_id, plan.clone());
+        session.with_selected(token, |_| {
+            session
+                .repairs
+                .lock()
+                .map_err(|_| session_error())?
+                .insert(plan.recovery_id, plan.clone());
+            Ok(())
+        })?;
         Ok(Some(plan))
     })
     .await
@@ -589,10 +715,18 @@ async fn apply_repair_plan(
     worker(move || {
         let result = workspace.apply_repair(plan, true)?;
         let session = app.state::<Session>();
-        if result["doctor"]["healthy"] == true && session.selected(token).is_ok() {
-            let mut watcher = session.watcher.lock().map_err(|_| session_error())?;
-            if watcher.is_none() {
-                *watcher = record_watcher(&app, token, workspace).ok();
+        if result["doctor"]["healthy"] == true {
+            let installed = session.with_selected(token, |active| {
+                let mut watcher = session.watcher.lock().map_err(|_| session_error())?;
+                if watcher.is_none() {
+                    *watcher = record_watcher(&app, token, active.clone()).ok();
+                }
+                Ok(())
+            });
+            if let Err(error) = installed {
+                if error.code != "SESSION_CHANGED" {
+                    return Err(error);
+                }
             }
         }
         Ok(result)
@@ -629,9 +763,14 @@ async fn choose_import(
             .to_string_lossy()
             .into_owned();
         let state = app.state::<Session>();
-        state.selected(token)?;
-        let mut grants = state.imports.lock().map_err(|_| session_error())?;
-        grants.insert(ticket, (token, path));
+        state.with_selected(token, |_| {
+            state
+                .imports
+                .lock()
+                .map_err(|_| session_error())?
+                .insert(ticket, (token, path));
+            Ok(())
+        })?;
         Ok(Some(ImportSource { ticket, name }))
     })
     .await
@@ -719,14 +858,7 @@ fn set_attachment_drop_target(
     owner: Option<Uuid>,
     folder_id: Option<Uuid>,
 ) -> Result<()> {
-    state.selected(token)?;
-    *state.drop_target.lock().map_err(|_| session_error())? =
-        owner.map(|owner| AttachmentDropTarget {
-            token,
-            owner,
-            folder_id,
-        });
-    Ok(())
+    state.set_drop_target(token, owner, folder_id)
 }
 
 fn add_dropped_files(app: &AppHandle, paths: Vec<PathBuf>) {
@@ -811,9 +943,14 @@ fn open_research_link(url: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn open_pdf_attachment(state: State<'_, Session>, token: Uuid, id: Uuid) -> Result<()> {
+async fn open_associated_attachment(
+    state: State<'_, Session>,
+    token: Uuid,
+    id: Uuid,
+) -> Result<()> {
     let workspace = state.selected(token)?;
-    worker(move || open_in_associated_app(workspace.readable_pdf_copy(id)?.as_os_str())).await
+    worker(move || open_in_associated_app(workspace.associated_attachment_copy(id)?.as_os_str()))
+        .await
 }
 
 #[tauri::command]
@@ -918,7 +1055,7 @@ fn main() {
             apply_repair_plan,
             set_attachment_drop_target,
             open_research_link,
-            open_pdf_attachment,
+            open_associated_attachment,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run ResearchAtlas");

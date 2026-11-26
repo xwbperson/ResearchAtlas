@@ -46,8 +46,12 @@ impl Workspace {
         let temporary = self.resolve(&format!(".workspace/drafts/{}.writing", Uuid::new_v4()))?;
         draft.saved_at = now();
         let bytes = serde_json::to_vec(&draft)?;
+        crate::journal::failure_point("draft_storage_full")?;
         write_new(&temporary, &bytes)?;
-        durable_rename(&temporary, &target, true)?;
+        if let Err(error) = durable_rename(&temporary, &target, true) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
         if self.draft_unlocked(draft.id)?.as_ref() != Some(&draft) {
             return Err(Error::new(
                 "DRAFT_VALIDATION_FAILED",

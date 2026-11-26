@@ -478,29 +478,31 @@ fn a_moved_workspace_recovers_its_deep_tree_files_relations_and_search_index() {
 }
 
 #[test]
-fn refuses_a_future_workspace_format_without_modifying_its_files() {
+fn refuses_unsupported_workspace_versions_without_modifying_their_files() {
     use std::fs;
     let temporary = tempfile::tempdir().unwrap();
-    let path = temporary.path().join("未来版本");
+    let path = temporary.path().join("不兼容版本");
     let workspace = Workspace::create(&path, "版本校验").unwrap();
     let manifest_path = path.join("workspace.json");
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["schema_version"] = json!(999);
-    let header = serde_json::to_vec(&manifest).unwrap();
-    fs::write(&manifest_path, &header).unwrap();
-    let original = fs::read(path.join("data/workspace.sqlite")).unwrap();
-    assert_eq!(
-        Workspace::open(&path).unwrap_err().code,
-        "WORKSPACE_VERSION_UNSUPPORTED"
-    );
-    assert_eq!(workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"create","kind":"category","fields":{"title":"禁止写入","role":"branch"}}]}))
-        .unwrap_err().code, "WORKSPACE_VERSION_UNSUPPORTED");
-    assert_eq!(fs::read(manifest_path).unwrap(), header);
-    assert_eq!(
-        fs::read(path.join("data/workspace.sqlite")).unwrap(),
-        original
-    );
+    let original_manifest = fs::read(&manifest_path).unwrap();
+    let database = path.join("data/workspace.sqlite");
+    let original = fs::read(&database).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&original_manifest).unwrap();
+    for version in [0, 999] {
+        manifest["schema_version"] = json!(version);
+        let header = serde_json::to_vec(&manifest).unwrap();
+        fs::write(&manifest_path, &header).unwrap();
+        let opened = Workspace::open(&path).unwrap_err();
+        assert_eq!(opened.code, "WORKSPACE_VERSION_UNSUPPORTED");
+        assert_eq!(opened.details["found"], version);
+        assert_eq!(opened.details["supported"], 1);
+        assert_eq!(workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"create","kind":"category","fields":{"title":"禁止写入","role":"branch"}}]}))
+            .unwrap_err().code, "WORKSPACE_VERSION_UNSUPPORTED");
+        assert_eq!(fs::read(&manifest_path).unwrap(), header);
+        assert_eq!(fs::read(&database).unwrap(), original);
+    }
+    fs::write(&manifest_path, original_manifest).unwrap();
+    assert!(Workspace::open(&path).unwrap().doctor().unwrap().healthy);
 }
 
 #[test]
@@ -520,13 +522,17 @@ fn directory_attachments_keep_their_hierarchy_and_remain_usable_after_source_rem
     let input = temp.path().join("批量附件");
     let nested = input.join("数据子目录");
     fs::create_dir_all(&nested).unwrap();
-    let data: [(&str, &[u8], &str); 4] = [
-        ("说明.md", "文本预览".as_bytes(), "text"),
-        ("图像.gif", b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;", "image"),
-        ("论文.pdf", b"%PDF-1.4\n%%EOF\n", "pdf"),
-        ("观测.bin", &[0, 23, 137, 252], "other"),
+    let sample_wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x40\x1f\x00\x00\x01\x00\x08\x00data\x00\x00\x00\x00";
+    let data: [(&str, &[u8], &str, bool); 7] = [
+        ("说明.md", "文本预览".as_bytes(), "text", false),
+        ("图像.gif", b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;", "image", false),
+        ("论文.pdf", b"%PDF-1.4\n%%EOF\n", "pdf", true),
+        ("观测.bin", &[0, 23, 137, 252], "other", false),
+        ("声音.WAV", sample_wav, "other", true),
+        ("脚本.cmd", b"REM dummy, never execute", "other", false),
+        ("伪装扩展名.wav", b"MZ simulated header only", "other", false),
     ];
-    for (name, bytes, _) in data {
+    for (name, bytes, _, _) in data {
         fs::write(nested.join(name), bytes).unwrap();
     }
     ws.add_attachments(
@@ -539,7 +545,7 @@ fn directory_attachments_keep_their_hierarchy_and_remain_usable_after_source_rem
         },
     )
     .unwrap();
-    for (name, _, _) in data {
+    for (name, _, _, _) in data {
         fs::remove_file(nested.join(name)).unwrap();
     }
     fs::remove_dir(nested).unwrap();
@@ -565,22 +571,49 @@ fn directory_attachments_keep_their_hierarchy_and_remain_usable_after_source_rem
         .unwrap();
     assert_eq!(child.fields["parent_folder_id"], json!(top.id));
     let links = records(Kind::Relation);
-    assert_eq!(links.len(), 4);
+    assert_eq!(links.len(), data.len());
     assert!(
         links
             .iter()
             .all(|item| item.fields["folder_id"] == json!(child.id))
     );
     let attachments = records(Kind::Attachment);
-    for (name, bytes, format) in data {
+    for (name, bytes, format, system_open) in data {
         let asset = attachments
             .iter()
             .find(|item| item.title() == name)
             .unwrap();
-        assert_eq!(ws.attachment_preview(asset.id).unwrap()["format"], format);
+        let preview = ws.attachment_preview(asset.id).unwrap();
+        assert_eq!(preview["format"], format);
+        assert_eq!(
+            preview["system_open"].as_bool().unwrap_or(false),
+            system_open
+        );
         let outgoing = temp.path().join(format!("另存-{name}"));
         ws.export_attachment(asset.id, &outgoing).unwrap();
         assert_eq!(fs::read(outgoing).unwrap(), bytes);
+        if system_open {
+            let copy = ws.associated_attachment_copy(asset.id).unwrap();
+            let extension = if format == "pdf" { "pdf" } else { "wav" };
+            assert_eq!(copy.extension().unwrap(), extension);
+            assert!(copy.starts_with(ws.root().join(".workspace/cache/open")));
+            assert_eq!(fs::read(&copy).unwrap(), bytes);
+            assert_eq!(ws.associated_attachment_copy(asset.id).unwrap(), copy);
+            fs::write(copy, "系统程序生成的不同副本").unwrap();
+            assert_eq!(
+                ws.associated_attachment_copy(asset.id).unwrap_err().code,
+                "ASSET_FAULT"
+            );
+            assert_eq!(
+                ws.attachment_info(asset.id).unwrap().availability,
+                "available"
+            );
+        } else if format == "other" {
+            assert_eq!(
+                ws.associated_attachment_copy(asset.id).unwrap_err().code,
+                "ATTACHMENT_OPEN_UNSUPPORTED"
+            );
+        }
     }
     assert!(ws.doctor().unwrap().healthy);
 }

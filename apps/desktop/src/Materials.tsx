@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowUpRight, Download, FileText, Link2Off, Paperclip, Plus, Save } from "lucide-react";
-import { errorText, field, label, openPdfAttachment, openResearchLink, request, saveAttachment, type BatchResult, type Item, type List } from "./api";
+import { errorText, field, label, openAssociatedAttachment, openResearchLink, request, saveAttachment, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
 
@@ -9,7 +9,7 @@ const RESOURCE_TYPES=[
   ["dataset","数据集"],["repository","开源仓库"],["software","软件工具"],["course","课程"],
   ["website","网站"],["benchmark","基准"],["lab","研究团队"],["other","其他"],
 ] as const;
-interface Preview {format:"image"|"text"|"pdf"|"pending"|"fault"|"other";data_url?:string;text?:string;size_bytes?:number}
+interface Preview {format:"image"|"text"|"pdf"|"pending"|"fault"|"other";data_url?:string;text?:string;size_bytes?:number;system_open?:boolean}
 
 export function AssetImage({token,id,alt}:{token:string;id:string;alt:string}){
   const [source,setSource]=useState<string|null>(null);
@@ -55,10 +55,11 @@ export function AttachmentPreview({token,item,link,onClose,onChanged}: {
   return <Modal title={name.trim()||label(item)} wide onClose={onClose}>
     {preview?.format==="image"&&preview.data_url&&<img className="attachment-image" alt={label(item)} src={preview.data_url}/>}
     {preview?.format==="text"&&<pre className="attachment-text">{preview.text}</pre>}
-    {preview?.format==="pdf"&&<Button icon={ArrowUpRight} onClick={()=>void openPdfAttachment(token,item.id).catch(error=>setFailure(errorText(error)))}>用系统程序打开 PDF</Button>}
+    {preview?.system_open&&<Button icon={ArrowUpRight} onClick={()=>void openAssociatedAttachment(token,item.id).catch(error=>setFailure(errorText(error)))}>
+      {preview.format==="pdf"?"用系统程序打开 PDF":"用系统程序打开副本"}</Button>}
     {preview?.format==="pending"&&<Status state="pending">附件待补齐字节</Status>}
     {preview?.format==="fault"&&<Status state="warning">附件字节故障</Status>}
-    {preview?.format==="other"&&<Empty icon={Paperclip} title="可另存至本地查看"/>}
+    {preview?.format==="other"&&!preview.system_open&&<Empty icon={Paperclip} title="可另存至本地查看"/>}
     {link&&<div className="form-columns">
       <label>此处附件名称<input placeholder={label(item)} value={name} onChange={event=>setName(event.target.value)}/></label>
       <label>此处用途<input value={purpose} onChange={event=>setPurpose(event.target.value)}/></label>

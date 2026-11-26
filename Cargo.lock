@@ -3138,6 +3138,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
  "uuid",
  "windows-sys 0.61.2",
 ]

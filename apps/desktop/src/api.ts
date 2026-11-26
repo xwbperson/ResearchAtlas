@@ -139,8 +139,8 @@ export function setAttachmentDropTarget(token: string, owner: string | null, fol
 export function openResearchLink(url: string) {
   return invoke<void>("open_research_link", { url });
 }
-export function openPdfAttachment(token: string, id: string) {
-  return invoke<void>("open_pdf_attachment", { token, id });
+export function openAssociatedAttachment(token: string, id: string) {
+  return invoke<void>("open_associated_attachment", { token, id });
 }
 
 export function errorText(error: unknown) {
