@@ -15,9 +15,9 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
-构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 54 项、前端测试 4 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选和科研地图图片生成逻辑。
+构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 54 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
-已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,488,002 字节（291.34 MiB）。SHA-256 为 `B2AC2A2F55A4DEFB71530F5CDB8D2F8F62E9B4A7D4FEAF444F899C95FB7D14AE`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、随行附件导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,484,945 字节（291.33 MiB）。SHA-256 为 `9B54AD584ED98973F484EDEF06AF7706292C2C2DCCE06B33EED1C08FE37796F9`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、随行附件导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -145,4 +145,8 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 
 ## 体验完善项
 
-科研地图支持导出当前展开和筛选范围的 SVG、PNG。前端联动实测两种格式的实际字节，核对图例、关系、排除的隐藏节点，以及 PNG 尺寸和中文渲染。Windows 宿主测试覆盖图片写入和既有文件保护，原生保存对话框尚未实点。内置 PDF 查看和可保存的评估筛选及导出预设尚未交付。安装包采用 NSIS，包含 WebView2 离线安装程序。
+科研地图支持导出当前展开和筛选范围的 SVG、PNG。前端联动实测两种格式的实际字节，核对图例、关系、排除的隐藏节点，以及 PNG 尺寸和中文渲染。Windows 宿主测试覆盖图片写入和既有文件保护，原生保存对话框尚未实点。
+
+评估筛选、比较对象和导出范围可保存为本机预设。生产前端在无窗口 Chromium 中连接发行版 CLI，退出浏览器并使用原测试配置重启后恢复筛选及比较对象，切换工作区后只显示对应预设，并实际导出 ZIP 核对根对象。归档唯一预设根对象后，预览与导出保持禁用，直到重新选定有效范围。导出窗口提供完整数据包、AI 调研包、科研报告、参考文献及附件资料五种内置配置。
+
+内置 PDF 阅读器尚未交付，PDF 可手动通过系统关联程序打开。安装包采用 NSIS，包含 WebView2 离线安装程序。

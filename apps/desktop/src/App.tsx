@@ -248,7 +248,8 @@ export function App() {
           onSelect={item => void openItem(item)} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token}
           group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree} onChanged={changed} onError={report}/>}
-        {screen === "evaluation" && <Evaluations token={workspace.token} tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
+        {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
+          tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
         {screen === "map" && <ResearchMap token={workspace.token} workspaceId={workspace.info.workspace_id} tree={tree} onSelect={item => void openItem(item)} />}
         {screen === "settings" && <Settings workspace={workspace} theme={theme} onTheme={setTheme}
           onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)} onChanged={changed} onError={report}/>}
@@ -264,7 +265,8 @@ export function App() {
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={name => void createIndependentCopy(name)} />}
     {search && workspace && <GlobalSearch token={workspace.token} epoch={epoch} onClose={() => setSearch(false)} onSelect={item => void openItem(item)} />}
     {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)} onChanged={changed} />}
-    {exporting && workspace && <ExportDialog token={workspace.token} tree={tree} item={selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
+    {exporting && workspace && <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
+      tree={tree} item={selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
       onClose={() => setExporting(false)} />}
     {workspace && material?.kind === "attachment" && <AttachmentPreview token={workspace.token} item={material} onClose={() => setMaterial(null)}/>}
     {workspace && material?.kind === "resource" && <ResourceForm token={workspace.token} item={material} guard={guard} onClose={() => setMaterial(null)} onChanged={changed}/>}
