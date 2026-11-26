@@ -249,7 +249,7 @@ export function App() {
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token}
           group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree} onChanged={changed} onError={report}/>}
         {screen === "evaluation" && <Evaluations token={workspace.token} tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
-        {screen === "map" && <ResearchMap token={workspace.token} tree={tree} onSelect={item => void openItem(item)} />}
+        {screen === "map" && <ResearchMap token={workspace.token} workspaceId={workspace.info.workspace_id} tree={tree} onSelect={item => void openItem(item)} />}
         {screen === "settings" && <Settings workspace={workspace} theme={theme} onTheme={setTheme}
           onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)} onChanged={changed} onError={report}/>}
       </div>}

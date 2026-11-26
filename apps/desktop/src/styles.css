@@ -379,6 +379,8 @@ kbd {
 .map-scene { position: relative; }
 .map-edges { position: absolute; inset: 0; overflow: visible; }
 .map-edges path { stroke: var(--muted); stroke-width: 1.2px; opacity: .64; fill: none; }
+.map-edges .map-emphasis { stroke: var(--accent); stroke-width: 2; opacity: 1; }
+.map-node-positioned.map-dim, .map-edges .map-dim { opacity: .3; }
 .map-node-positioned { position: absolute; min-width: 0; display:flex; align-items:stretch; gap:3px; }
 .map-node-positioned .map-node { flex:1; min-width:0; }
 .map-expand { display:grid; place-items:center; width:25px; flex-shrink:0; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--accent); }

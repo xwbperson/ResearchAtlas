@@ -114,6 +114,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn map_image_publication_keeps_existing_files_and_cleans_up_staging() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("科研图谱.svg");
+        let bytes = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+        write_map_image(&output, bytes).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(
+            write_map_image(&output, b"different").unwrap_err().code,
+            "OUTPUT_EXISTS"
+        );
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_workspace_switch_keeps_in_flight_tasks_bound_and_invalidates_old_file_choices() {
         let temporary = tempfile::tempdir().unwrap();
         let first = Workspace::create(temporary.path().join("工作区甲"), "甲").unwrap();
@@ -954,6 +969,71 @@ async fn open_associated_attachment(
 }
 
 #[tauri::command]
+async fn save_map_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<bool> {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    let token = header("x-researchatlas-token")
+        .and_then(|token| Uuid::parse_str(token).ok())
+        .ok_or_else(|| Error::new("INVALID_INPUT", "缺少科研地图工作区标识"))?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(Error::new("INVALID_INPUT", "请选择科研地图图片"));
+    };
+    let extension = match header("x-researchatlas-format") {
+        Some("svg") if bytes.starts_with(b"<svg xmlns=\"http://www.w3.org/2000/svg\"") => "svg",
+        Some("png") if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "png",
+        _ => return Err(Error::new("INVALID_INPUT", "科研地图图片格式无效")),
+    };
+    if bytes.len() > 64 << 20 {
+        return Err(Error::new("FILE_TOO_LARGE", "图片过大，请缩小科研地图范围"));
+    }
+    let bytes = bytes.clone();
+    worker(move || {
+        let session = app.state::<Session>();
+        session.selected(token)?;
+        let default = format!("科研地图.{extension}");
+        let Some(path) = choose_output(&app, "导出科研地图图片", &default, &[extension])?
+        else {
+            return Ok(false);
+        };
+        session.selected(token)?;
+        if !path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+        {
+            return Err(Error::new(
+                "INVALID_OUTPUT_PATH",
+                format!("请选择 .{extension} 文件名"),
+            ));
+        }
+        write_map_image(&path, &bytes)?;
+        Ok(true)
+    })
+    .await
+}
+
+fn write_map_image(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "请选择图片输出目录"))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::new("OUTPUT_EXISTS", "请选择尚未使用的图片文件名")
+        } else {
+            error.error.into()
+        }
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn save_rescue_markdown(app: AppHandle, body: String) -> Result<bool> {
     worker(move || {
         let Some(file) = app
@@ -1041,6 +1121,7 @@ fn main() {
             open_recent,
             research_request,
             save_rescue_markdown,
+            save_map_image,
             choose_markdown,
             choose_import,
             choose_attachments,

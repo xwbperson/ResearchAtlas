@@ -15,9 +15,9 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
-构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 53 项、前端筛选测试 2 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测前端筛选。
+构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 54 项、前端测试 4 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选和科研地图图片生成逻辑。
 
-已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,476,423 字节（291.33 MiB）。SHA-256 为 `894E4706FEE4DCB5E41C9C8233C030A4AEC84CF7A584987E9349D8B5B8E29D9C`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、随行附件导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,488,002 字节（291.34 MiB）。SHA-256 为 `B2AC2A2F55A4DEFB71530F5CDB8D2F8F62E9B4A7D4FEAF444F899C95FB7D14AE`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、随行附件导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -58,8 +58,8 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | A27 | 通过 | 同一方向的当前分为 5，选题从未选评估到选择 9 分后方向仍为 5。方向和选题统计独立，AI 新增候选不覆盖原当前评分。 |
 | A28 | 通过 | Windows 评估页曾显示恢复的 6.00 分。新版生产前端在无窗口 Chromium 中连接真实 CLI 对合成工作区执行分类、调研状态、关键词、区间、关注度、核验状态及评分排序的组合筛选。选中两条结果并排比较，核对维度理由、文献和日期，实际导出 CSV、Markdown 并检查只含选中对象及其依据。导出路径由测试夹具提供。 |
 | A29 | 通过 | 桌面全局搜索命中新登记的中文短词，点击定位正文板块。核心复测标题、关键词、文献及附件名返回正确记录和定位路径，软删除后默认隐藏。 |
-| A30 | 通过 | Windows 界面已打开真实分类导图。新版生产前端用同一 CLI 分类树实测独立展开与折叠、选择子树、隐藏节点搜索定位、放大和点击进入详情。 |
-| A31 | 通过 | Windows 界面展示真实方向和文献关系。核心实测跨方向、文献、共享资源的一到三跳范围、关系类型筛选和节点上限，解除一条资源关联后刷新，仅移除该关联。 |
+| A30 | 通过 | Windows 界面已打开真实分类导图。生产前端用同一 CLI 分类树实测独立展开与折叠、选择子树、隐藏节点搜索定位、放大及进入详情。重开后恢复所选子树。 |
+| A31 | 通过 | Windows 界面展示真实方向和文献关系。核心实测跨方向、文献、共享资源的一到三跳范围、关系类型筛选和节点上限，解除一条资源关联后刷新。生产前端另测附件显示开关和邻居高亮。 |
 | A32 | 部分 | 缺失必填变量拒绝。生产前端通过真实 CLI 自动填入当前选题，实测复制按钮传给隔离剪贴板替身的文本与预览逐字相同，未生成任务。Windows 原生剪贴板待实测。 |
 | A33 | 通过 | 逐条核对实际任务 ZIP、有效 Schema、渲染文本和上下文文件散列。导出必要分类路径、稳定 ID、指定板块、选定文献元数据、绑定模板和当前评估标识。授权登记包含选题数量、板块、文献和评估选项，个人笔记及工作区附件未随包导出。纯文本预览不会登记任务，移走原 ZIP 后仍可回写。 |
 | A34 | 通过 | 随包 CLI 在桌面程序关闭时创建和导入样例，JSON 可直接解析。当前桌面二进制随后载入同一路径，核对方向、模板、Markdown 及当前评分。 |
@@ -145,4 +145,4 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 
 ## 体验完善项
 
-当前已包含分类导图、关系图谱、评分比较、Markdown、CSV、JSON 导出，以及 PDF 和常见数据、文档与媒体的系统关联打开。图谱图片输出、内置 PDF 查看和可保存的筛选及导出预设尚未交付。安装包采用 NSIS，包含 WebView2 离线安装程序。
+科研地图支持导出当前展开和筛选范围的 SVG、PNG。前端联动实测两种格式的实际字节，核对图例、关系、排除的隐藏节点，以及 PNG 尺寸和中文渲染。Windows 宿主测试覆盖图片写入和既有文件保护，原生保存对话框尚未实点。内置 PDF 查看和可保存的评估筛选及导出预设尚未交付。安装包采用 NSIS，包含 WebView2 离线安装程序。

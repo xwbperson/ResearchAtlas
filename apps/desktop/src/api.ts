@@ -97,6 +97,11 @@ export function pickWorkspace(name?: string) {
 export function recentWorkspaces() { return invoke<RecentWorkspace[]>("recent_workspaces"); }
 export function openRecent(path: string) { return invoke<ActiveWorkspace>("open_recent", { path }); }
 export function saveRescue(body: string) { return invoke<boolean>("save_rescue_markdown", { body }); }
+export async function saveMapImage(token: string, format: "svg" | "png", image: Blob) {
+  return invoke<boolean>("save_map_image", await image.arrayBuffer(), {
+    headers: { "x-researchatlas-token": token, "x-researchatlas-format": format },
+  });
+}
 export function chooseMarkdown(token: string) { return invoke<string | null>("choose_markdown", { token }); }
 export function chooseImport(token: string, directory: boolean) {
   return invoke<{ ticket: string; name: string } | null>("choose_import", { token, directory });
