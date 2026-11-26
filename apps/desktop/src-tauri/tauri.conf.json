@@ -1,0 +1,37 @@
+{
+  "productName": "ResearchAtlas",
+  "version": "0.1.0",
+  "identifier": "org.researchatlas.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ResearchAtlas · 个人科研选题库",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "shortDescription": "个人科研选题库",
+    "longDescription": "在本地工作区积累科研调研、资料、方向及具体选题。",
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller", "silent": true }
+    }
+  }
+}

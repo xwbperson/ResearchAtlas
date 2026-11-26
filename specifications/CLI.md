@@ -1,0 +1,36 @@
+# ResearchAtlas 命令行接口
+
+应用安装目录提供 research-cli.exe。读取或写入前，用 --workspace 指定工作区根目录。--json 在标准输出返回一个 JSON 对象，批次 ID 可用于查询或重试。
+
+## 日常操作
+
+| 目标 | 命令 |
+| --- | --- |
+| 创建、查看或检查工作区 | workspace create、workspace info、workspace doctor |
+| 普通分类、方向和具体选题 | category tree、category create、category convert、topic list、topic create |
+| 正文 | section list、section get、section set-content |
+| 文献和科研资源 | reference add、reference link、reference_evidence add、resource add |
+| 附件和关联 | attachment add、attachment export、relation graph |
+| 评分 | evaluation add、evaluation set-current、evaluation compare |
+| 调研提示词和任务 | prompt render、task create、task export、task list |
+| 交换和备份 | import inspect、import preview、import apply、export package、workspace backup、workspace restore |
+| 历史与维修 | history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
+| 接口规范 | schema version、schema export --name records |
+
+在 PowerShell 中用 --input 传入 UTF-8 JSON 文件。--input - 从标准输入读取 JSON。批处理命令使用对象 ID 和修订号。首次登记资源说明需要显式传入空散列。
+
+```powershell
+$cli = 'C:\路径\到\research-cli.exe'
+$workspace = 'D:\科研工作区'
+& $cli --workspace $workspace --json workspace info
+& $cli --workspace $workspace --json category create --role branch --title '无线网络'
+& $cli --workspace $workspace --json import inspect --path 'D:\交换\方向包.zip'
+& $cli --workspace $workspace --json import preview --input 'D:\交换\导入选项.json'
+& $cli --workspace $workspace --json import apply --input 'D:\交换\导入确认.json'
+```
+
+导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
+
+工作区完整备份保留身份和调研任务。恢复完整备份时指定新位置。选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
+
+协议结构见同目录的 manifest.schema.json、records.schema.json 和 task.schema.json。应用在结构校验后检查对象关系、工作区身份、文件路径和散列。examples 目录中的名称、研究文本和评分是合成数据。

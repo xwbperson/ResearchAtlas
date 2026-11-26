@@ -1,0 +1,1022 @@
+use crate::archive::{BundleEntry, preflight, write_bundle, write_report, write_single};
+use crate::assets::{asset_by_hash, inspect_asset, outside_workspace};
+use crate::domain::is_content_owner;
+use crate::package::{
+    BODY_BYTES, ExchangeManifest, ExchangeSource, MANIFEST_BYTES, PackageLimits, PackageType,
+    RECORDS_BYTES, WireRef, check_decoded_size,
+};
+use crate::records::{field_id, record_page, required_string};
+use crate::templates::{Template, template_by_version};
+use crate::workspace::now;
+use crate::{Error, Fields, Kind, Record, RecordQuery, Result, Workspace};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    #[default]
+    Zip,
+    Directory,
+    Markdown,
+    Json,
+    Csv,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExportScope {
+    pub roots: Vec<Uuid>,
+    pub title: Option<String>,
+    pub descendants: bool,
+    pub sections: bool,
+    pub personal: bool,
+    pub references: bool,
+    pub resources: bool,
+    pub attachments: bool,
+    pub asset_bytes: bool,
+    pub evaluations: bool,
+    pub archived: bool,
+    pub prompts: bool,
+}
+
+impl Default for ExportScope {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            title: None,
+            descendants: true,
+            sections: true,
+            personal: false,
+            references: true,
+            resources: true,
+            attachments: true,
+            asset_bytes: true,
+            evaluations: true,
+            archived: true,
+            prompts: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportRequest {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub format: ExportFormat,
+    #[serde(default)]
+    pub scope: ExportScope,
+    #[serde(default)]
+    pub limits: PackageLimits,
+}
+
+#[derive(Serialize)]
+struct ExportPreview {
+    package_type: PackageType,
+    roots: Vec<Uuid>,
+    records: usize,
+    entries: u64,
+    bytes: u64,
+    largest_file_bytes: u64,
+    omitted: Vec<Value>,
+    includes_personal_notes: bool,
+    default_limits_supported: bool,
+}
+
+struct ExportData {
+    manifest: ExchangeManifest,
+    records: Vec<Value>,
+    files: BTreeMap<String, BundleEntry>,
+    included: BTreeSet<Uuid>,
+    report: Vec<ReportRecord>,
+    personal: bool,
+}
+
+struct ReportRecord {
+    record: Record,
+    path: String,
+    body: Option<String>,
+}
+
+impl Workspace {
+    pub fn preview_export(&self, scope: ExportScope, limits: PackageLimits) -> Result<Value> {
+        self.read(|db, manifest| {
+            let data = gather(
+                self,
+                db,
+                manifest.workspace_id,
+                &manifest.name,
+                &scope,
+                false,
+            )?;
+            let (_, preview) = package_contents(data, &limits)?;
+            Ok(json!(preview))
+        })
+    }
+
+    pub fn export_data(&self, request: ExportRequest) -> Result<Value> {
+        let output = outside_workspace(self, &request.path)?;
+        self.read(|db, workspace| {
+            let reader_output = matches!(request.format, ExportFormat::Markdown | ExportFormat::Json | ExportFormat::Csv);
+            let data = gather(self, db, workspace.workspace_id, &workspace.name, &request.scope, reader_output)?;
+            if request.format == ExportFormat::Markdown {
+                return export_markdown(data, &output);
+            }
+            if reader_output {
+                let bytes = match request.format {
+                    ExportFormat::Csv => csv_report(&data)?.into_bytes(),
+                    ExportFormat::Json => serde_json::to_vec_pretty(&json!({
+                        "workspace_id": workspace.workspace_id, "title": data.manifest.title,
+                        "records": data.records, "omitted": data.manifest.omitted,
+                        "markdown": data.report.iter().filter_map(|row| row.body.as_ref().map(|body| (row.record.id, body))).collect::<BTreeMap<_, _>>(),
+                    }))?,
+                    _ => unreachable!(),
+                };
+                let entry = BundleEntry::bytes("report", bytes);
+                write_single(&entry, &output)?;
+                return Ok(json!({"path": output, "format": request.format, "size_bytes": entry.size, "sha256": entry.sha256, "records": data.included.len(), "omitted": data.manifest.omitted}));
+            }
+            let package_id = data.manifest.package_id;
+            let (files, preview) = package_contents(data, &request.limits)?;
+            write_bundle(&files, &output, request.format == ExportFormat::Directory, preview.bytes)?;
+            Ok(json!({"path": output, "format": request.format, "package_id": package_id, "preview": preview}))
+        })
+    }
+}
+
+fn all_records(db: &Connection) -> Result<BTreeMap<Uuid, Record>> {
+    let mut records = BTreeMap::new();
+    let mut cursor = None;
+    loop {
+        let page = record_page(
+            db,
+            RecordQuery {
+                include_archived: true,
+                limit: Some(1000),
+                cursor,
+                ..Default::default()
+            },
+        )?;
+        for record in page.items {
+            records.insert(record.id, record);
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Ok(records);
+        }
+    }
+}
+
+struct Selection {
+    roots: BTreeSet<Uuid>,
+    included: BTreeSet<Uuid>,
+    expanded: HashSet<Uuid>,
+    children: HashMap<Uuid, Vec<Uuid>>,
+    omitted: Vec<Value>,
+    whole: bool,
+}
+
+fn select(records: &BTreeMap<Uuid, Record>, scope: &ExportScope) -> Result<Selection> {
+    let whole = scope.roots.is_empty();
+    let roots: BTreeSet<Uuid> = if whole {
+        records
+            .values()
+            .filter(|record| {
+                eligible(record, scope)
+                    && (matches!(
+                        record.kind,
+                        Kind::Reference | Kind::Resource | Kind::Attachment | Kind::Prompt
+                    ) || (record.kind == Kind::Category && record.scope_id.is_none()))
+            })
+            .map(|record| record.id)
+            .collect()
+    } else {
+        scope.roots.iter().copied().collect()
+    };
+    let mut children: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for record in records.values() {
+        if let Some(owner) = export_owner(record)? {
+            children.entry(owner).or_default().push(record.id);
+        }
+    }
+    let mut included = BTreeSet::new();
+    let mut expanded = HashSet::new();
+    let mut omitted = Vec::new();
+    let mut excluded = HashSet::new();
+    let mut queue: VecDeque<_> = roots.iter().map(|id| (*id, true)).collect();
+    while let Some((id, descend)) = queue.pop_front() {
+        let Some(record) = records.get(&id) else {
+            if roots.contains(&id) {
+                return Err(
+                    Error::new("RECORD_NOT_FOUND", "所选导出对象不存在或在回收站中")
+                        .with_details(json!({"id": id})),
+                );
+            }
+            continue;
+        };
+        if !eligible(record, scope) {
+            if excluded.insert(id) {
+                omitted.push(omission(record, "excluded_by_selection"));
+            }
+            continue;
+        }
+        let first = included.insert(id);
+        if descend && expanded.insert(id) {
+            for &child in children.get(&id).into_iter().flatten() {
+                if matches!(records[&child].kind, Kind::Category | Kind::Topic)
+                    && !scope.descendants
+                {
+                    continue;
+                }
+                queue.push_back((child, true));
+            }
+        }
+        if !first {
+            continue;
+        }
+        if let Some(owner) = export_owner(record)? {
+            let detach_category_root =
+                record.kind == Kind::Category && !whole && roots.contains(&id);
+            if !detach_category_root {
+                queue.push_back((owner, false));
+            }
+        }
+        if record.kind == Kind::AttachmentFolder {
+            if let Some(parent) = record.scope_id {
+                queue.push_back((parent, false));
+            }
+        }
+        if record.kind == Kind::Relation {
+            if let Some(target) = record.identifier("to_id")? {
+                if records.get(&target).is_some_and(|item| {
+                    matches!(
+                        item.kind,
+                        Kind::Reference | Kind::Resource | Kind::Attachment
+                    )
+                }) {
+                    queue.push_back((target, true));
+                }
+            }
+            if let Some(folder) = record.identifier("folder_id")? {
+                queue.push_back((folder, false));
+            }
+        }
+        if record.kind == Kind::Evaluation && scope.references {
+            for evidence in evidence_ids(record)? {
+                queue.push_back((evidence, true));
+            }
+        }
+    }
+    // Drop edges and evidence that cannot be restored within the selected scope.
+    loop {
+        let mut invalid = Vec::new();
+        for &id in &included {
+            let record = &records[&id];
+            let detached = record.kind == Kind::Category && !whole && roots.contains(&id);
+            let missing_owner =
+                !detached && export_owner(record)?.is_some_and(|owner| !included.contains(&owner));
+            let missing_endpoint = record.kind == Kind::Relation
+                && record
+                    .identifier("to_id")?
+                    .is_some_and(|id| !included.contains(&id));
+            if missing_owner || missing_endpoint {
+                invalid.push(id);
+            }
+        }
+        if invalid.is_empty() {
+            break;
+        }
+        for id in invalid {
+            included.remove(&id);
+            omitted.push(omission(&records[&id], "dependency_outside_scope"));
+        }
+    }
+    if roots.iter().any(|id| !included.contains(id)) {
+        return Err(Error::new(
+            "INVALID_EXPORT",
+            "至少一个选中的根对象或其必要所有者被排除",
+        ));
+    }
+    Ok(Selection {
+        roots,
+        included,
+        expanded,
+        children,
+        omitted,
+        whole,
+    })
+}
+
+fn gather(
+    workspace: &Workspace,
+    db: &Connection,
+    workspace_id: Uuid,
+    name: &str,
+    scope: &ExportScope,
+    for_report: bool,
+) -> Result<ExportData> {
+    let records = all_records(db)?;
+    let selection = select(&records, scope)?;
+    let one_root = selection
+        .roots
+        .first()
+        .copied()
+        .filter(|_| selection.roots.len() == 1);
+    let package_type = if selection.whole {
+        PackageType::WorkspaceExchange
+    } else {
+        match one_root.map(|id| records[&id].role()) {
+            Some("branch") => PackageType::Field,
+            Some("direction") => PackageType::Direction,
+            Some("topic") => PackageType::Topic,
+            _ => PackageType::Selection,
+        }
+    };
+    let title = scope
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| {
+            one_root
+                .filter(|_| !selection.whole)
+                .map(|id| records[&id].title())
+                .filter(|title| !title.is_empty())
+        })
+        .unwrap_or(name);
+    let mut manifest = ExchangeManifest {
+        format: "research-topic-package".into(),
+        schema_version: "1.0".into(),
+        package_id: Uuid::new_v4(),
+        package_type,
+        title: title.to_owned(),
+        created_at: now(),
+        source: ExchangeSource {
+            kind: "export".into(),
+            note: None,
+            task_id: None,
+        },
+        source_workspace_id: Some(workspace_id),
+        roots: selection
+            .roots
+            .iter()
+            .map(|&id| WireRef::Id { id })
+            .collect(),
+        target_hint: None,
+        records_file: "records.json".into(),
+        files: None,
+        omitted: selection.omitted.clone(),
+    };
+    let mut wire_records = Vec::with_capacity(selection.included.len());
+    let mut files = BTreeMap::new();
+    let mut templates = BTreeMap::new();
+    let mut report = Vec::new();
+    let mut includes_personal = false;
+    for &id in &selection.included {
+        let record = &records[&id];
+        let mut fields = wire_fields(record, &selection, scope)?;
+        if is_content_owner(record.kind) {
+            let binding = read_binding(
+                db,
+                &mut templates,
+                record,
+                "content_template_id",
+                "content_template_version",
+            )?
+            .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "导出对象没有已登记内容模板"))?;
+            fields.insert(
+                "content_template".into(),
+                json!({"template":{"id":binding.0},"version":binding.1}),
+            );
+            let complete = selection.expanded.contains(&id)
+                && scope.sections
+                && selection
+                    .children
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .all(|child| {
+                        records[child].kind != Kind::Section || selection.included.contains(child)
+                    });
+            fields.insert("sections_complete".into(), json!(complete));
+            if !complete {
+                manifest.omitted.push(
+                    json!({"object":{"id":id}, "field":"sections", "reason":"partial_selection"}),
+                );
+            }
+            if matches!(record.role(), "direction" | "topic") {
+                let current = record.identifier("current_evaluation_id")?;
+                if selection.expanded.contains(&id)
+                    && scope.evaluations
+                    && current.is_none_or(|id| selection.included.contains(&id))
+                {
+                    fields.insert(
+                        "current_evaluation".into(),
+                        current.map(wire_ref).unwrap_or(Value::Null),
+                    );
+                } else {
+                    manifest.omitted.push(json!({"object":{"id":id}, "field":"current_evaluation", "reason":"partial_selection"}));
+                }
+            }
+        }
+        if record.kind == Kind::Evaluation {
+            if let Some(binding) = read_binding(
+                db,
+                &mut templates,
+                record,
+                "template_id",
+                "template_version",
+            )? {
+                fields.insert("template".into(), wire_ref(binding.0));
+                fields.insert("template_version".into(), json!(binding.1));
+            }
+        }
+        let mut report_body = None;
+        if let (Some(path), Some(hash)) = (&record.body_path, &record.body_hash) {
+            let source = workspace.resolve(path)?;
+            let name = format!("content/{}.md", record.id);
+            let byte_count = fs::metadata(&source)?.len();
+            if for_report {
+                let bytes = fs::read(&source)?;
+                if crate::journal::digest(&bytes) != *hash {
+                    return Err(Error::new(
+                        "BODY_CONFLICT",
+                        "阅读报告生成期间，正文与已登记版本不同",
+                    )
+                    .with_details(json!({"id": id})));
+                }
+                report_body = Some(
+                    String::from_utf8(bytes)
+                        .map_err(|_| Error::new("INVALID_UTF8", "阅读报告包含无法解码的正文"))?,
+                );
+            }
+            files.insert(
+                name.clone(),
+                BundleEntry::file(&name, source, hash.clone(), byte_count)?,
+            );
+            fields.insert("body_file".into(), json!(name));
+            includes_personal |= record.kind == Kind::Section
+                && record.fields.get("personal") == Some(&Value::Bool(true));
+        }
+        if record.kind == Kind::Attachment {
+            let hash = required_string(&record.fields, "sha256")?;
+            let asset = asset_by_hash(db, hash)?
+                .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "附件没有资产登记"))?;
+            let asset = if scope.asset_bytes {
+                inspect_asset(workspace, asset)?
+            } else {
+                asset
+            };
+            match (scope.asset_bytes, asset.availability.as_str()) {
+                (true, "available") => {
+                    let name = format!("assets/{}", asset.sha256);
+                    if !files.contains_key(&name) {
+                        files.insert(
+                            name.clone(),
+                            BundleEntry::file(
+                                &name,
+                                workspace.resolve(&asset.relative_path)?,
+                                asset.sha256,
+                                asset.size_bytes as u64,
+                            )?,
+                        );
+                    }
+                    fields.insert("asset_file".into(), json!(name));
+                }
+                (true, "fault") => {
+                    return Err(Error::new(
+                        "ASSET_FAULT",
+                        "附件字节有故障，可排除附件字节或先诊断",
+                    )
+                    .with_details(json!({"id":id,"sha256":hash})));
+                }
+                _ => {
+                    fields.insert("omitted".into(), json!(true));
+                    manifest.omitted.push(json!({
+                        "object": {"id":id}, "field":"asset_bytes", "sha256":hash,
+                        "reason":if scope.asset_bytes { "pending" } else { "excluded_by_selection" }
+                    }));
+                }
+            }
+        }
+        wire_records.push(json!({"record_key":format!("record_{id}"), "kind":record.kind,"op":"snapshot","id":id,
+            "fields":fields, "provenance":{"revision":record.revision,"updated_at":record.updated_at}}));
+        if for_report {
+            report.push(ReportRecord {
+                record: record.clone(),
+                path: local_title_path(&records, record),
+                body: report_body,
+            });
+        }
+    }
+    for ((id, version), template) in templates {
+        wire_records.push(json!({"record_key":format!("template_{id}_{version}"),"kind":"template","op":"snapshot","id":id,
+            "fields":{"title":template.title,"kind":template.kind,"applicable_to":template.applicable_to,
+              "version":version,"definition":template.definition,"description":template.description}}));
+    }
+    Ok(ExportData {
+        manifest,
+        records: wire_records,
+        files,
+        included: selection.included,
+        report,
+        personal: includes_personal,
+    })
+}
+
+fn eligible(record: &Record, scope: &ExportScope) -> bool {
+    if record.deleted_at.is_some() || (!scope.archived && record.archived_at.is_some()) {
+        return false;
+    }
+    match record.kind {
+        Kind::Section => {
+            scope.sections
+                && (scope.personal || record.fields.get("personal") != Some(&Value::Bool(true)))
+        }
+        Kind::Reference | Kind::ReferenceEvidence => scope.references,
+        Kind::Resource => scope.resources,
+        Kind::Attachment | Kind::AttachmentFolder => scope.attachments,
+        Kind::Evaluation => scope.evaluations,
+        Kind::Prompt => scope.prompts,
+        Kind::Relation => match record.fields.get("relation_type").and_then(Value::as_str) {
+            Some("reference_link") => scope.references,
+            Some("resource_link") => scope.resources,
+            Some("attachment_link") => scope.attachments,
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+fn export_owner(record: &Record) -> Result<Option<Uuid>> {
+    if record.kind == Kind::AttachmentFolder {
+        return record.identifier("owner_id");
+    }
+    Ok(record.scope_id)
+}
+
+fn omission(record: &Record, reason: &str) -> Value {
+    json!({"object":{"id":record.id}, "kind":record.kind, "reason":reason})
+}
+
+fn wire_ref(id: Uuid) -> Value {
+    json!({"id": id})
+}
+
+fn wire_fields(record: &Record, selection: &Selection, scope: &ExportScope) -> Result<Fields> {
+    let mut fields = record.fields.clone();
+    for (internal, external) in [
+        ("parent_id", "parent"),
+        ("direction_id", "direction"),
+        ("owner_id", "owner"),
+        ("parent_folder_id", "parent_folder"),
+        ("from_id", "from"),
+        ("to_id", "to"),
+        ("folder_id", "folder"),
+        ("relation_id", "relation"),
+        ("supersedes_id", "supersedes"),
+    ] {
+        if let Some(value) = fields.remove(internal) {
+            let binding = value
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .filter(|id| selection.included.contains(id));
+            if matches!(external, "supersedes" | "folder") && binding.is_none() {
+                continue;
+            }
+            fields.insert(
+                external.into(),
+                binding.map(wire_ref).unwrap_or(Value::Null),
+            );
+        }
+    }
+    if record.kind == Kind::Category
+        && !selection.whole
+        && selection.roots.contains(&record.id)
+        && record
+            .scope_id
+            .is_some_and(|id| !selection.included.contains(&id))
+    {
+        fields.insert("parent".into(), Value::Null);
+    }
+    for field in [
+        "content_template_id",
+        "content_template_version",
+        "current_evaluation_id",
+        "template_id",
+        "template_version",
+    ] {
+        fields.remove(field);
+    }
+    if record.archived_at.is_some() {
+        fields.insert("archived".into(), json!(true));
+    }
+    if let Some(scores) = fields.get_mut("scores").and_then(Value::as_array_mut) {
+        for score in scores {
+            let score = score
+                .as_object_mut()
+                .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "评分数据不是对象"))?;
+            let evidence = score
+                .remove("evidence_reference_ids")
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default();
+            let refs = evidence
+                .into_iter()
+                .filter_map(|id| id.as_str().and_then(|id| Uuid::parse_str(id).ok()))
+                .filter(|id| scope.references && selection.included.contains(id))
+                .map(wire_ref)
+                .collect::<Vec<_>>();
+            score.insert("evidence_refs".into(), json!(refs));
+        }
+    }
+    Ok(fields)
+}
+
+fn evidence_ids(record: &Record) -> Result<Vec<Uuid>> {
+    let Some(scores) = record.fields.get("scores").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    scores
+        .iter()
+        .flat_map(|score| {
+            score
+                .get("evidence_reference_ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .map(|value| serde_json::from_value(value.clone()).map_err(Into::into))
+        .collect()
+}
+
+fn read_binding(
+    db: &Connection,
+    templates: &mut BTreeMap<(Uuid, u32), Template>,
+    record: &Record,
+    id_field: &str,
+    version_field: &str,
+) -> Result<Option<(Uuid, u32)>> {
+    let id = field_id(&record.fields, id_field)?;
+    let version = record
+        .fields
+        .get(version_field)
+        .and_then(Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok());
+    match (id, version) {
+        (None, None) => Ok(None),
+        (Some(id), Some(version)) => {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                templates.entry((id, version))
+            {
+                let template = template_by_version(db, id, version)?
+                    .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "导出绑定的模板版本不存在"))?;
+                entry.insert(template);
+            }
+            Ok(Some((id, version)))
+        }
+        _ => Err(Error::new("WORKSPACE_CORRUPT", "模板绑定缺少版本或 ID")),
+    }
+}
+
+fn package_contents(
+    mut data: ExportData,
+    limits: &PackageLimits,
+) -> Result<(Vec<BundleEntry>, ExportPreview)> {
+    if data.records.len() > limits.records {
+        return Err(
+            Error::new("PACKAGE_LIMIT_EXCEEDED", "所选记录数超过本次交换限制")
+                .with_details(json!({"records": data.records.len(), "limit": limits.records})),
+        );
+    }
+    let records = BundleEntry::bytes(
+        "records.json",
+        serde_json::to_vec(&json!({"records":data.records}))?,
+    );
+    check_decoded_size(&records.path, records.size, RECORDS_BYTES)?;
+    data.files.insert("records.json".into(), records);
+    for file in data
+        .files
+        .values()
+        .filter(|file| file.path.starts_with("content/"))
+    {
+        check_decoded_size(&file.path, file.size, BODY_BYTES)?;
+    }
+    data.manifest.files = Some(data.files.values().map(BundleEntry::declaration).collect());
+    let header = BundleEntry::bytes("manifest.json", serde_json::to_vec_pretty(&data.manifest)?);
+    check_decoded_size(&header.path, header.size, MANIFEST_BYTES)?;
+    let files = std::iter::once(header)
+        .chain(data.files.into_values())
+        .collect::<Vec<_>>();
+    let (entries, bytes) = preflight(&files, limits)?;
+    let default = PackageLimits::default();
+    let preview = ExportPreview {
+        package_type: data.manifest.package_type,
+        roots: data
+            .manifest
+            .roots
+            .iter()
+            .filter_map(|root| match root {
+                WireRef::Id { id } => Some(*id),
+                _ => None,
+            })
+            .collect(),
+        records: data.records.len(),
+        entries,
+        bytes,
+        largest_file_bytes: files.iter().map(|file| file.size).max().unwrap_or(0),
+        omitted: data.manifest.omitted,
+        includes_personal_notes: data.personal,
+        default_limits_supported: data.records.len() <= default.records
+            && preflight(&files, &default).is_ok(),
+    };
+    Ok((files, preview))
+}
+
+fn local_title_path(records: &BTreeMap<Uuid, Record>, record: &Record) -> String {
+    let mut found = vec![record.title()];
+    let mut next = record.scope_id;
+    let mut seen = HashSet::from([record.id]);
+    while let Some(id) = next.filter(|id| seen.insert(*id)) {
+        let Some(parent) = records.get(&id) else {
+            break;
+        };
+        found.push(parent.title());
+        next = parent.scope_id;
+    }
+    found.reverse();
+    found.join(" / ")
+}
+
+fn export_markdown(mut data: ExportData, output: &Path) -> Result<Value> {
+    let mut filenames = BTreeMap::new();
+    let mut links = HashMap::new();
+    let stem = output
+        .file_stem()
+        .and_then(|part| part.to_str())
+        .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "报告需要合法文件名"))?;
+    let companion = output.with_file_name(format!("{stem}.assets"));
+    let companion_uri = uri_segment(&format!("{stem}.assets"));
+    for row in &data.report {
+        let record = &row.record;
+        if record.kind != Kind::Attachment {
+            continue;
+        }
+        let hash = required_string(&record.fields, "sha256")?;
+        if !data.files.contains_key(&format!("assets/{hash}")) {
+            continue;
+        }
+        let filename = filenames.entry(hash.to_owned()).or_insert_with(|| {
+            let extension = record
+                .fields
+                .get("extension")
+                .and_then(Value::as_str)
+                .filter(|extension| {
+                    !extension.is_empty()
+                        && extension.len() <= 16
+                        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                });
+            extension.map_or_else(
+                || hash.to_owned(),
+                |ext| format!("{hash}.{}", ext.to_ascii_lowercase()),
+            )
+        });
+        links.insert(record.id, format!("{companion_uri}/{filename}"));
+    }
+    let report = markdown_report(&data, &links)?;
+    let entry = BundleEntry::bytes("report", report.into_bytes());
+    let assets = filenames
+        .into_iter()
+        .map(|(hash, filename)| {
+            let mut entry = data
+                .files
+                .remove(&format!("assets/{hash}"))
+                .ok_or_else(|| Error::new("INVALID_EXPORT", "报告缺少已选择的附件"))?;
+            entry.path = filename;
+            Ok(entry)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let companion = (!assets.is_empty()).then_some(companion);
+    write_report(
+        &entry,
+        output,
+        companion.as_deref().map(|path| (path, assets.as_slice())),
+    )?;
+    Ok(
+        json!({"path": output, "format": ExportFormat::Markdown, "size_bytes": entry.size,
+        "sha256": entry.sha256, "records": data.included.len(), "omitted": data.manifest.omitted,
+        "attachment_directory": companion, "attachment_files": assets.len()}),
+    )
+}
+
+fn uri_segment(name: &str) -> String {
+    let mut encoded = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+fn markdown_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<String> {
+    let mut text = format!("# {}\n\n", data.manifest.title.replace(['\r', '\n'], " "));
+    let records: HashMap<_, _> = data
+        .report
+        .iter()
+        .map(|row| (row.record.id, &row.record))
+        .collect();
+    let mut rows = data
+        .report
+        .iter()
+        .filter(|row| {
+            !matches!(
+                row.record.kind,
+                Kind::Relation | Kind::Evaluation | Kind::AttachmentFolder
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by_cached_key(|row| (row.path.clone(), row.record.id));
+    for row in rows {
+        if row.record.title().is_empty() {
+            continue;
+        }
+        let record = &row.record;
+        if matches!(record.kind, Kind::Reference | Kind::Attachment) {
+            text.push_str(&format!(
+                "<a id=\"{}-{}\"></a>\n\n",
+                record.kind.name(),
+                record.id
+            ));
+        }
+        text.push_str(&format!("## {}\n\n", row.path.replace(['\r', '\n'], " ")));
+        if let Some(summary) = row
+            .record
+            .fields
+            .get("summary")
+            .or_else(|| row.record.fields.get("note"))
+            .and_then(Value::as_str)
+        {
+            text.push_str(summary);
+            text.push_str("\n\n");
+        }
+        if let Some(doi) = row.record.fields.get("doi").and_then(Value::as_str) {
+            text.push_str(&format!("DOI {doi}\n\n"));
+        }
+        if let Some(evaluation) = record
+            .identifier("current_evaluation_id")?
+            .and_then(|id| records.get(&id))
+        {
+            let summary = crate::evaluation::evaluation_summary(&evaluation.fields)?;
+            match summary.score {
+                Some(score) => text.push_str(&format!("当前评分 {score:.2} / 10\n\n")),
+                None => text.push_str("当前评分未完成\n\n"),
+            }
+        }
+        if record.kind == Kind::Attachment {
+            match links.get(&record.id) {
+                Some(path) => text.push_str(&format!("[附件文件](<{path}>)\n\n")),
+                None => text.push_str("本报告未附附件文件。\n\n"),
+            }
+        }
+        if let Some(body) = &row.body {
+            text.push_str(&report_body(
+                body.trim_start_matches('\u{feff}'),
+                &records,
+                links,
+            ));
+            text.push_str("\n\n");
+        }
+    }
+    Ok(text)
+}
+
+fn report_body(
+    body: &str,
+    records: &HashMap<Uuid, &Record>,
+    assets: &HashMap<Uuid, String>,
+) -> String {
+    let mut text = String::with_capacity(body.len());
+    let mut start = 0;
+    for link in crate::links::logical_links(body) {
+        let WireRef::Id { id } = link.reference else {
+            continue;
+        };
+        let Some(target) = records.get(&id).filter(|record| record.kind == link.kind) else {
+            continue;
+        };
+        let scheme_start = link.token.start
+            - if link.kind == Kind::Attachment {
+                "attachment:".len()
+            } else {
+                "ref:".len()
+            };
+        let uri = assets
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("#{}-{id}", target.kind.name()));
+        let prefix = &body[..scheme_start];
+        if prefix.ends_with('<')
+            && !prefix.ends_with("](<")
+            && body[link.token.end..].starts_with('>')
+        {
+            text.push_str(&body[start..scheme_start - 1]);
+            let label = if link.kind == Kind::Attachment {
+                "附件"
+            } else {
+                "文献"
+            };
+            text.push_str(&format!("[{label}](<{uri}>)"));
+            start = link.token.end + 1;
+        } else {
+            text.push_str(&body[start..scheme_start]);
+            text.push_str(&uri);
+            start = link.token.end;
+        }
+    }
+    text.push_str(&body[start..]);
+    text
+}
+
+fn csv_report(data: &ExportData) -> Result<String> {
+    let records: HashMap<_, _> = data
+        .report
+        .iter()
+        .map(|row| (row.record.id, &row.record))
+        .collect();
+    let mut text =
+        String::from("\u{feff}类型,路径,标题,摘要,修订号,当前评分,评分模板,评分结论,正文\r\n");
+    for row in &data.report {
+        let revision = row.record.revision.to_string();
+        let summary = row
+            .record
+            .fields
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let evaluation = row
+            .record
+            .identifier("current_evaluation_id")?
+            .and_then(|id| records.get(&id));
+        let (score, template, conclusion) = if let Some(evaluation) = evaluation {
+            let answer = crate::evaluation::evaluation_summary(&evaluation.fields)?;
+            let score = answer
+                .score
+                .map_or_else(|| "未完成".to_owned(), |value| format!("{value:.2}"));
+            let snapshot = &evaluation.fields["template_snapshot"];
+            let template = format!(
+                "{} v{}",
+                snapshot["title"].as_str().unwrap_or_default(),
+                snapshot["version"]
+            );
+            (
+                score,
+                template,
+                evaluation
+                    .fields
+                    .get("conclusion")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )
+        } else {
+            (String::new(), String::new(), "")
+        };
+        let fields = [
+            row.record.kind.name(),
+            &row.path,
+            row.record.title(),
+            summary,
+            &revision,
+            &score,
+            &template,
+            conclusion,
+            row.body.as_deref().unwrap_or_default(),
+        ];
+        text.push_str(
+            &fields
+                .into_iter()
+                .map(csv_cell)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        text.push_str("\r\n");
+    }
+    Ok(text)
+}
+
+fn csv_cell(text: &str) -> String {
+    let dangerous =
+        text.starts_with(['\t', '\r', '\n']) || text.trim_start().starts_with(['=', '+', '-', '@']);
+    format!(
+        "\"{}{}\"",
+        if dangerous { "'" } else { "" },
+        text.replace('"', "\"\"")
+    )
+}

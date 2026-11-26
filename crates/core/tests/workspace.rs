@@ -1,0 +1,483 @@
+use research_core::Workspace;
+use serde_json::json;
+use uuid::Uuid;
+
+#[test]
+fn creates_an_empty_portable_workspace_with_builtin_templates() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("研究调研 工作区");
+    let workspace = Workspace::create(&path, "研究调研").unwrap();
+    let initial = workspace.info().unwrap();
+
+    drop(workspace);
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.info().unwrap(), initial);
+    assert_eq!(initial.name, "研究调研");
+    assert_eq!(initial.schema_version, 1);
+    assert_eq!(initial.workspace_revision, 0);
+    assert_eq!(initial.category_count, 0);
+    assert_eq!(initial.topic_count, 0);
+    assert_eq!(initial.reference_count, 0);
+
+    let templates = reopened.templates().unwrap();
+    assert_eq!(templates.len(), 6);
+    let directions = templates
+        .iter()
+        .find(|item| item.applicable_to == ["direction"] && item.kind == "content")
+        .unwrap();
+    assert_eq!(
+        directions.definition["sections"].as_array().unwrap().len(),
+        17
+    );
+    assert!(path.join("AGENTS.md").is_file());
+    assert!(path.join("workspace.json").is_file());
+    assert!(path.join("data/workspace.sqlite").is_file());
+    assert!(path.join("content").is_dir());
+    assert!(path.join("assets/sha256").is_dir());
+}
+
+#[test]
+fn creates_a_direction_and_topic_under_their_legal_parents_and_replays_a_batch() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("分类与选题");
+    let workspace = Workspace::create(&path, "个人研究").unwrap();
+    let branch = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    let operation = Uuid::new_v4();
+    let request = json!({"operations": [
+        {"action": "create", "kind": "category", "id": branch, "fields": {"title":"计算机科学","role":"branch"}},
+        {"action": "create", "kind": "category", "id": direction, "fields": {"title":"无线感知","role":"direction","parent_id":branch}},
+        {"action": "create", "kind": "topic", "id":topic, "fields":{"title":"跨设备活动识别","direction_id":direction}}
+    ]});
+    let result = workspace.apply_batch(operation, request.clone()).unwrap();
+    assert_eq!(result["workspace_revision"], 1);
+    assert_eq!(workspace.apply_batch(operation, request).unwrap(), result);
+    let rejected = workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"create","kind":"topic","fields":{"title":"非法归属","direction_id":branch}}
+    ]})).unwrap_err();
+    assert_eq!(rejected.code, "INVALID_PARENT");
+    let same_name = workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"topic","fields":{"title":"跨设备活动识别","direction_id":direction}}
+    ]})).unwrap_err();
+    assert_eq!(same_name.code, "DUPLICATE_RECORD");
+
+    drop(workspace);
+    let workspace = Workspace::open(&path).unwrap();
+    assert_eq!(
+        workspace.record(direction).unwrap().fields["parent_id"],
+        json!(branch)
+    );
+    assert_eq!(
+        workspace.record(topic).unwrap().fields["direction_id"],
+        json!(direction)
+    );
+    let sections = workspace
+        .list_records(research_core::RecordQuery {
+            kind: Some(research_core::Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(sections.items.len(), 15);
+    for section in sections.items {
+        assert_eq!(
+            workspace.markdown(section.id).unwrap().body.as_deref(),
+            Some("")
+        );
+    }
+    assert_eq!(workspace.info().unwrap().workspace_revision, 1);
+}
+
+#[test]
+fn markdown_roundtrip_indexes_chinese_and_keeps_external_edits_on_conflict() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("内容保存");
+    let workspace = Workspace::create(&path, "个人研究").unwrap();
+    let direction = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"无线感知"}}
+    ]})).unwrap();
+    let section = workspace
+        .list_records(research_core::RecordQuery {
+            kind: Some(research_core::Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|section| section.fields["key"] == "frontier")
+        .unwrap();
+    let request = |revision, hash: &Option<String>, body| {
+        json!({"operations": [
+            {"action":"update","id":section.id,"expect_revision":revision,"expect_body_hash":hash,"body":body}
+        ]})
+    };
+    let body = "# 前沿\n已有原文证据与调度方法。\n";
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            request(section.revision, &section.body_hash, body),
+        )
+        .unwrap();
+    let saved = workspace.markdown(section.id).unwrap();
+    assert_eq!(saved.body.as_deref(), Some(body));
+    let hits = workspace
+        .search(research_core::SearchQuery {
+            query: "证据".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(hits.items.iter().any(|hit| hit.record.id == section.id));
+    let markdown_path = path.join(saved.record.body_path.as_deref().unwrap());
+    let external = "# 外部编辑\n更新待查原文。\n";
+    std::fs::write(&markdown_path, external).unwrap();
+    let error = workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            request(
+                saved.record.revision,
+                &saved.record.body_hash,
+                "界面中的旧草稿",
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "BODY_CONFLICT");
+    assert_eq!(std::fs::read_to_string(&markdown_path).unwrap(), external);
+    let registered = workspace.register_external_markdown(section.id).unwrap();
+    assert_eq!(registered.record.revision, saved.record.revision + 1);
+    assert_eq!(registered.record.source, "external_edit");
+    assert_eq!(
+        registered.record.fields["verification_status"],
+        "unverified"
+    );
+    drop(workspace);
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(
+        reopened.markdown(section.id).unwrap().body.as_deref(),
+        Some(external)
+    );
+    let hits = reopened
+        .search(research_core::SearchQuery {
+            query: "待查".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(hits.items.iter().any(|hit| hit.record.id == section.id));
+}
+
+#[test]
+fn a_moved_workspace_recovers_its_deep_tree_files_relations_and_search_index() {
+    use research_core::{AttachmentAdd, Kind, RecordQuery, SearchQuery};
+    use std::fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let source = temporary.path().join("源工作区");
+    let workspace = Workspace::create(&source, "移动用工作区").unwrap();
+    let mut parent = None;
+    let mut operations = Vec::new();
+    for depth in 0..20 {
+        let id = Uuid::new_v4();
+        operations.push(
+            json!({"action":"create","kind":"category","id":id,"fields":{
+                "role":"branch","title":format!("深层分类 {depth}"),"parent_id":parent
+            }}),
+        );
+        parent = Some(id);
+    }
+    let direction = Uuid::new_v4();
+    operations.push(
+        json!({"action":"create","kind":"category","id":direction,"fields":{
+            "role":"direction","title":"深层方向","parent_id":parent
+        }}),
+    );
+    workspace
+        .apply_batch(Uuid::new_v4(), json!({"operations":operations}))
+        .unwrap();
+    let section = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["key"] == "overview")
+        .unwrap();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"update","id":section.id,
+        "expect_revision":section.revision,"expect_body_hash":section.body_hash,"body":"独立检索词：迁移青石"}]})).unwrap();
+    let input = temporary.path().join("可迁移 附件.txt");
+    fs::write(&input, "材料字节").unwrap();
+    workspace
+        .add_attachments(
+            Uuid::new_v4(),
+            AttachmentAdd {
+                paths: vec![input.clone()],
+                owner_id: Some(direction),
+                expect_revision: None,
+                folder_id: None,
+            },
+        )
+        .unwrap();
+    fs::remove_file(input).unwrap();
+    let identity = workspace.info().unwrap();
+    let body_hash = workspace.record(section.id).unwrap().body_hash;
+    let attachments = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    fs::rename(&source, temporary.path().join("移动 后的科研目录")).unwrap();
+    let moved = Workspace::open(temporary.path().join("移动 后的科研目录")).unwrap();
+    assert_eq!(moved.info().unwrap(), identity);
+    assert_eq!(moved.path_titles(direction).unwrap().len(), 21);
+    assert_eq!(moved.record(section.id).unwrap().body_hash, body_hash);
+    let deep_tree = moved.tree(Default::default()).unwrap();
+    assert!(deep_tree.iter().any(|row| row.record.id == direction
+        && row.depth == 20
+        && row.record.fields["role"] == "direction"));
+    assert!(deep_tree.iter().any(|row| row.record.id == parent.unwrap()
+        && row.depth == 19
+        && row.record.fields["role"] == "branch"));
+    assert!(moved.doctor().unwrap().healthy);
+    let result = temporary.path().join("另存后的附件.txt");
+    moved.export_attachment(attachments[0].id, &result).unwrap();
+    assert_eq!(fs::read_to_string(result).unwrap(), "材料字节");
+    assert_eq!(
+        moved
+            .list_records(RecordQuery {
+                kind: Some(Kind::Relation),
+                scope_id: Some(direction),
+                ..Default::default()
+            })
+            .unwrap()
+            .items[0]
+            .fields["to_id"],
+        json!(attachments[0].id)
+    );
+
+    rusqlite::Connection::open(moved.root().join("data/workspace.sqlite"))
+        .unwrap()
+        .execute_batch("DROP TABLE search_index;")
+        .unwrap();
+    assert!(
+        moved
+            .search(SearchQuery {
+                query: "青石".into(),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    moved.rebuild_index().unwrap();
+    let hits = moved
+        .search(SearchQuery {
+            query: "青石".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(hits.items.iter().any(|hit| hit.record.id == section.id));
+    assert_eq!(moved.record(section.id).unwrap().body_hash, body_hash);
+    let outgoing = temporary.path().join("深层分支.zip");
+    moved
+        .export_data(research_core::ExportRequest {
+            path: outgoing.clone(),
+            format: research_core::ExportFormat::Zip,
+            scope: research_core::ExportScope {
+                roots: vec![deep_tree[0].record.id],
+                ..Default::default()
+            },
+            limits: Default::default(),
+        })
+        .unwrap();
+    let receiver =
+        Workspace::create(temporary.path().join("深层导入目标"), "深层导出复核").unwrap();
+    let request: research_core::ImportRequest =
+        serde_json::from_value(json!({"path":outgoing})).unwrap();
+    let plan = receiver.preview_import(request.clone()).unwrap()["plan"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    receiver
+        .apply_import(Uuid::new_v4(), request, plan)
+        .unwrap();
+    assert_eq!(receiver.path_titles(direction).unwrap().len(), 21);
+}
+
+#[test]
+fn refuses_a_future_workspace_format_without_modifying_its_files() {
+    use std::fs;
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("未来版本");
+    let workspace = Workspace::create(&path, "版本校验").unwrap();
+    let manifest_path = path.join("workspace.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["schema_version"] = json!(999);
+    let header = serde_json::to_vec(&manifest).unwrap();
+    fs::write(&manifest_path, &header).unwrap();
+    let original = fs::read(path.join("data/workspace.sqlite")).unwrap();
+    assert_eq!(
+        Workspace::open(&path).unwrap_err().code,
+        "WORKSPACE_VERSION_UNSUPPORTED"
+    );
+    assert_eq!(workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"create","kind":"category","fields":{"title":"禁止写入","role":"branch"}}]}))
+        .unwrap_err().code, "WORKSPACE_VERSION_UNSUPPORTED");
+    assert_eq!(fs::read(manifest_path).unwrap(), header);
+    assert_eq!(
+        fs::read(path.join("data/workspace.sqlite")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn directory_attachments_keep_their_hierarchy_and_remain_usable_after_source_removal() {
+    use research_core::{AttachmentAdd, Kind, RecordQuery};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("附件管理"), "附件夹具").unwrap();
+    let owner = Uuid::new_v4();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"create","kind":"category","id":owner,
+        "fields":{"role":"direction","title":"附件方向"}}]}),
+    )
+    .unwrap();
+    let input = temp.path().join("批量附件");
+    let nested = input.join("数据子目录");
+    fs::create_dir_all(&nested).unwrap();
+    let data: [(&str, &[u8], &str); 4] = [
+        ("说明.md", "文本预览".as_bytes(), "text"),
+        ("图像.gif", b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;", "image"),
+        ("论文.pdf", b"%PDF-1.4\n%%EOF\n", "pdf"),
+        ("观测.bin", &[0, 23, 137, 252], "other"),
+    ];
+    for (name, bytes, _) in data {
+        fs::write(nested.join(name), bytes).unwrap();
+    }
+    ws.add_attachments(
+        Uuid::new_v4(),
+        AttachmentAdd {
+            paths: vec![input.clone()],
+            owner_id: Some(owner),
+            expect_revision: None,
+            folder_id: None,
+        },
+    )
+    .unwrap();
+    for (name, _, _) in data {
+        fs::remove_file(nested.join(name)).unwrap();
+    }
+    fs::remove_dir(nested).unwrap();
+    fs::remove_dir(input).unwrap();
+    let records = |kind| {
+        ws.list_records(RecordQuery {
+            kind: Some(kind),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+    };
+    let folders = ws.attachment_folders(owner).unwrap();
+    assert_eq!(folders.len(), 2);
+    assert_eq!(folders.len(), records(Kind::AttachmentFolder).len());
+    let top = folders
+        .iter()
+        .find(|item| item.title() == "批量附件")
+        .unwrap();
+    let child = folders
+        .iter()
+        .find(|item| item.title() == "数据子目录")
+        .unwrap();
+    assert_eq!(child.fields["parent_folder_id"], json!(top.id));
+    let links = records(Kind::Relation);
+    assert_eq!(links.len(), 4);
+    assert!(
+        links
+            .iter()
+            .all(|item| item.fields["folder_id"] == json!(child.id))
+    );
+    let attachments = records(Kind::Attachment);
+    for (name, bytes, format) in data {
+        let asset = attachments
+            .iter()
+            .find(|item| item.title() == name)
+            .unwrap();
+        assert_eq!(ws.attachment_preview(asset.id).unwrap()["format"], format);
+        let outgoing = temp.path().join(format!("另存-{name}"));
+        ws.export_attachment(asset.id, &outgoing).unwrap();
+        assert_eq!(fs::read(outgoing).unwrap(), bytes);
+    }
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[cfg(windows)]
+#[test]
+fn fails_cleanly_when_both_the_markdown_and_workspace_draft_cannot_be_written() {
+    use research_core::{Draft, Kind, RecordQuery};
+    use std::fs;
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("只读故障验收");
+    let workspace = Workspace::create(&path, "保存故障").unwrap();
+    let owner = Uuid::new_v4();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{"action":"create","kind":"category","id":owner,
+        "fields":{"role":"direction","title":"原始方向"}}]}),
+        )
+        .unwrap();
+    let record = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(owner),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let body_path = path.join(record.body_path.as_deref().unwrap());
+    let saved = fs::read(&body_path).unwrap();
+    let mut permissions = fs::metadata(&body_path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&body_path, permissions.clone()).unwrap();
+    let draft_directory = path.join(".workspace/drafts");
+    let parked = path.join(".workspace/drafts-for-test");
+    fs::rename(&draft_directory, &parked).unwrap();
+    fs::write(&draft_directory, "模拟不可写的草稿目录").unwrap();
+    let original_revision = workspace.info().unwrap().workspace_revision;
+    let operation = Uuid::new_v4();
+    let draft = "中文草稿全文\n保留引号\"和换行";
+    let request = json!({"operations":[{"action":"update","id":record.id,"expect_revision":record.revision,
+        "expect_body_hash":record.body_hash,"body":draft}]});
+    let save = workspace.apply_batch(operation, request.clone());
+    let autosave = workspace.save_draft(Draft {
+        id: record.id,
+        body: draft.to_owned(),
+        base_revision: record.revision,
+        base_hash: record.body_hash.clone(),
+        saved_at: String::new(),
+    });
+    permissions.set_readonly(false);
+    fs::set_permissions(&body_path, permissions).unwrap();
+    fs::remove_file(&draft_directory).unwrap();
+    fs::rename(&parked, &draft_directory).unwrap();
+    assert!(save.is_err());
+    assert!(autosave.is_err());
+    assert_eq!(fs::read(body_path).unwrap(), saved);
+    assert_eq!(
+        workspace.info().unwrap().workspace_revision,
+        original_revision
+    );
+    assert!(workspace.operation_status(operation).unwrap().is_none());
+    assert!(workspace.draft(record.id).unwrap().is_none());
+    workspace.apply_batch(operation, request).unwrap();
+    assert_eq!(
+        workspace.markdown(record.id).unwrap().body.as_deref(),
+        Some(draft)
+    );
+}

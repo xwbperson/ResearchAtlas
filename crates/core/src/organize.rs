@@ -1,0 +1,307 @@
+use crate::batch::{Editor, NewRecord, bind_template, bound_template, ensure_active, into_fields};
+use crate::diagnostics::parse_id;
+use crate::domain::{ensure_structure, is_content_owner};
+use crate::journal::derived_uuid;
+use crate::records::{active_children, find_identity, require_record};
+use crate::templates::{
+    Template, default_template, equivalent_template, persist_template, template_by_version,
+};
+use crate::{Error, Kind, Record, Result, Workspace};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use uuid::Uuid;
+
+pub(crate) struct Conversion {
+    pub(crate) migrate_to: Option<Uuid>,
+    pub(crate) new_direction_title: Option<String>,
+    pub(crate) template_id: Option<Uuid>,
+    pub(crate) template_version: Option<u32>,
+    pub(crate) unlink: Vec<Uuid>,
+}
+
+pub(crate) fn convert(
+    editor: &mut Editor<'_>,
+    mut owner: Record,
+    role: &str,
+    options: Conversion,
+) -> Result<Value> {
+    ensure_active(&owner)?;
+    if owner.kind != Kind::Category || !matches!(role, "branch" | "direction") {
+        return Err(Error::new("INVALID_ROLE", "请选择普通分类或选题方向"));
+    }
+    if owner.role() == role {
+        return Ok(json!({"record":owner,"moved_topics":[],"relations":[]}));
+    }
+    let before = progress(editor.db, &owner)?;
+    let children: Vec<_> = children_of(
+        editor.db,
+        owner.id,
+        if role == "branch" {
+            Kind::Topic
+        } else {
+            Kind::Category
+        },
+    )?;
+    if role == "direction" && !children.is_empty() {
+        return Err(
+            Error::new("ROLE_CONFLICT", "请先处理现有和可恢复的子分类").with_details(
+                json!({"children":children.iter().map(|item|item.id).collect::<Vec<_>>()}),
+            ),
+        );
+    }
+    let target_requested = options.migrate_to.is_some() || options.new_direction_title.is_some();
+    if (options.migrate_to.is_some() && options.new_direction_title.is_some())
+        || (role == "direction" && target_requested)
+    {
+        return Err(Error::new("INVALID_INPUT", "请选择唯一且适用的迁移方向"));
+    }
+    if role == "branch" && !children.is_empty() && !target_requested {
+        return Err(Error::new(
+            "MIGRATION_TARGET_REQUIRED",
+            "选择迁移方向后，直属选题和待恢复选题将一起迁移",
+        )
+        .with_details(json!({"topics":children.iter().map(|item|item.id).collect::<Vec<_>>()})));
+    }
+    owner.fields.insert("role".into(), json!(role));
+    owner
+        .fields
+        .insert("current_evaluation_id".into(), Value::Null);
+    let template = match (options.template_id, options.template_version) {
+        (Some(id), Some(version)) => available_template(editor.db, id, version, role)?,
+        (None, None) => default_template(editor.db, role, "content")?,
+        _ => return Err(Error::new("INVALID_TEMPLATE", "请选择确切的模板 ID 和版本")),
+    };
+    bind_template(&mut owner, &template);
+    ensure_structure(editor.db, &mut owner)?;
+    let owner = editor.save(owner, false)?;
+    let mut moved = Vec::new();
+    if !children.is_empty() {
+        let target = if let Some(id) = options.migrate_to {
+            let direction = require_record(editor.db, id)?;
+            if direction.id == owner.id || direction.role() != "direction" {
+                return Err(Error::new("INVALID_PARENT", "迁移目标必须为其他选题方向"));
+            }
+            editor.move_record(direction, Some(owner.id), None)?
+        } else {
+            let title = options
+                .new_direction_title
+                .as_deref()
+                .ok_or_else(|| Error::new("MIGRATION_TARGET_REQUIRED", "请提供新方向名称"))?;
+            let id = derived_uuid(&[
+                b"converted-direction",
+                owner.id.as_bytes(),
+                crate::records::normalize(title).as_bytes(),
+            ]);
+            editor.create(NewRecord {
+                kind: Kind::Category,
+                id,
+                fields: into_fields(
+                    json!({"title":title,"role":"direction","parent_id":owner.id}),
+                )?,
+                body: None,
+                instantiate: true,
+            })?
+        };
+        for mut topic in children {
+            for edge in active_children(editor.db, Kind::Relation, topic.id)? {
+                if edge.fields.get("relation_type") == Some(&json!("secondary_direction"))
+                    && edge.identifier("to_id")? == Some(target.id)
+                {
+                    if !options.unlink.contains(&edge.id) {
+                        return Err(Error::new("RELATION_CONFLICT","迁移目标已经是此选题的交叉方向")
+                            .with_details(json!({"relation_id":edge.id,"topic_id":topic.id,"target_id":target.id})));
+                    }
+                    editor.soft_delete(edge)?;
+                }
+            }
+            topic.fields.insert("direction_id".into(), json!(target.id));
+            ensure_structure(editor.db, &mut topic)?;
+            let topic = editor.save(topic, false)?;
+            editor.touch_owner(&topic)?;
+            moved.push(topic.id);
+        }
+    }
+    let mut relation_changes = Vec::new();
+    let old_relation = if role == "branch" {
+        "secondary_direction"
+    } else {
+        "secondary_category"
+    };
+    let new_relation = if role == "branch" {
+        "secondary_category"
+    } else {
+        "secondary_direction"
+    };
+    for mut relation in cross_references(editor.db, owner.id, old_relation)? {
+        if options.unlink.contains(&relation.id) {
+            let id = relation.id;
+            editor.soft_delete(relation)?;
+            relation_changes.push(json!({"id":id,"action":"unlink"}));
+            continue;
+        }
+        let from = relation
+            .scope_id
+            .ok_or_else(|| Error::new("ORPHAN_RELATION", "交叉关联缺少选题端点"))?;
+        let topic = require_record(editor.db, from)?;
+        if topic.kind != Kind::Topic || (role == "direction" && topic.scope_id == Some(owner.id)) {
+            return Err(Error::new(
+                "RELATION_CONFLICT",
+                "转换后的交叉关联与选题真实归属重复或不符",
+            )
+            .with_details(json!({"relation_id":relation.id,"topic_id":from})));
+        }
+        relation
+            .fields
+            .insert("relation_type".into(), json!(new_relation));
+        let changed = editor.save(relation, false)?;
+        editor.touch_owner(&changed)?;
+        relation_changes.push(json!({"id":changed.id,"from":old_relation,"to":new_relation,"recoverable_endpoint":topic.deleted_at.is_some()}));
+    }
+    editor.instantiate_sections(&owner, &template)?;
+    Ok(
+        json!({"record":owner,"moved_topics":moved,"relations":relation_changes,
+        "progress_before":before,"progress_after":progress(editor.db,&owner)?}),
+    )
+}
+
+pub(crate) fn apply_template(
+    editor: &mut Editor<'_>,
+    mut owner: Record,
+    id: Uuid,
+    version: u32,
+) -> Result<Value> {
+    ensure_active(&owner)?;
+    if !is_content_owner(owner.kind) {
+        return Err(Error::new("INVALID_TEMPLATE", "请选择可绑定内容模板的对象"));
+    }
+    let before = progress(editor.db, &owner)?;
+    let template = available_template(editor.db, id, version, owner.role())?;
+    bind_template(&mut owner, &template);
+    let owner = editor.save(owner, false)?;
+    let mut updated = Vec::new();
+    let definition = template.definition["sections"]
+        .as_array()
+        .ok_or_else(|| Error::new("INVALID_TEMPLATE", "内容模板缺少板块定义"))?;
+    for (index, spec) in definition.iter().enumerate() {
+        let key = spec["key"]
+            .as_str()
+            .ok_or_else(|| Error::new("INVALID_TEMPLATE", "板块定义缺少键"))?;
+        if let Some(mut section) = find_identity(editor.db, Kind::Section, Some(owner.id), key)? {
+            section.fields.insert("title".into(), spec["title"].clone());
+            section.fields.insert("sort_order".into(), json!(index));
+            // A local personal flag protects existing text even if the new template changes the default.
+            if spec["personal"] == Value::Bool(true) {
+                section.fields.insert("personal".into(), Value::Bool(true));
+            }
+            updated.push(editor.save(section, false)?.id);
+        }
+    }
+    editor.instantiate_sections(&owner, &template)?;
+    Ok(
+        json!({"owner":owner.id,"template":template,"matched":updated,"progress_before":before,"progress_after":progress(editor.db,&owner)?}),
+    )
+}
+
+fn available_template(db: &Connection, id: Uuid, version: u32, role: &str) -> Result<Template> {
+    let template = template_by_version(db, id, version)?
+        .ok_or_else(|| Error::new("TEMPLATE_NOT_FOUND", "内容模板版本不存在"))?;
+    if template.kind != "content" || !template.applicable_to.iter().any(|current| current == role) {
+        return Err(Error::new("INVALID_TEMPLATE", "所选模板版本不适用于对象"));
+    }
+    Ok(template)
+}
+
+fn children_of(db: &Connection, id: Uuid, kind: Kind) -> Result<Vec<Record>> {
+    let mut statement =
+        db.prepare_cached("SELECT id FROM records WHERE kind=?1 AND scope_id=?2 ORDER BY id")?;
+    let ids = statement.query_map(params![kind.name(), id.to_string()], |row| {
+        row.get::<_, String>(0)
+    })?;
+    ids.map(|id| require_record(db, parse_id(&id?)?)).collect()
+}
+
+fn cross_references(db: &Connection, id: Uuid, kind: &str) -> Result<Vec<Record>> {
+    let mut statement=db.prepare_cached(
+        "SELECT id FROM records WHERE kind='relation' AND deleted_at IS NULL
+         AND json_extract(fields,'$.to_id')=?1 AND json_extract(fields,'$.relation_type')=?2 ORDER BY id"
+    )?;
+    let ids = statement.query_map(params![id.to_string(), kind], |row| row.get::<_, String>(0))?;
+    ids.map(|id| require_record(db, parse_id(&id?)?)).collect()
+}
+
+pub(crate) fn progress(db: &Connection, record: &Record) -> Result<Value> {
+    let template = bound_template(db, record)?;
+    let mut tracked: HashSet<_> = template.definition["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item["tracked"] == Value::Bool(true) && item["personal"] != Value::Bool(true)
+        })
+        .filter_map(|item| item["key"].as_str())
+        .collect();
+    let mut organized = 0;
+    for section in active_children(db, Kind::Section, record.id)? {
+        if let Some(key) = section.fields.get("key").and_then(Value::as_str) {
+            if section.fields.get("personal") == Some(&Value::Bool(true)) {
+                tracked.remove(key);
+            } else if tracked.contains(key)
+                && section.fields.get("content_status") == Some(&json!("organized"))
+            {
+                organized += 1;
+            }
+        }
+    }
+    let total = tracked.len();
+    let ratio = (total > 0).then(|| organized as f64 / total as f64);
+    Ok(
+        json!({"tracked":total,"organized":organized,"ratio":ratio,"template_id":template.id,"version":template.version}),
+    )
+}
+
+impl Workspace {
+    pub fn content_progress(&self, id: Uuid) -> Result<Value> {
+        self.read(|db, _| {
+            let owner = require_record(db, id)?;
+            if !is_content_owner(owner.kind) {
+                return Err(Error::new("INVALID_TEMPLATE", "该对象没有内容模板"));
+            }
+            progress(db, &owner)
+        })
+    }
+
+    pub fn create_template_version(&self, operation: Uuid, template: Template) -> Result<Value> {
+        if template.builtin {
+            return Err(Error::new(
+                "INVALID_TEMPLATE",
+                "用户模板必须使用独立版本和标识",
+            ));
+        }
+        self.write_transaction(operation, &json!({"template":template}), |db, _| {
+            let existing = template_by_version(db, template.id, template.version)?;
+            if let Some(existing) = existing {
+                if equivalent_template(&existing, &template)
+                    && existing.title == template.title
+                    && existing.description == template.description
+                {
+                    return Ok((false, json!(existing)));
+                }
+                return Err(Error::new("TEMPLATE_CONFLICT", "既有模板版本不可覆盖"));
+            }
+            let builtin: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM template_versions WHERE id=?1 AND builtin=1)",
+                [template.id.to_string()],
+                |row| row.get(0),
+            )?;
+            if builtin {
+                return Err(Error::new(
+                    "SYSTEM_TEMPLATE",
+                    "请复制内置模板并为副本创建版本",
+                ));
+            }
+            persist_template(db, &template)?;
+            Ok((true, json!(template)))
+        })
+    }
+}

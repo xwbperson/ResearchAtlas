@@ -1,0 +1,773 @@
+use research_core::{
+    ExportFormat, ExportRequest, ExportScope, ImportRequest, Kind, PackageLimits, RecordQuery,
+    Workspace,
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/v0.1.4/examples")
+        .join(name)
+}
+
+fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
+    let preview = workspace.preview_import(request.clone()).unwrap();
+    let token = preview["plan"].as_str().unwrap().to_owned();
+    workspace
+        .apply_import(Uuid::new_v4(), request, token)
+        .unwrap()
+}
+
+#[test]
+fn reading_reports_keep_markdown_and_export_relative_verified_attachments() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "读者报告").unwrap();
+    apply(&workspace, serde_json::from_value(json!({
+        "path": fixture("方向快照往返示例"), "adopt_current_evaluation": true, "adopt_content_template": true
+    })).unwrap());
+    let records = |kind| {
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(kind),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+    };
+    let direction = records(Kind::Category).pop().unwrap();
+    let section = records(Kind::Section)
+        .into_iter()
+        .find(|record| record.scope_id == Some(direction.id))
+        .unwrap();
+    let reference = records(Kind::Reference).pop().unwrap();
+    let attachment = records(Kind::Attachment).pop().unwrap();
+    let body = format!(
+        "公式 $\\alpha + 1$\n\n| 名称 | 值 |\n| --- | --- |\n| 中文 | \"引号\" |\n\n[材料](attachment:{})\n\n<ref:{}>\n",
+        attachment.id, reference.id
+    );
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{
+        "action":"update","id":section.id,"expect_revision":section.revision,"expect_body_hash":section.body_hash,"body":body
+    }]})).unwrap();
+    let scope = ExportScope {
+        roots: vec![direction.id],
+        ..Default::default()
+    };
+    let revision = workspace.info().unwrap().workspace_revision;
+    let report = temporary.path().join("方向 # 报告.md");
+    let request = ExportRequest {
+        path: report.clone(),
+        scope: scope.clone(),
+        format: ExportFormat::Markdown,
+        limits: PackageLimits::default(),
+    };
+    let descriptor = workspace.export_data(request.clone()).unwrap();
+    assert_eq!(descriptor["attachment_files"], 1);
+    let companion = report.with_extension("assets");
+    let paths = std::fs::read_dir(&companion)
+        .unwrap()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(paths.len(), 1);
+    let asset = &paths[0];
+    assert_eq!(
+        std::fs::read(asset.path()).unwrap(),
+        std::fs::read(fixture("方向快照往返示例").join("assets/example.txt")).unwrap()
+    );
+    let markdown = std::fs::read_to_string(&report).unwrap();
+    assert!(markdown.contains(r"公式 $\alpha + 1$"));
+    assert!(markdown.contains("| 中文 | \"引号\" |"));
+    assert!(markdown.contains("当前评分 6.00 / 10"));
+    assert!(markdown.contains(&format!(
+        "[材料](%E6%96%B9%E5%90%91%20%23%20%E6%8A%A5%E5%91%8A.assets/{})",
+        asset.file_name().display()
+    )));
+    assert!(markdown.contains(&format!("[文献](<#reference-{}>)", reference.id)));
+    assert_eq!(
+        workspace.export_data(request).unwrap_err().code,
+        "OUTPUT_EXISTS"
+    );
+
+    let csv = temporary.path().join("方向.csv");
+    workspace
+        .export_data(ExportRequest {
+            path: csv.clone(),
+            scope: scope.clone(),
+            format: ExportFormat::Csv,
+            limits: PackageLimits::default(),
+        })
+        .unwrap();
+    let csv = std::fs::read_to_string(csv).unwrap();
+    assert!(csv.starts_with('\u{feff}'));
+    assert!(csv.contains("| 中文 | \"\"引号\"\" |\n"));
+    let omitted = temporary.path().join("无附件.md");
+    let result = workspace
+        .export_data(ExportRequest {
+            path: omitted.clone(),
+            scope: ExportScope {
+                asset_bytes: false,
+                ..scope
+            },
+            format: ExportFormat::Markdown,
+            limits: PackageLimits::default(),
+        })
+        .unwrap();
+    assert!(result["attachment_directory"].is_null());
+    assert!(!omitted.with_extension("assets").exists());
+    assert!(
+        std::fs::read_to_string(omitted)
+            .unwrap()
+            .contains(&format!("[材料](#attachment-{})", attachment.id))
+    );
+    assert_eq!(workspace.info().unwrap().workspace_revision, revision);
+}
+
+#[test]
+fn invalid_packages_and_outdated_plans_leave_the_workspace_unchanged() {
+    use std::fs;
+    use std::io::{Read, Write};
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("导入安全验收"), "安全验收").unwrap();
+    let untouched = temporary.path().join("独立证明文件.txt");
+    fs::write(&untouched, "原始字节").unwrap();
+    let initial = workspace.info().unwrap();
+    let inputs = [
+        ("相对越界", vec!["content/../outside.md"]),
+        ("盘符路径", vec!["C:/outside.md"]),
+        (
+            "规范化后重名",
+            vec!["content/Readme.md", "content/README.md"],
+        ),
+    ];
+    for (name, paths) in inputs {
+        let file = temporary.path().join(format!("{name}.zip"));
+        let mut package = ZipWriter::new(fs::File::create(&file).unwrap());
+        for path in paths {
+            package
+                .start_file(path, SimpleFileOptions::default())
+                .unwrap();
+            package.write_all(b"Fixture").unwrap();
+        }
+        package.finish().unwrap();
+        assert_eq!(
+            workspace
+                .inspect_package(&file, &PackageLimits::default())
+                .unwrap_err()
+                .code,
+            "UNSAFE_PATH"
+        );
+    }
+    let special = temporary.path().join("含逻辑链接.zip");
+    let mut package = ZipWriter::new(fs::File::create(&special).unwrap());
+    package
+        .add_symlink(
+            "content/reference.md",
+            "target.md",
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+    package.finish().unwrap();
+    assert_eq!(
+        workspace
+            .inspect_package(&special, &PackageLimits::default())
+            .unwrap_err()
+            .code,
+        "UNSAFE_PATH"
+    );
+
+    let compressed = temporary.path().join("高压缩比测试.zip");
+    let mut package = ZipWriter::new(fs::File::create(&compressed).unwrap());
+    package
+        .start_file(
+            "content/sample.md",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+    for _ in 0..11 {
+        std::io::copy(&mut std::io::repeat(b' ').take(1 << 20), &mut package).unwrap();
+    }
+    package.finish().unwrap();
+    assert_eq!(
+        workspace
+            .inspect_package(
+                &compressed,
+                &PackageLimits {
+                    compression_ratio: 2,
+                    ..Default::default()
+                }
+            )
+            .unwrap_err()
+            .code,
+        "PACKAGE_LIMIT_EXCEEDED"
+    );
+
+    let bad_json = temporary.path().join("无效清单");
+    fs::create_dir(&bad_json).unwrap();
+    fs::write(bad_json.join("manifest.json"), "{").unwrap();
+    assert_eq!(
+        workspace
+            .inspect_package(&bad_json, &PackageLimits::default())
+            .unwrap_err()
+            .code,
+        "INVALID_PACKAGE"
+    );
+    let bad_hash = temporary.path().join("无效散列交换包");
+    let source = Workspace::create(temporary.path().join("干净来源"), "测试源区").unwrap();
+    source
+        .export_data(ExportRequest {
+            path: bad_hash.clone(),
+            format: ExportFormat::Directory,
+            scope: ExportScope::default(),
+            limits: PackageLimits::default(),
+        })
+        .unwrap();
+    fs::write(bad_hash.join("records.json"), "{\"records\":[]}").unwrap();
+    assert_eq!(
+        workspace
+            .inspect_package(&bad_hash, &PackageLimits::default())
+            .unwrap_err()
+            .code,
+        "PACKAGE_HASH_MISMATCH"
+    );
+    assert_eq!(workspace.info().unwrap(), initial);
+    assert_eq!(fs::read_to_string(untouched).unwrap(), "原始字节");
+
+    let import: ImportRequest =
+        serde_json::from_value(json!({"path":fixture("最小方向包示例")})).unwrap();
+    let preview = workspace.preview_import(import.clone()).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{"action":"create","kind":"category",
+        "fields":{"role":"branch","title":"预览后的新改动"}}]}),
+        )
+        .unwrap();
+    let after_edit = workspace.info().unwrap();
+    assert_eq!(
+        workspace
+            .apply_import(
+                Uuid::new_v4(),
+                import.clone(),
+                preview["plan"].as_str().unwrap().to_owned()
+            )
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    assert_eq!(workspace.info().unwrap(), after_edit);
+    assert_eq!(apply(&workspace, import)["changed"], true);
+}
+
+#[test]
+fn imports_the_supplied_direction_example_under_a_chosen_parent_and_replays_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("样例导入");
+    let workspace = Workspace::create(&root, "调研").unwrap();
+    let parent = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"create","kind":"category","id":parent,"fields":{"role":"branch","title":"密码学"}}
+    ]})).unwrap();
+    let request: ImportRequest = serde_json::from_value(json!({
+        "path": fixture("最小方向包示例"), "target_parent_id": parent
+    }))
+    .unwrap();
+    let preview = workspace.preview_import(request.clone()).unwrap();
+    assert_eq!(preview["report"]["records"].as_array().unwrap().len(), 3);
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+    let operation = Uuid::new_v4();
+    let token = preview["plan"].as_str().unwrap().to_owned();
+    let result = workspace
+        .apply_import(operation, request.clone(), token.clone())
+        .unwrap();
+    assert_eq!(
+        workspace
+            .apply_import(operation, request.clone(), token)
+            .unwrap(),
+        result
+    );
+    let direction = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            scope_id: Some(parent),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    let sections = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(sections.len(), 17);
+    let overview = sections
+        .iter()
+        .find(|section| section.fields["key"] == "overview")
+        .unwrap();
+    assert!(
+        workspace
+            .markdown(overview.id)
+            .unwrap()
+            .body
+            .unwrap()
+            .starts_with("# 方向概述")
+    );
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
+    assert_eq!(apply(&workspace, request)["changed"], false);
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
+}
+
+#[test]
+fn restores_the_supplied_snapshot_with_its_evidence_and_explicit_current_score() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("完整方向");
+    let workspace = Workspace::create(&path, "往返验证").unwrap();
+    let request: ImportRequest = serde_json::from_value(json!({
+        "path": fixture("方向快照往返示例"), "adopt_current_evaluation": true, "adopt_content_template": true
+    })).unwrap();
+    let result = apply(&workspace, request);
+    assert_eq!(
+        result["data"]["report"]["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+    let direction = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    let current: Uuid =
+        serde_json::from_value(direction.fields["current_evaluation_id"].clone()).unwrap();
+    assert_eq!(
+        workspace.evaluation_score(current).unwrap().score,
+        Some(6.0)
+    );
+    let evaluations = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Evaluation),
+            scope_id: Some(direction.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(evaluations.len(), 2);
+    assert_eq!(
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::ReferenceEvidence),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
+    let attachments = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(attachments.len(), 1);
+    let asset = workspace.attachment_info(attachments[0].id).unwrap();
+    assert_eq!(asset.availability, "available");
+    assert_eq!(asset.size_bytes, 43);
+    let exported = temporary.path().join("另存资料.txt");
+    workspace
+        .export_attachment(attachments[0].id, &exported)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(exported).unwrap(),
+        std::fs::read(fixture("方向快照往返示例").join("assets/example.txt")).unwrap()
+    );
+}
+
+#[test]
+fn exports_a_direction_to_zip_and_restores_its_current_score_and_shared_attachment() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("原始工作区"), "源工作区").unwrap();
+    apply(&source, serde_json::from_value(json!({
+        "path": fixture("方向快照往返示例"), "adopt_current_evaluation": true, "adopt_content_template": true,
+    })).unwrap());
+    let direction = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    let scope = ExportScope {
+        roots: vec![direction.id],
+        personal: true,
+        ..Default::default()
+    };
+    let preview = source
+        .preview_export(scope.clone(), PackageLimits::default())
+        .unwrap();
+    assert_eq!(preview["package_type"], "direction");
+    assert_eq!(preview["records"], 16);
+    let revision = source.info().unwrap().workspace_revision;
+    let output = temporary.path().join("方向数据.zip");
+    source
+        .export_data(ExportRequest {
+            path: output.clone(),
+            scope,
+            format: ExportFormat::Zip,
+            limits: PackageLimits::default(),
+        })
+        .unwrap();
+    assert_eq!(source.info().unwrap().workspace_revision, revision);
+
+    let target = Workspace::create(temporary.path().join("接收工作区"), "目标工作区").unwrap();
+    let report = apply(
+        &target,
+        serde_json::from_value(json!({
+            "path":output,"adopt_current_evaluation":true,"adopt_content_template":true,
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        report["data"]["report"]["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+    let restored = target.record(direction.id).unwrap();
+    assert_eq!(
+        restored.fields["content_template_id"],
+        direction.fields["content_template_id"]
+    );
+    assert_eq!(restored.fields["content_template_version"], 2);
+    let current: Uuid =
+        serde_json::from_value(restored.fields["current_evaluation_id"].clone()).unwrap();
+    assert_eq!(target.evaluation_score(current).unwrap().score, Some(6.0));
+    let links = target
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let names: std::collections::HashSet<_> = links
+        .iter()
+        .filter_map(|link| {
+            link.fields
+                .get("display_name_override")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    assert_eq!(
+        names,
+        std::collections::HashSet::from(["实验输入", "复现材料"])
+    );
+    let direction_link = links
+        .iter()
+        .find(|link| {
+            link.fields
+                .get("display_name_override")
+                .and_then(Value::as_str)
+                == Some("实验输入")
+        })
+        .unwrap();
+    let section_link = links
+        .iter()
+        .find(|link| {
+            link.fields
+                .get("display_name_override")
+                .and_then(Value::as_str)
+                == Some("复现材料")
+        })
+        .unwrap();
+    assert_eq!(direction_link.scope_id, Some(direction.id));
+    assert_eq!(section_link.fields["from_type"], "section");
+    assert_eq!(direction_link.fields["to_id"], section_link.fields["to_id"]);
+    let id: Uuid = serde_json::from_value(direction_link.fields["to_id"].clone()).unwrap();
+    let attachment = target.record(id).unwrap();
+    let edit = |fields: Value| {
+        let link = target.record(direction_link.id).unwrap();
+        target.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"update","id":link.id,"expect_revision":link.revision,"fields":fields}]})).unwrap();
+        target.record(link.id).unwrap()
+    };
+    assert_eq!(
+        edit(json!({"note":"独立说明"})).fields["purpose"],
+        "建立测试基线"
+    );
+    let cleared = edit(json!({"display_name_override":null}));
+    assert!(cleared.fields["display_name_override"].is_null());
+    assert_eq!(cleared.fields["purpose"], "建立测试基线");
+    assert_eq!(target.record(section_link.id).unwrap(), *section_link);
+    assert_eq!(target.record(id).unwrap(), attachment);
+    let original = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    for section in original {
+        assert_eq!(
+            target.markdown(section.id).unwrap().body,
+            source.markdown(section.id).unwrap().body
+        );
+    }
+    assert!(target.doctor().unwrap().healthy);
+}
+
+#[test]
+fn partial_export_excludes_personal_text_and_asset_bytes_and_reports_limits() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("源"), "科研").unwrap();
+    apply(
+        &source,
+        serde_json::from_value(json!({"path": fixture("方向快照往返示例")})).unwrap(),
+    );
+    let direction = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"section","fields":{"title":"仅私用","key":"custom_private","personal":true,"owner_type":"category","owner_id":direction.id},"body":"保密检查内容"}
+    ]})).unwrap();
+    let scope = ExportScope {
+        roots: vec![direction.id],
+        asset_bytes: false,
+        evaluations: false,
+        ..Default::default()
+    };
+    let output = temporary.path().join("选中范围");
+    let rejected = source
+        .export_data(ExportRequest {
+            path: output.clone(),
+            scope: scope.clone(),
+            format: ExportFormat::Directory,
+            limits: PackageLimits {
+                entries: 3,
+                ..Default::default()
+            },
+        })
+        .unwrap_err();
+    assert_eq!(rejected.code, "PACKAGE_LIMIT_EXCEEDED");
+    assert!(!output.exists());
+    let result = source
+        .export_data(ExportRequest {
+            path: output.clone(),
+            scope,
+            format: ExportFormat::Directory,
+            limits: PackageLimits::default(),
+        })
+        .unwrap();
+    assert_eq!(result["preview"]["includes_personal_notes"], false);
+    assert!(!output.join("assets").exists());
+    let files = std::fs::read_to_string(output.join("records.json")).unwrap();
+    assert!(!files.contains("保密检查内容"));
+    assert!(!files.contains("custom_private"));
+    assert!(!files.contains("current_evaluation"));
+    let inspected = source
+        .inspect_package(&output, &PackageLimits::default())
+        .unwrap();
+    assert!(
+        !inspected["manifest"]["omitted"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let local_note = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["key"] == "custom_private")
+        .unwrap();
+    let attachment = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let asset_before = source.attachment_info(attachment.id).unwrap();
+    apply(
+        &source,
+        serde_json::from_value(json!({"path":output,"adopt_current_evaluation":true})).unwrap(),
+    );
+    assert_eq!(source.record(local_note.id).unwrap(), local_note);
+    assert_eq!(
+        source.markdown(local_note.id).unwrap().body.as_deref(),
+        Some("保密检查内容")
+    );
+    assert_eq!(source.attachment_info(attachment.id).unwrap(), asset_before);
+    assert_eq!(asset_before.availability, "available");
+}
+
+#[test]
+fn snapshot_current_score_changes_only_for_an_explicit_adopted_selection() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("评分来源"), "评分迁移").unwrap();
+    apply(&source, serde_json::from_value(json!({
+        "path":fixture("方向快照往返示例"),"adopt_current_evaluation":true,"adopt_content_template":true
+    })).unwrap());
+    let direction = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(source.content_progress(direction.id).unwrap()["ratio"], 0.5);
+    let target = Workspace::create(temporary.path().join("评分接收"), "目标工作区").unwrap();
+    let put = |name: &str, evaluations: bool, adopt: bool| {
+        let path = temporary.path().join(format!("{name}.zip"));
+        source
+            .export_data(ExportRequest {
+                path: path.clone(),
+                format: ExportFormat::Zip,
+                scope: ExportScope {
+                    roots: vec![direction.id],
+                    evaluations,
+                    ..Default::default()
+                },
+                limits: PackageLimits::default(),
+            })
+            .unwrap();
+        apply(
+            &target,
+            serde_json::from_value(
+                json!({"path":path,"adopt_content_template":true,"adopt_current_evaluation":adopt}),
+            )
+            .unwrap(),
+        );
+    };
+    put("初始快照", true, true);
+    assert_eq!(
+        target.content_progress(direction.id).unwrap(),
+        source.content_progress(direction.id).unwrap()
+    );
+    let current = target.record(direction.id).unwrap().fields["current_evaluation_id"].clone();
+    assert!(!current.is_null());
+    source
+        .select_evaluation(Uuid::new_v4(), direction.id, direction.revision, None)
+        .unwrap();
+    put("省略选择", false, true);
+    assert_eq!(
+        target.record(direction.id).unwrap().fields["current_evaluation_id"],
+        current
+    );
+    put("不接受清空", true, false);
+    assert_eq!(
+        target.record(direction.id).unwrap().fields["current_evaluation_id"],
+        current
+    );
+    put("接受清空", true, true);
+    assert!(target.record(direction.id).unwrap().fields["current_evaluation_id"].is_null());
+    assert_eq!(
+        target
+            .list_records(RecordQuery {
+                kind: Some(Kind::Evaluation),
+                scope_id: Some(direction.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
+    assert!(target.doctor().unwrap().healthy);
+}
+
+#[test]
+fn evidence_edits_and_removal_do_not_affect_other_evidence_or_the_shared_reference() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("证据源"), "证据测试").unwrap();
+    apply(
+        &source,
+        serde_json::from_value(json!({"path":fixture("方向快照往返示例")})).unwrap(),
+    );
+    let list = |ws: &Workspace, kind: Kind| {
+        ws.list_records(RecordQuery {
+            kind: Some(kind),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+    };
+    let mut evidence = list(&source, Kind::ReferenceEvidence);
+    evidence.sort_by_key(|item| item.fields["locator"]["page"].as_str().unwrap().to_owned());
+    let reference = list(&source, Kind::Reference).remove(0);
+    let parent = source.record(evidence[0].scope_id.unwrap()).unwrap();
+    assert_eq!(evidence[1].scope_id, Some(parent.id));
+    let direction = list(&source, Kind::Category).remove(0);
+    let other_link = Uuid::new_v4();
+    let other_evidence = Uuid::new_v4();
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"relation","id":other_link,"fields":{"relation_type":"reference_link","from_id":direction.id,
+            "from_type":"category","to_id":reference.id,"to_type":"reference"}},
+        {"action":"create","kind":"reference_evidence","id":other_evidence,"fields":{"relation_id":other_link,
+            "purpose":"另一个所有者的引用","note":"需独立保存"}},
+        {"action":"update","id":evidence[0].id,"expect_revision":evidence[0].revision,"fields":{"note":"第 3 页编辑后"}},
+        {"action":"update","id":evidence[1].id,"expect_revision":evidence[1].revision,"fields":{"note":"第 9 页编辑后"}}
+    ]})).unwrap();
+    let out = temporary.path().join("证据往返.zip");
+    source
+        .export_data(ExportRequest {
+            path: out.clone(),
+            format: ExportFormat::Zip,
+            scope: ExportScope::default(),
+            limits: PackageLimits::default(),
+        })
+        .unwrap();
+    let target = Workspace::create(temporary.path().join("证据接收"), "证据目标").unwrap();
+    let request: ImportRequest = serde_json::from_value(json!({"path":out})).unwrap();
+    apply(&target, request.clone());
+    for (index, page) in ["3", "9"].into_iter().enumerate() {
+        let item = target.record(evidence[index].id).unwrap();
+        assert_eq!(item.fields["locator"]["page"], page);
+        assert_eq!(item.fields["note"], format!("第 {page} 页编辑后"));
+        assert_eq!(item.fields["purpose"], evidence[index].fields["purpose"]);
+    }
+    assert_eq!(apply(&target, request)["changed"], false);
+    let delete = |id| {
+        let item = target.record(id).unwrap();
+        let mut action = json!({"action":"delete","id":id,"expect_revision":item.revision});
+        let preview = target
+            .preview_batch(json!({"operations":[action]}))
+            .unwrap();
+        action["confirmed"] = json!(true);
+        target.apply_batch(Uuid::new_v4(),json!({"expect_workspace_revision":preview["workspace_revision"],"operations":[action]})).unwrap();
+    };
+    delete(evidence[0].id);
+    assert!(target.record(evidence[0].id).unwrap().deleted_at.is_some());
+    assert!(target.record(evidence[1].id).unwrap().deleted_at.is_none());
+    delete(parent.id);
+    assert!(target.record(evidence[1].id).unwrap().deleted_at.is_some());
+    assert!(target.record(other_evidence).unwrap().deleted_at.is_none());
+    assert!(target.record(reference.id).unwrap().deleted_at.is_none());
+    assert!(target.doctor().unwrap().healthy);
+}

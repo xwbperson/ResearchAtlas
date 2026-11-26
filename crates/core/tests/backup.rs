@@ -1,0 +1,241 @@
+use research_core::{Kind, RecordQuery, RepairOptions, TaskOptions, Workspace};
+use serde_json::json;
+use std::fs;
+use uuid::Uuid;
+
+#[test]
+fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("科研源"), "原始调研").unwrap();
+    let direction = Uuid::new_v4();
+    source.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"研究方向","role":"direction"}}
+    ]})).unwrap();
+    let item = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["key"] == "frontier")
+        .unwrap();
+    source.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"update","id":item.id,"expect_revision":item.revision,"expect_body_hash":item.body_hash,"body":"旧正文"}
+    ]})).unwrap();
+    let saved = source.markdown(item.id).unwrap();
+    let relative = saved.record.body_path.clone().unwrap();
+    fs::write(source.root().join(&relative), "来自外部的新版本").unwrap();
+    let task: TaskOptions =
+        serde_json::from_value(json!({"target_id":direction,"create_topics":true})).unwrap();
+    let task = source.register_task(Uuid::new_v4(), task).unwrap();
+    let output = temporary.path().join("备份.zip");
+    let backup = source.backup(&output).unwrap();
+    assert_eq!(backup["format"], "research-topic-workspace-backup");
+    let target = temporary.path().join("异地 工作区");
+    let restored = Workspace::restore_backup(&output, &target).unwrap();
+    assert_eq!(restored.info().unwrap(), source.info().unwrap());
+    assert_eq!(
+        restored.research_task(task.payload.task_id).unwrap().status,
+        "open"
+    );
+    assert_eq!(
+        restored.markdown(item.id).unwrap().body.as_deref(),
+        Some("来自外部的新版本")
+    );
+    assert!(restored.doctor().unwrap().healthy);
+
+    fs::remove_file(restored.root().join(&relative)).unwrap();
+    let report = restored.doctor().unwrap();
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "BODY_MISSING" && issue.record_id == Some(item.id))
+    );
+    let second = temporary.path().join("有缺失的备份.zip");
+    assert_eq!(
+        restored.backup(&second).unwrap_err().code,
+        "BACKUP_INCONSISTENT"
+    );
+    assert!(!second.exists());
+
+    let unavailable_capture = temporary.path().join("不存在的上级").join("故障现场.zip");
+    assert!(
+        restored
+            .preview_repair(RepairOptions {
+                capture: unavailable_capture,
+                backup: None,
+                record_id: Some(item.id),
+                asset_sha256: None,
+                source_file: None,
+            })
+            .is_err()
+    );
+    assert!(!restored.root().join(&relative).exists());
+    assert_eq!(restored.info().unwrap(), source.info().unwrap());
+
+    let capture = temporary.path().join("正文故障现场.zip");
+    let repaired_backup = temporary.path().join("完整修复备份.zip");
+    let plan = restored
+        .preview_repair(RepairOptions {
+            capture: capture.clone(),
+            backup: Some(repaired_backup.clone()),
+            record_id: Some(item.id),
+            asset_sha256: None,
+            source_file: None,
+        })
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(fs::File::open(&capture).unwrap()).unwrap();
+    let names: Vec<_> = archive.file_names().map(str::to_owned).collect();
+    assert!(names.iter().any(|name| name.ends_with("workspace.sqlite")));
+    assert!(names.iter().any(|name| name.starts_with("history/")));
+    let header = names
+        .iter()
+        .find(|name| name.ends_with(".json") && !name.starts_with("history/"))
+        .unwrap();
+    let evidence: serde_json::Value =
+        serde_json::from_reader(archive.by_name(header).unwrap()).unwrap();
+    assert!(evidence.to_string().contains(&relative));
+    assert!(
+        Workspace::restore_backup(&capture, &temporary.path().join("拒绝将现场视为备份")).is_err()
+    );
+    assert!(!restored.root().join(&relative).exists());
+    let result = restored.apply_repair(plan, true).unwrap();
+    assert_eq!(result["doctor"]["healthy"], true);
+    assert_eq!(result["backup"]["status"], "complete");
+    let repaired =
+        Workspace::restore_backup(&repaired_backup, &temporary.path().join("修复还原")).unwrap();
+    assert!(repaired.doctor().unwrap().healthy);
+    assert_eq!(
+        repaired.info().unwrap().workspace_id,
+        restored.info().unwrap().workspace_id
+    );
+    assert_eq!(
+        repaired.markdown(item.id).unwrap().body,
+        restored.markdown(item.id).unwrap().body
+    );
+    assert!(repaired.markdown(item.id).unwrap().body.is_some());
+}
+
+#[test]
+fn independent_clone_keeps_records_and_cannot_replay_the_source_workspace_tasks() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("原区"), "源资料").unwrap();
+    let direction = Uuid::new_v4();
+    let operation = Uuid::new_v4();
+    let input = json!({"operations":[{"action":"create","kind":"category","id":direction,
+        "fields":{"title":"克隆测试方向","role":"direction"}}]});
+    source.apply_batch(operation, input.clone()).unwrap();
+    let task = source
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({
+                "target_id": direction, "create_topics": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let copy = source
+        .clone_to(&temporary.path().join("独立 副本"))
+        .unwrap();
+    assert_ne!(
+        copy.info().unwrap().workspace_id,
+        source.info().unwrap().workspace_id
+    );
+    assert_eq!(copy.info().unwrap().name, "独立 副本");
+    assert_eq!(copy.record(direction).unwrap().id, direction);
+    assert!(copy.doctor().unwrap().healthy);
+    assert!(copy.research_tasks().unwrap().is_empty());
+    assert_eq!(
+        copy.research_task(task.payload.task_id).unwrap_err().code,
+        "TASK_NOT_FOUND"
+    );
+    assert_eq!(
+        copy.apply_batch(operation, input).unwrap_err().code,
+        "WORKSPACE_MISMATCH"
+    );
+    assert_eq!(
+        copy.operation_status(operation).unwrap_err().code,
+        "WORKSPACE_MISMATCH"
+    );
+    assert_eq!(
+        source.research_task(task.payload.task_id).unwrap().status,
+        "open"
+    );
+    assert!(
+        source
+            .clone_to(&source.root().join("exports").join("嵌套克隆"))
+            .is_err()
+    );
+}
+
+#[test]
+fn restore_rejects_a_changed_markdown_even_when_the_backup_file_manifest_matches() {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temp.path().join("备份源"), "一致性验收").unwrap();
+    let direction = Uuid::new_v4();
+    source
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{"action":"create","kind":"category","id":direction,
+        "fields":{"role":"direction","title":"备份核对方向"}}]}),
+        )
+        .unwrap();
+    let section = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let body_path = section.body_path.unwrap();
+    let original = temp.path().join("原始正常备份.zip");
+    source.backup(&original).unwrap();
+    let mut zip = ZipArchive::new(fs::File::open(original).unwrap()).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_reader(zip.by_name("backup.json").unwrap()).unwrap();
+    let alternate = "测试环境的不同正文".as_bytes();
+    let entry = manifest["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["path"] == body_path)
+        .unwrap();
+    entry["sha256"] = json!(format!("{:x}", Sha256::digest(alternate)));
+    entry["size_bytes"] = json!(alternate.len());
+    let input = temp.path().join("清单符合字节但偏离数据库.zip");
+    let mut output = ZipWriter::new(fs::File::create(&input).unwrap());
+    let options = SimpleFileOptions::default();
+    for index in 0..zip.len() {
+        let mut file = zip.by_index(index).unwrap();
+        let path = file.name().to_owned();
+        output.start_file(&path, options).unwrap();
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).unwrap();
+        match path.as_str() {
+            "backup.json" => serde_json::to_writer(&mut output, &manifest).unwrap(),
+            path if path == body_path => output.write_all(alternate).unwrap(),
+            _ => output.write_all(&content).unwrap(),
+        }
+    }
+    output.finish().unwrap();
+    let target = temp.path().join("禁止发布目标区");
+    assert_eq!(
+        Workspace::restore_backup(&input, &target).unwrap_err().code,
+        "BACKUP_INCONSISTENT"
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        source.markdown(section.id).unwrap().body.as_deref(),
+        Some("")
+    );
+}

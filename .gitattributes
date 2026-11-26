@@ -1,0 +1,2 @@
+# Exchange manifests bind the exact bytes of files in the example packages.
+docs/v0.1.4/examples/** -text

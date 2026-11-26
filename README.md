@@ -1,0 +1,31 @@
+# ResearchAtlas
+
+ResearchAtlas 是个人科研选题库。工作区用多级分类组织选题方向和具体选题，保存 Markdown 调研、文献证据、附件和评估。桌面端使用 Tauri 和 React，GUI 和独立 CLI 共用 Rust 业务核心。
+
+项目按 docs/v0.1.4 中的设计基线开发。应用版本、工作区数据版本和交换包版本分别管理。当前应用版本为 0.1.0，工作区 schema 为 1，交换包版本为 1.0。
+
+## Windows 构建
+
+需要支持 x64 MSVC 的 Rust 工具链、MSVC 构建工具、Node.js 和 Microsoft Edge WebView2。构建安装包时，Tauri 会获取 NSIS 和 WebView2 离线运行库（本机缓存已存在时可以复用部分依赖）。
+
+```powershell
+Set-Location -LiteralPath '.\apps\desktop'
+npm.cmd ci
+Set-Location -LiteralPath '..\..'
+.\scripts\build-windows.ps1
+```
+
+安装包输出到 `target/x86_64-pc-windows-msvc/release/bundle/nsis`。运行 `ResearchAtlas_0.1.0_x64-setup.exe` 安装桌面端。安装目录中的 `research-cli.exe` 可独立使用。
+
+## 验证
+
+```powershell
+cargo test --locked --workspace
+cargo fmt --all --check
+Set-Location -LiteralPath '.\apps\desktop'
+npm.cmd run typecheck
+```
+
+Windows 安装复测在项目根目录运行 `.\scripts\test-windows-install.ps1`。逐项结果与剩余条件见 [Windows 验收记录](docs/Windows验收记录.md)。
+
+从程序首页创建或打开本地工作区。界面可导入 ZIP 或目录包，也可用 CLI 执行相同的预览和提交。Markdown 正文可以在软件或外部编辑器中编辑。工作区的 AGENTS.md 和 specifications 目录提供外部调研接口、机器可读 Schema 和合成数据样例。

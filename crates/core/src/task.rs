@@ -1,0 +1,967 @@
+use crate::assets::outside_workspace;
+use crate::batch::{Editor, bound_template, ensure_active};
+use crate::evaluation::score_snapshot;
+use crate::journal::digest;
+use crate::paths::durable_rename;
+use crate::records::{active_children, describe_markdown, matching_reference, require_record};
+use crate::templates::{Template, default_template};
+use crate::workspace::now;
+use crate::{Error, Fields, Kind, Record, Result, Workspace};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
+use uuid::Uuid;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskOptions {
+    pub target_id: Uuid,
+    #[serde(default = "default_task_name")]
+    pub task_type: String,
+    #[serde(default)]
+    pub create_topics: bool,
+    #[serde(default)]
+    pub create_directions: bool,
+    #[serde(default)]
+    pub topic_limit: Option<u32>,
+    #[serde(default)]
+    pub topic_markdown: bool,
+    #[serde(default)]
+    pub include_references: bool,
+    #[serde(default)]
+    pub include_resources: bool,
+    #[serde(default)]
+    pub include_evaluations: bool,
+    #[serde(default)]
+    pub update_sections: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub context_sections: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub read_only_refs: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub include_constraints: bool,
+}
+
+fn default_task_name() -> String {
+    "方向调研".into()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Target {
+    pub(crate) id: Uuid,
+    kind: Kind,
+    role: String,
+    title: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct CreateRule {
+    kind: Kind,
+    owner_scope: BTreeSet<String>,
+    fields: BTreeSet<String>,
+    relation_types: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct UpdateRule {
+    fields: BTreeSet<String>,
+    allow_body: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Baseline {
+    kind: Kind,
+    revision: i64,
+    body_hash: Option<String>,
+    owner_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct TaskScope {
+    create_rules: Vec<CreateRule>,
+    update_rules: BTreeMap<Uuid, UpdateRule>,
+    read_only_refs: BTreeSet<Uuid>,
+    template_choices: BTreeMap<String, TemplateBinding>,
+    allow_reference_reuse: bool,
+    topic_limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct TemplateBinding {
+    id: Uuid,
+    version: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct ContextEntry {
+    path: String,
+    size_bytes: usize,
+    sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TaskPayload {
+    task_format_version: u32,
+    pub task_id: Uuid,
+    pub workspace_id: Uuid,
+    pub(crate) target: Target,
+    scope: TaskScope,
+    baseline: BTreeMap<Uuid, Baseline>,
+    created_at: String,
+    context_files: Vec<ContextEntry>,
+    task_type: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ResearchTask {
+    pub payload: TaskPayload,
+    pub payload_hash: String,
+    pub prompt: String,
+    pub status: String,
+    pub output_status: String,
+    pub output_path: Option<String>,
+    pub returns: Vec<Uuid>,
+    #[serde(skip)]
+    context: BTreeMap<String, String>,
+}
+
+impl ResearchTask {
+    pub(crate) fn permits_root(&self, id: Uuid) -> bool {
+        self.payload.target.id == id || self.payload.scope.update_rules.contains_key(&id)
+    }
+
+    pub(crate) fn permits_template(&self, id: Uuid, version: u32) -> bool {
+        self.payload
+            .scope
+            .template_choices
+            .values()
+            .any(|choice| choice.id == id && choice.version == version)
+    }
+}
+
+impl Workspace {
+    pub fn register_task(&self, operation: Uuid, options: TaskOptions) -> Result<ResearchTask> {
+        let task_id = crate::journal::derived_uuid(&[b"research-task", operation.as_bytes()]);
+        self.write_transaction(operation, &json!({"create_task": options}), |db, _files| {
+            let workspace: String = db.query_row("SELECT workspace_id FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
+            let workspace_id = uuid(&workspace)?;
+            let record = require_record(db, options.target_id)?;
+            ensure_active(&record)?;
+            if !matches!(record.role(), "branch" | "direction" | "topic") {
+                return Err(Error::new("INVALID_TARGET", "请选择普通分类、方向或具体选题作为调研对象"));
+            }
+            if (options.create_topics && !matches!(record.role(), "direction" | "branch"))
+                || (options.create_topics && record.role() == "branch" && !options.create_directions)
+                || (options.create_directions && record.role() != "branch")
+            {
+                return Err(Error::new("INVALID_TARGET", "挂载位置与任务要新增的对象类型不匹配"));
+            }
+            let timestamp = now();
+            let target = Target { id: record.id, kind: record.kind, role: record.role().into(), title: record.title().to_owned() };
+            let mut scope = options.scope();
+            let mut context = BTreeMap::new();
+            let mut baseline = BTreeMap::from([(record.id, baseline_record(&record))]);
+            let mut templates = Vec::new();
+            for role in ["branch", "direction", "topic", "reference"] {
+                let template = default_template(db, role, "content")?;
+                scope.template_choices.insert(role.into(), TemplateBinding { id: template.id, version: template.version });
+                templates.push(template);
+            }
+            for role in ["direction", "topic"] {
+                let score = default_template(db, role, "score")?;
+                scope.template_choices.insert(format!("score/{role}"), TemplateBinding { id: score.id, version: score.version });
+                templates.push(score);
+            }
+            for id in &options.read_only_refs {
+                let candidate = require_record(db, *id)?;
+                ensure_active(&candidate)?;
+                if !matches!(candidate.kind, Kind::Reference | Kind::Resource) {
+                    return Err(Error::new("INVALID_TARGET", "只读材料必须为工作区中的文献或科研资源"));
+                }
+            }
+            for id in options.update_sections.union(&options.context_sections) {
+                let section = require_record(db, *id)?;
+                ensure_active(&section)?;
+                if section.kind != Kind::Section || section.scope_id != Some(record.id)
+                    || section.fields.get("personal") == Some(&Value::Bool(true))
+                {
+                    return Err(Error::new("INVALID_TARGET", "任务只接收当前目标直属的非个人板块"));
+                }
+                let markdown = describe_markdown(self, section.clone())?;
+                if markdown.state != "available" {
+                    return Err(Error::new("BODY_CONFLICT", "生成任务前请同步或修复所选正文")
+                        .with_details(json!({"id": section.id, "state": markdown.state})));
+                }
+                baseline.insert(section.id, baseline_record(&section));
+                if options.context_sections.contains(id) {
+                    context.insert(format!("context/contents/{id}.md"), markdown.body.unwrap_or_default());
+                }
+            }
+            let topics: Vec<Value> = active_children(db, Kind::Topic, record.id)?.iter()
+                .map(|topic| json!({"id": topic.id, "title": topic.title(), "revision": topic.revision}))
+                .collect();
+            context.insert("context/existing_records.json".into(),
+                serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "baseline": baseline}))?);
+            context.insert("templates/versions.json".into(), serde_json::to_string_pretty(&templates)?);
+            for (name,body) in crate::specifications::task_schemas() {
+                context.insert(format!("specifications/{name}"),body.into());
+            }
+            if options.include_constraints {
+                let constraints:Option<String>=db.query_row(
+                    "SELECT value FROM workspace_settings WHERE key='research_constraints'",[],|row|row.get(0)
+                ).optional()?;
+                if let Some(constraints)=constraints {
+                    context.insert("context/research_constraints.json".into(),constraints);
+                }
+            }
+            context.insert("specifications/交换包规范.md".into(),
+                include_str!("../../../docs/v0.1.4/08_导入导出与数据包规范.md").into());
+            context.insert("specifications/调研任务与外部接口.md".into(),
+                include_str!("../../../docs/v0.1.4/07_提示词与外部操作接口.md").into());
+            let payload = TaskPayload {
+                task_format_version: 1, task_id, workspace_id, target, scope, baseline,
+                created_at: timestamp, context_files: context.iter().map(|(path, body)| ContextEntry {
+                    path: path.clone(), size_bytes: body.len(), sha256: digest(body.as_bytes()),
+                }).collect(), task_type: options.task_type.clone(),
+            };
+            let prompt = render_prompt(&payload, &templates);
+            let raw = serde_json::to_string(&payload)?;
+            db.execute(
+                "INSERT INTO research_tasks (task_id, workspace_id, payload, payload_hash, prompt, context, status, created_at, output_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, 'registered')",
+                params![task_id.to_string(), workspace_id.to_string(), raw, digest(raw.as_bytes()), prompt,
+                    serde_json::to_string(&context)?, payload.created_at],
+            )?;
+            Ok((true, json!({"task_id": task_id})))
+        })?;
+        self.research_task(task_id)
+    }
+
+    pub fn research_task(&self, task_id: Uuid) -> Result<ResearchTask> {
+        self.read(|db, _| read_task(db, task_id))
+    }
+
+    pub fn research_tasks(&self) -> Result<Vec<ResearchTask>> {
+        self.read(|db, _| {
+            let mut statement =
+                db.prepare("SELECT task_id FROM research_tasks ORDER BY created_at DESC, task_id")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.map(|id| read_task(db, uuid(&id?)?)).collect()
+        })
+    }
+
+    pub fn close_task(&self, task_id: Uuid, cancelled: bool) -> Result<ResearchTask> {
+        let desired = if cancelled { "cancelled" } else { "closed" };
+        self.write_transaction(
+            Uuid::new_v4(),
+            &json!({"task": task_id, "status": desired}),
+            |db, _| {
+                let task = read_task(db, task_id)?;
+                if task.status == desired {
+                    return Ok((false, Value::Null));
+                }
+                if task.status != "open" {
+                    return Err(Error::new("TASK_CLOSED", "该任务已经关闭或取消"));
+                }
+                db.execute(
+                    "UPDATE research_tasks SET status = ?2 WHERE task_id = ?1",
+                    params![task_id.to_string(), desired],
+                )?;
+                Ok((true, Value::Null))
+            },
+        )?;
+        self.research_task(task_id)
+    }
+
+    pub fn export_task(&self, task_id: Uuid, output: &Path) -> Result<ResearchTask> {
+        let task = self.research_task(task_id)?;
+        let output = outside_workspace(self, output)?;
+        let written = write_task_archive(&task, &output);
+        let status = if written.is_ok() {
+            "exported"
+        } else {
+            "failed"
+        };
+        self.write_transaction(
+            Uuid::new_v4(),
+            &json!({"task_output": task_id, "status": status, "path": output}),
+            |db, _| {
+                db.execute(
+                    "UPDATE research_tasks SET output_status=?2, output_path=?3 WHERE task_id=?1",
+                    params![task_id.to_string(), status, output.to_string_lossy()],
+                )?;
+                Ok((false, Value::Null))
+            },
+        )?;
+        if let Err(error) = written {
+            return Err(Error::new(
+                error.code,
+                format!("任务已登记，导出失败。{}", error.message),
+            )
+            .with_details(json!({"task_id": task_id})));
+        }
+        self.research_task(task_id)
+    }
+}
+
+impl TaskOptions {
+    fn scope(&self) -> TaskScope {
+        let research = [
+            "title",
+            "title_en",
+            "summary",
+            "aliases",
+            "tags",
+            "keywords",
+            "search_terms",
+            "research_status",
+            "attention",
+            "research_as_of",
+            "sort_order",
+            "source_note",
+        ];
+        let mut rules = Vec::new();
+        if self.create_directions {
+            rules.push(rule(Kind::Category, &["target"], &research, &[]));
+        }
+        if self.create_topics {
+            rules.push(rule(
+                Kind::Topic,
+                &["target", "new_direction"],
+                &research,
+                &[],
+            ));
+        }
+        if self.topic_markdown {
+            rules.push(rule(
+                Kind::Section,
+                &["new_topic", "new_direction"],
+                &[
+                    "title",
+                    "key",
+                    "body",
+                    "content_status",
+                    "sort_order",
+                    "research_as_of",
+                    "source_note",
+                ],
+                &[],
+            ));
+        }
+        if self.include_references {
+            rules.push(rule(
+                Kind::Reference,
+                &["linked"],
+                &[
+                    "title",
+                    "type",
+                    "authors",
+                    "year",
+                    "venue",
+                    "publisher",
+                    "doi",
+                    "identifiers",
+                    "url",
+                    "abstract",
+                    "keywords",
+                    "tags",
+                    "source_note",
+                ],
+                &[],
+            ));
+            rules.push(rule(
+                Kind::ReferenceEvidence,
+                &["authorized_link"],
+                &["purpose", "locator", "note", "sort_order", "source_note"],
+                &[],
+            ));
+        }
+        if self.include_resources {
+            rules.push(rule(
+                Kind::Resource,
+                &["linked"],
+                &[
+                    "title",
+                    "type",
+                    "url",
+                    "version",
+                    "release_date",
+                    "organization",
+                    "license",
+                    "summary",
+                    "body",
+                    "keywords",
+                    "tags",
+                    "source_note",
+                ],
+                &[],
+            ));
+        }
+        if self.include_references || self.include_resources {
+            let types: Vec<_> = [
+                self.include_references.then_some("reference_link"),
+                self.include_resources.then_some("resource_link"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            rules.push(rule(
+                Kind::Relation,
+                &["target", "new_topic", "new_direction", "authorized_section"],
+                &["note", "sort_order", "source_note"],
+                &types,
+            ));
+        }
+        if self.include_evaluations {
+            rules.push(rule(
+                Kind::Evaluation,
+                &["target", "new_topic", "new_direction"],
+                &[
+                    "template_snapshot",
+                    "scores",
+                    "conclusion",
+                    "evaluator",
+                    "research_as_of",
+                    "evaluated_at",
+                    "source_note",
+                    "suggest_current",
+                ],
+                &[],
+            ));
+        }
+        let updates = self
+            .update_sections
+            .iter()
+            .map(|id| {
+                (
+                    *id,
+                    UpdateRule {
+                        fields: strings(&["content_status", "research_as_of", "source_note"]),
+                        allow_body: true,
+                    },
+                )
+            })
+            .collect();
+        TaskScope {
+            create_rules: rules,
+            update_rules: updates,
+            read_only_refs: self.read_only_refs.clone(),
+            template_choices: BTreeMap::new(),
+            allow_reference_reuse: self.include_references,
+            topic_limit: self.topic_limit,
+        }
+    }
+}
+
+fn strings(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| (*item).into()).collect()
+}
+
+fn rule(kind: Kind, owner: &[&str], fields: &[&str], relation: &[&str]) -> CreateRule {
+    CreateRule {
+        kind,
+        owner_scope: strings(owner),
+        fields: strings(fields),
+        relation_types: strings(relation),
+    }
+}
+
+fn baseline_record(record: &Record) -> Baseline {
+    Baseline {
+        kind: record.kind,
+        revision: record.revision,
+        body_hash: record.body_hash.clone(),
+        owner_id: record.scope_id,
+    }
+}
+
+fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
+    let title = &payload.target.title;
+    let scope = serde_json::to_string_pretty(&payload.scope).unwrap_or_default();
+    let scoring: Vec<Value> = templates
+        .iter()
+        .filter(|template| template.kind == "score")
+        .map(score_snapshot)
+        .collect();
+    let score_rules = serde_json::to_string_pretty(&scoring).unwrap_or_default();
+    format!(
+        "# {task_type}\n\n研究对象为「{title}」。请阅读随附的上下文、授权和交换包规范，按要求组织可复核的科研材料。\n\n\
+        - 区分有出处的事实、分析判断和待验证推测。文献列出实际来源和定位。缺少证据时留空。\n\
+        - 使用 ResearchAtlas 交换包 1.0，并返回原任务 ID {task_id} 和工作区 ID {workspace_id}。\n\
+        - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
+        - 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n\n## 评分模板快照\n\n{score_rules}\n",
+        task_type = payload.task_type,
+        task_id = payload.task_id,
+        workspace_id = payload.workspace_id,
+    )
+}
+
+fn write_task_archive(task: &ResearchTask, output: &Path) -> Result<()> {
+    let parent = output
+        .parent()
+        .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "无法找到任务包输出目录"))?;
+    let stage = tempfile::Builder::new()
+        .prefix(".researchatlas-task-")
+        .tempdir_in(parent)?;
+    let temporary = stage.path().join("output.zip");
+    let mut archive = ZipWriter::new(File::create(&temporary)?);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let add = |archive: &mut ZipWriter<File>, path: &str, body: &[u8]| -> Result<()> {
+        archive
+            .start_file(path, options)
+            .map_err(|error| Error::new("ZIP_WRITE_FAILED", error.to_string()))?;
+        archive.write_all(body)?;
+        Ok(())
+    };
+    add(
+        &mut archive,
+        "task.json",
+        &serde_json::to_vec_pretty(&task.payload)?,
+    )?;
+    add(&mut archive, "prompt.md", task.prompt.as_bytes())?;
+    for expected in &task.payload.context_files {
+        let body = task
+            .context
+            .get(&expected.path)
+            .ok_or_else(|| Error::new("TASK_CONTEXT_MISSING", "本地任务缺少原始上下文"))?;
+        if body.len() != expected.size_bytes || digest(body.as_bytes()) != expected.sha256 {
+            return Err(Error::new(
+                "TASK_CONTEXT_MISMATCH",
+                "本地任务上下文与原始载荷不一致",
+            ));
+        }
+        add(&mut archive, &expected.path, body.as_bytes())?;
+    }
+    let file = archive
+        .finish()
+        .map_err(|error| Error::new("ZIP_WRITE_FAILED", error.to_string()))?;
+    file.sync_all()?;
+    drop(file);
+    durable_rename(&temporary, output, false)
+}
+
+pub(crate) fn read_task(db: &Connection, task: Uuid) -> Result<ResearchTask> {
+    let result: Option<(String, String, String, String, String, String, Option<String>)> = db.query_row(
+        "SELECT payload, payload_hash, prompt, status, context, output_status, output_path FROM research_tasks WHERE task_id=?1",
+        [task.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+    ).optional()?;
+    let (raw, payload_hash, prompt, status, context, output_status, output_path) = result
+        .ok_or_else(|| {
+            Error::new("TASK_NOT_FOUND", "当前工作区没有此调研任务")
+                .with_details(json!({"task_id": task}))
+        })?;
+    let payload: TaskPayload = serde_json::from_str(&raw)?;
+    if payload.task_format_version != 1
+        || payload.task_id != task
+        || digest(raw.as_bytes()) != payload_hash
+    {
+        return Err(Error::new(
+            "TASK_MISMATCH",
+            "本地调研任务载荷身份或散列不符",
+        ));
+    }
+    let mut query = db.prepare_cached("SELECT operation_id FROM research_task_returns WHERE task_id=?1 ORDER BY applied_at, operation_id")?;
+    let rows = query.query_map([task.to_string()], |row| row.get::<_, String>(0))?;
+    let returns = rows.map(|id| uuid(&id?)).collect::<Result<Vec<_>>>()?;
+    Ok(ResearchTask {
+        payload,
+        payload_hash,
+        prompt,
+        status,
+        output_status,
+        output_path,
+        returns,
+        context: serde_json::from_str(&context)?,
+    })
+}
+
+fn uuid(value: &str) -> Result<Uuid> {
+    Uuid::parse_str(value)
+        .map_err(|_| Error::new("WORKSPACE_CORRUPT", "工作区记录包含无法解析的 ID"))
+}
+
+pub(crate) fn authenticate_task(
+    db: &Connection,
+    task_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<ResearchTask> {
+    let task = read_task(db, task_id)?;
+    if task.payload.workspace_id != workspace_id {
+        return Err(Error::new("TASK_MISMATCH", "本地任务与来源工作区不符"));
+    }
+    if task.status != "open" {
+        return Err(Error::new("TASK_CLOSED", "原调研任务已关闭或取消"));
+    }
+    let target = require_record(db, task.payload.target.id)
+        .map_err(|_| Error::new("TASK_MISMATCH", "原任务目标已不可用"))?;
+    if target.kind != task.payload.target.kind
+        || target.role() != task.payload.target.role
+        || target.deleted_at.is_some()
+    {
+        return Err(Error::new("TASK_MISMATCH", "原任务目标已删除或角色改变"));
+    }
+    Ok(task)
+}
+
+pub(crate) fn verify_task_copy(task: &ResearchTask, path: &Path) -> Result<()> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() > 16 * 1024 * 1024 {
+        return Err(Error::new("TASK_MISMATCH", "随结果返回的任务载荷过大"));
+    }
+    let copy: TaskPayload = serde_json::from_reader(file)
+        .map_err(|_| Error::new("TASK_MISMATCH", "随结果返回的任务载荷无法解析"))?;
+    if digest(&serde_json::to_vec(&copy)?) != task.payload_hash {
+        return Err(Error::new(
+            "TASK_MISMATCH",
+            "返回包内的任务载荷与本地登记不一致",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_task_effects(
+    editor: &Editor<'_>,
+    task: &ResearchTask,
+    input_effects: &[(Kind, Uuid, String, Fields)],
+) -> Result<()> {
+    let effects = editor.effects()?;
+    let newborn: HashMap<Uuid, &Record> = effects
+        .iter()
+        .filter(|(before, _)| before.is_none())
+        .map(|(_, record)| (record.id, record))
+        .collect();
+    let scope = &task.payload.scope;
+    let mut readable = scope.read_only_refs.clone();
+    if let Some(limit) = scope.topic_limit {
+        let already: i64 = editor.db.query_row(
+            "SELECT count(*) FROM change_entries ce JOIN research_task_returns tr ON tr.operation_id=ce.operation_id
+             JOIN records r ON r.id=ce.record_id WHERE tr.task_id=?1 AND ce.before_json IS NULL AND r.kind='topic'",
+            [task.payload.task_id.to_string()], |row| row.get(0),
+        )?;
+        if already
+            + (newborn
+                .values()
+                .filter(|item| item.kind == Kind::Topic)
+                .count() as i64)
+            > i64::from(limit)
+        {
+            return Err(scope_error(
+                task.payload.target.id,
+                "新增选题数超出原任务上限",
+            ));
+        }
+    }
+    for (kind, id, action, fields) in input_effects {
+        if action == "already_applied" {
+            continue;
+        }
+        let Some(rule) = scope.create_rules.iter().find(|rule| rule.kind == *kind) else {
+            if scope.update_rules.contains_key(id) && matches!(action.as_str(), "update" | "merge")
+            {
+                continue;
+            }
+            return Err(scope_error(*id, "结果包含未授权的对象类型"));
+        };
+        if action == "reuse" && *kind == Kind::Reference && !scope.read_only_refs.contains(id) {
+            if !scope.allow_reference_reuse
+                || matching_reference(editor.db, fields)?.is_none_or(|target| target.id != *id)
+            {
+                return Err(scope_error(*id, "既有文献未获只读复用授权"));
+            }
+            readable.insert(*id);
+        }
+        if action == "reuse" && *kind == Kind::Resource && !scope.read_only_refs.contains(id) {
+            return Err(scope_error(*id, "既有资源未获只读复用授权"));
+        }
+        if action == "create" {
+            for field in fields.keys() {
+                let allowed = if field == "body_file" {
+                    rule.fields.contains("body")
+                } else {
+                    is_structural_field(field) || rule.fields.contains(field)
+                };
+                if !allowed {
+                    return Err(scope_error(*id, format!("新增字段 {field} 未获授权")));
+                }
+            }
+        }
+        if action == "reuse"
+            && matches!(
+                kind,
+                Kind::Topic | Kind::Category | Kind::Relation | Kind::ReferenceEvidence
+            )
+        {
+            let local = require_record(editor.db, *id)?;
+            validate_created(editor.db, task, &local, &newborn, &readable)?;
+        }
+    }
+    for (before, after) in &effects {
+        if let Some(before) = before {
+            let fields = changed_fields(before, after);
+            let body_changed = before.body_hash != after.body_hash;
+            if fields.is_empty()
+                && !body_changed
+                && before.archived_at == after.archived_at
+                && before.deleted_at == after.deleted_at
+            {
+                continue;
+            }
+            let rule = scope
+                .update_rules
+                .get(&after.id)
+                .ok_or_else(|| scope_error(after.id, "结果试图修改只读或未授权的已有记录"))?;
+            let baseline = task
+                .payload
+                .baseline
+                .get(&after.id)
+                .ok_or_else(|| scope_error(after.id, "原任务未登记更新基线"))?;
+            if baseline.revision != before.revision
+                || baseline.body_hash != before.body_hash
+                || baseline.kind != before.kind
+                || baseline.owner_id != before.scope_id
+            {
+                return Err(Error::new("REVISION_CONFLICT", "已有记录与原任务基线不同，请生成新任务")
+                    .with_details(json!({"id": after.id, "expected": baseline.revision, "actual": before.revision})));
+            }
+            if !fields.iter().all(|field| {
+                rule.fields.contains(*field)
+                    || (body_changed && matches!(*field, "verification_status"))
+            }) || (body_changed && !rule.allow_body)
+                || before.archived_at != after.archived_at
+                || before.deleted_at != after.deleted_at
+            {
+                return Err(scope_error(
+                    after.id,
+                    "已有记录的最终字段、正文或生命周期变化超出任务授权",
+                ));
+            }
+            continue;
+        }
+        validate_created(editor.db, task, after, &newborn, &readable)?;
+    }
+    Ok(())
+}
+
+fn changed_fields<'a>(before: &'a Record, after: &'a Record) -> BTreeSet<&'a str> {
+    before
+        .fields
+        .keys()
+        .chain(after.fields.keys())
+        .filter(|field| before.fields.get(*field) != after.fields.get(*field))
+        .map(String::as_str)
+        .collect()
+}
+
+fn is_structural_field(field: &str) -> bool {
+    matches!(
+        field,
+        "parent"
+            | "role"
+            | "direction"
+            | "owner"
+            | "owner_type"
+            | "relation"
+            | "relation_type"
+            | "from"
+            | "from_type"
+            | "to"
+            | "to_type"
+            | "template"
+            | "template_version"
+            | "content_template"
+            | "owner_role_at_evaluation"
+            | "sections_complete"
+            | "verification_status"
+    )
+}
+
+fn validate_created(
+    db: &Connection,
+    task: &ResearchTask,
+    record: &Record,
+    newborn: &HashMap<Uuid, &Record>,
+    readable: &BTreeSet<Uuid>,
+) -> Result<()> {
+    let scope = &task.payload.scope;
+    if record.archived_at.is_some()
+        || record.deleted_at.is_some()
+        || record
+            .fields
+            .get("current_evaluation_id")
+            .is_some_and(|value| !value.is_null())
+    {
+        return Err(scope_error(
+            record.id,
+            "调研结果不能变更归档状态或选择当前评估",
+        ));
+    }
+    if matches!(record.kind, Kind::Category | Kind::Topic | Kind::Reference) {
+        let allowed = scope
+            .template_choices
+            .get(record.role())
+            .ok_or_else(|| scope_error(record.id, "没有授权的内容模板"))?;
+        let template = bound_template(db, record)?;
+        if template.id != allowed.id || template.version != allowed.version {
+            return Err(scope_error(
+                record.id,
+                "新增对象绑定的内容模板超出原任务范围",
+            ));
+        }
+    }
+    let owner = record.scope_id;
+    let owner_record = owner.and_then(|id| newborn.get(&id).copied());
+    let owner_role = owner_record.map(|item| item.role());
+    let target = Some(task.payload.target.id);
+    let owner_scope = if owner == target {
+        "target"
+    } else if owner_role == Some("topic") {
+        "new_topic"
+    } else if owner_role == Some("direction") {
+        "new_direction"
+    } else if owner_role == Some("section")
+        || owner.is_some_and(|owner| scope.update_rules.contains_key(&owner))
+    {
+        "authorized_section"
+    } else {
+        ""
+    };
+    let rule = scope
+        .create_rules
+        .iter()
+        .find(|rule| rule.kind == record.kind);
+    match record.kind {
+        Kind::Category => {
+            if record.role() != "direction"
+                || !rule.is_some_and(|rule| rule.owner_scope.contains(owner_scope))
+            {
+                return Err(scope_error(record.id, "方向没有挂在原授权分类下"));
+            }
+        }
+        Kind::Topic | Kind::Evaluation => {
+            if !rule.is_some_and(|rule| rule.owner_scope.contains(owner_scope)) {
+                return Err(scope_error(
+                    record.id,
+                    "选题或评分的真实所有者超出原任务范围",
+                ));
+            }
+            if record.kind == Kind::Evaluation {
+                let role = record
+                    .fields
+                    .get("owner_role_at_evaluation")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let choice = scope
+                    .template_choices
+                    .get(&format!("score/{role}"))
+                    .ok_or_else(|| scope_error(record.id, "任务未授权该评分模板类型"))?;
+                let allowed = crate::templates::template_by_version(db, choice.id, choice.version)?
+                    .ok_or_else(|| scope_error(record.id, "任务登记的评分模板版本不可用"))?;
+                if record
+                    .fields
+                    .get("template_snapshot")
+                    .and_then(|snapshot| snapshot.get("dimensions"))
+                    != allowed.definition.get("dimensions")
+                    || record
+                        .identifier("template_id")?
+                        .is_some_and(|id| id != choice.id)
+                    || record
+                        .fields
+                        .get("template_version")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|version| version != u64::from(choice.version))
+                {
+                    return Err(scope_error(record.id, "候选评分使用了任务范围之外的模板"));
+                }
+            }
+        }
+        Kind::Section => {
+            let owner = owner_record
+                .ok_or_else(|| scope_error(record.id, "新增板块只能属于任务新建的对象"))?;
+            let template = bound_template(db, owner)?;
+            let key = record.fields.get("key");
+            let required = template.definition["sections"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item.get("key") == key));
+            if !rule.is_some_and(|rule| rule.owner_scope.contains(owner_scope)) {
+                let empty = record.body_hash.as_deref() == Some(digest(b"").as_str());
+                if !required || !empty {
+                    return Err(scope_error(record.id, "新增内容板块超出原任务范围"));
+                }
+            }
+            if record.fields.get("personal") == Some(&Value::Bool(true))
+                && record.body_hash.as_deref() != Some(digest(b"").as_str())
+            {
+                return Err(scope_error(record.id, "任务不能填充个人笔记"));
+            }
+        }
+        Kind::Relation => {
+            let relation_type = record
+                .fields
+                .get("relation_type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !rule.is_some_and(|rule| {
+                rule.owner_scope.contains(owner_scope)
+                    && rule.relation_types.contains(relation_type)
+            }) {
+                return Err(scope_error(record.id, "新增关联的所有者或类型未获授权"));
+            }
+            let target = record
+                .identifier("to_id")?
+                .ok_or_else(|| scope_error(record.id, "关联缺少对象"))?;
+            if !newborn.contains_key(&target) && !readable.contains(&target) {
+                return Err(scope_error(record.id, "新增关联指向未经授权的已有材料"));
+            }
+        }
+        Kind::ReferenceEvidence => {
+            let link_id = owner.ok_or_else(|| scope_error(record.id, "证据缺少文献关联"))?;
+            let link = require_record(db, link_id)?;
+            if rule.is_none()
+                || link.kind != Kind::Relation
+                || link.fields.get("relation_type") != Some(&json!("reference_link"))
+            {
+                return Err(scope_error(record.id, "文献证据必须属于已获授权的文献关联"));
+            }
+            validate_created(db, task, &link, newborn, readable)?;
+        }
+        Kind::Reference | Kind::Resource => {
+            if rule.is_none()
+                || !newborn.values().any(|item| {
+                    item.kind == Kind::Relation
+                        && item
+                            .fields
+                            .get("to_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id == record.id.to_string())
+                })
+            {
+                return Err(scope_error(record.id, "全局材料缺少本次调研所需的显式关联"));
+            }
+        }
+        _ => return Err(scope_error(record.id, "新增对象类型超出原任务范围")),
+    }
+    Ok(())
+}
+
+pub(crate) fn scope_error(id: Uuid, message: impl Into<String>) -> Error {
+    Error::new("TASK_SCOPE_VIOLATION", message).with_details(json!({"id": id}))
+}
+
+pub(crate) fn note_return(
+    db: &Connection,
+    task: Uuid,
+    operation: Uuid,
+    package: Uuid,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO research_task_returns (task_id, operation_id, package_id, applied_at) VALUES (?1, ?2, ?3, ?4)",
+        params![task.to_string(), operation.to_string(), package.to_string(), now()],
+    )?;
+    Ok(())
+}

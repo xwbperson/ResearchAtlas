@@ -1,0 +1,435 @@
+import { useCallback, useDeferredValue, useEffect, useId, useRef, useState, type MutableRefObject } from "react";
+import { listen } from "@tauri-apps/api/event";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import { Clipboard, Columns2, FileDown, FilePenLine, FileText, FileUp, Save, Settings2, Undo2 } from "lucide-react";
+import { chooseMarkdown, errorCode, errorText, exportResearch, field, label, openResearchLink, request, saveRescue, type BatchResult, type Draft, type Item, type Markdown } from "./api";
+import { Button, Empty, Modal, Status } from "./components";
+import { AssetImage, AttachmentPreview, ReferenceView } from "./Materials";
+import "katex/dist/katex.min.css";
+
+export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
+type Mode = "read" | "edit" | "split";
+
+const LOGICAL_URL=/^(attachment|ref):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function MarkdownView({ text, token }: { text: string; token: string }) {
+  const id = useId();
+  const content = useRef<HTMLDivElement>(null);
+  const [headings, setHeadings] = useState<Array<{id: string; anchor: string; title: string; level: number}>>([]);
+  const [link,setLink]=useState<Item|null>(null);
+  const [failure,setFailure]=useState("");
+  useEffect(() => {
+    const counts = new Map<string, number>();
+    const outline = Array.from(content.current?.querySelectorAll("h1,h2,h3,h4,h5,h6") ?? []).map((heading, index) => {
+      const title = heading.textContent?.trim() ?? "";
+      const slug = title.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "section";
+      const seen = counts.get(slug) ?? 0;
+      counts.set(slug, seen + 1);
+      const anchor = seen ? `${slug}-${seen}` : slug;
+      const headingId = `${id}-markdown-${index}`;
+      heading.id = headingId;
+      return {id: headingId, anchor, title, level: Number(heading.tagName.slice(1))};
+    });
+    setHeadings(outline);
+  }, [id, text]);
+  function scrollToHeading(href: string) {
+    const value = href.slice(1);
+    let destination = value;
+    try { destination = decodeURIComponent(value); } catch { /* Keep the literal anchor. */ }
+    const heading = headings.find(item => item.anchor === destination || item.id === destination);
+    if (heading) document.getElementById(heading.id)?.scrollIntoView({block: "start"});
+  }
+  async function open(href:string) {
+    setFailure("");
+    try{
+      const match=LOGICAL_URL.exec(href);
+      if(match?.[2]){
+        const reference=await request<Item>(token,"record get",{id:match[2]});
+        const expected=match[1]==="ref"?"reference":"attachment";
+        if(reference.kind!==expected||reference.deleted_at)throw new Error("引用的工作区对象不可访问");
+        setLink(reference);
+      }else await openResearchLink(href);
+    }catch(error){setFailure(errorText(error));}
+  }
+  return <article className="prose">
+    {headings.length > 0 && <details className="markdown-outline"><summary>正文目录</summary>
+      <ul>{headings.map(heading => <li key={heading.id} style={{paddingInlineStart: (heading.level - 1) * 12}}>
+        <a href={`#${heading.id}`} onClick={event => {event.preventDefault();scrollToHeading(`#${heading.id}`);}}>{heading.title || "章节"}</a>
+      </li>)}</ul></details>}
+    <div ref={content}>
+    {text.trim() ? <ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[[rehypeKatex, { trust: false, strict: "warn" }]]}
+      urlTransform={(url, key) => (
+        key === "src" && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(url)
+          ? url
+          : LOGICAL_URL.test(url) || (key === "href" && (url.startsWith("#")||/^https?:\/\//i.test(url))) ? url : ""
+      )}
+      components={{
+        img: ({ node: _node, ...props }) => {
+          const target=props.src?LOGICAL_URL.exec(props.src):null;
+          if(target?.[1]==="attachment"&&target[2])return <AssetImage key={target[2]} token={token} id={target[2]} alt={props.alt??""}/>;
+          return props.src?.startsWith("data:image/")?<img {...props} alt={props.alt??""} loading="lazy"/>:
+            <span className="unloaded-image">{props.alt||"未加载的图片"}</span>;
+        },
+        a: ({ node: _node, href, children }) => href
+          ? <a href={href} onClick={event=>{event.preventDefault();if(href.startsWith("#"))scrollToHeading(href);else void open(href);}}>{children}</a>
+          : <span className="muted">{children}</span>,
+      }}>{text}</ReactMarkdown> : <p className="muted">这个板块还没有正文。</p>}
+    </div>
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    {link?.kind==="attachment"&&<AttachmentPreview token={token} item={link} onClose={()=>setLink(null)}/>}
+    {link?.kind==="reference"&&<ReferenceView token={token} item={link} onClose={()=>setLink(null)}/>}
+  </article>;
+}
+
+export function Editor({ token, item, guard, onSaved }: {
+  token: string;
+  item: Item;
+  guard: NavigationGuard;
+  onSaved: () => void;
+}) {
+  const [loaded, setLoaded] = useState<Markdown | null>(null);
+  const [text, setText] = useState("");
+  const [mode, setMode] = useState<Mode>("read");
+  const [note, setNote] = useState("");
+  const [failure, setFailure] = useState("");
+  const [draftStored, setDraftStored] = useState(false);
+  const [conflict, setConflict] = useState<Markdown | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [properties, setProperties] = useState(false);
+  const [fileBusy, setFileBusy] = useState(false);
+  const active = useRef(true);
+  const latestText = useRef("");
+  const savedPromise = useRef<Promise<boolean> | null>(null);
+  const generation = useRef(0);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const shown = useDeferredValue(text);
+  const group = item.kind === "resource" || item.kind === "prompt" ? item.kind : "section";
+  const id = item.id;
+  const dirty = loaded !== null && text !== (loaded.body ?? "");
+  const bodyAvailable = loaded?.state === "available" || loaded?.state === "unregistered";
+  const canEdit = bodyAvailable && item.source !== "builtin" && !loaded?.record.deleted_at;
+
+  const setDraftText = useCallback((value: string) => {
+    latestText.current = value;
+    setText(value);
+  }, []);
+
+  const load = useCallback(async () => {
+    const run = ++generation.current;
+    setFailure("");
+    setNote("");
+    const data = await request<Markdown>(token, group + " get", { id });
+    const draft = await request<Draft | null>(token, "section draft-load", { id });
+    if (run !== generation.current || !active.current) return;
+    setLoaded(data);
+    setDraftText(draft?.body ?? data.body ?? "");
+    setDraftStored(Boolean(draft));
+    if (draft && draft.body !== data.body) {
+      setMode("edit");
+      setNote("已从工作区恢复草稿");
+      if (draft.base_hash !== data.record.body_hash) {
+        setConflict(data);
+        setFailure("草稿保存后，磁盘正文已有变化。");
+      }
+    }
+  }, [group, id, setDraftText, token]);
+
+  useEffect(() => {
+    active.current = true;
+    void load().catch(error => { if (active.current) setFailure(errorText(error)); });
+    return () => { active.current = false; ++generation.current; };
+  }, [load]);
+
+  const save = useCallback((explicit = false): Promise<boolean> => {
+    if (!loaded || !canEdit) return Promise.resolve(!dirty);
+    if (savedPromise.current) return savedPromise.current;
+    if (!dirty) return Promise.resolve(true);
+    if (conflict) {
+      if (explicit) setFailure("请先查看磁盘正文，再决定如何合并。");
+      return Promise.resolve(false);
+    }
+    const body = latestText.current;
+    const operationId = crypto.randomUUID();
+    setSaving(true);
+    const run = (async () => {
+      try {
+        const result = await request<BatchResult>(token, group + " set-content", {
+          id,
+          expect_revision: loaded.record.revision,
+          expect_body_hash: loaded.record.body_hash,
+          operation_id: operationId,
+          body,
+        });
+        const saved = result.data.results[0];
+        if (!saved) throw new Error("保存结果缺少对象");
+        if (active.current) {
+          setLoaded({ record: saved, actual_hash: saved.body_hash, body, state: "available" });
+          setFailure("");
+          setNote("正文已保存");
+          setDraftStored(false);
+          onSaved();
+        }
+        await request(token, "section draft-clear", { id, body }).catch(() => {});
+        return latestText.current === body;
+      } catch (error) {
+        if (!active.current) return false;
+        setFailure(errorText(error));
+        let stored = false;
+        try {
+          await request<Draft>(token, "section draft-save", {
+            id, body: latestText.current, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
+          });
+          stored = true;
+        } catch {
+          stored = false;
+        }
+        if (active.current) {
+          setDraftStored(stored);
+          setNote(stored ? "草稿已保存在工作区" : "仅在内存，尚未持久化");
+        }
+        if (["BODY_CONFLICT", "REVISION_CONFLICT"].includes(errorCode(error))) {
+          const current = await request<Markdown>(token, group + " get", { id }).catch(() => null);
+          if (active.current && current) setConflict(current);
+        }
+        return false;
+      } finally {
+        savedPromise.current = null;
+        if (active.current) setSaving(false);
+      }
+    })();
+    savedPromise.current = run;
+    return run;
+  }, [canEdit, conflict, dirty, group, id, loaded, onSaved, token]);
+
+  useEffect(() => {
+    if (!dirty || failure || !canEdit) return;
+    const timer = window.setTimeout(() => { void save(); }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [canEdit, dirty, failure, save, text]);
+
+  useEffect(() => {
+    const prevent = async () => {
+      if (!dirty) return true;
+      if (await save(true)) return true;
+      input.current?.focus();
+      return false;
+    };
+    guard.current = prevent;
+    return () => { if (guard.current === prevent) guard.current = null; };
+  }, [dirty, guard, save]);
+
+  useEffect(() => {
+    function saveShortcut(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void save(true);
+      }
+    }
+    function checkDisk() {
+      if (saving || !loaded) return;
+      void request<Markdown>(token, group + " get", { id }).then(current => {
+        if (!active.current || current.record.revision === loaded.record.revision) return;
+        if (latestText.current !== (loaded.body ?? "")) {
+          setConflict(current);
+          setFailure("编辑期间检测到磁盘正文变化。");
+          void request<Draft>(token,"section draft-save",{
+            id,body:latestText.current,base_revision:loaded.record.revision,base_hash:loaded.record.body_hash,
+          }).then(()=>{if(active.current){setDraftStored(true);setNote("草稿已保存在工作区");}})
+            .catch(()=>{if(active.current)setNote("仅在内存，尚未持久化");});
+          return;
+        }
+        setLoaded(current);
+        setDraftText(current.body ?? "");
+        setNote("已读取磁盘上的新版本");
+      }).catch(error => { if (active.current) setFailure(errorText(error)); });
+    }
+    window.addEventListener("keydown", saveShortcut);
+    window.addEventListener("focus", checkDisk);
+    let subscribed=true;
+    let unlisten:(()=>void)|undefined;
+    void listen<{token:string;ids:string[]}>("researchatlas-markdown",event=>{
+      if(subscribed&&event.payload.token===token&&event.payload.ids.includes(id))checkDisk();
+    }).then(stop=>{if(subscribed)unlisten=stop;else stop();}).catch(()=>{});
+    return () => {
+      subscribed=false;unlisten?.();
+      window.removeEventListener("keydown", saveShortcut);
+      window.removeEventListener("focus", checkDisk);
+    };
+  }, [dirty, group, id, loaded, save, saving, setDraftText, token]);
+
+  async function rescue(copy: boolean) {
+    try {
+      if (copy) await navigator.clipboard.writeText(latestText.current);
+      else if (!await saveRescue(latestText.current)) return;
+      setNote(copy ? "已复制全文" : "已另存草稿全文");
+      guard.current = async () => true;
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  }
+
+  async function discardChanges() {
+    if (!window.confirm("放弃当前草稿并重新读取磁盘正文？")) return;
+    try {
+      await request(token, "section draft-clear", { id, body: latestText.current });
+      setConflict(null);
+      await load();
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  }
+
+  async function importBody() {
+    if (dirty && !await save(true)) return;
+    setFileBusy(true);
+    try {
+      const body = await chooseMarkdown(token);
+      if (body === null || !active.current) return;
+      setDraftText(body); setMode("edit"); setFailure(""); setNote("正文已读入编辑区");
+    } catch (error) { if (active.current) setFailure(errorText(error)); }
+    finally { if (active.current) setFileBusy(false); }
+  }
+
+  async function exportBody() {
+    if (dirty && !await save(true)) return;
+    setFileBusy(true);
+    try {
+      const result = await exportResearch(token, "markdown", {roots: [id], personal: true}, null);
+      if (result && active.current) setNote("已导出到 " + result.path);
+    } catch (error) { if (active.current) setFailure(errorText(error)); }
+    finally { if (active.current) setFileBusy(false); }
+  }
+
+  if (!loaded) return <Empty icon={FileText} title={failure || "正在读取正文"}>
+    {failure && <Button onClick={() => void load().catch(error => setFailure(errorText(error)))}>重新读取</Button>}
+  </Empty>;
+
+  return <section className="editor">
+    <div className="editor-heading">
+      <div>
+        <h2>{label(loaded.record)}</h2>
+        <div className="editor-meta">修订 {loaded.record.revision} · {loaded.record.fields.verification_status === "verified" ? "已核验" : "待核验"}</div>
+      </div>
+      <div className="segmented" aria-label="正文视图">
+        {([["read", "阅读", FileText], ["edit", "编辑", FilePenLine], ["split", "分栏", Columns2]] as const)
+          .map(([value, title, Icon]) => <button type="button" key={value} aria-pressed={mode === value} disabled={!canEdit && value !== "read"}
+            onClick={() => setMode(value)} title={title}><Icon size={15}/>{title}</button>)}
+      </div>
+    </div>
+    {group === "section" && <div className="editor-tools">
+      <Button icon={Settings2} disabled={!canEdit || saving} onClick={() => { void (async () => {
+        if (!dirty || await save(true)) setProperties(true);
+      })(); }}>板块属性</Button>
+      <Button icon={FileUp} disabled={!canEdit || fileBusy || saving} onClick={() => void importBody()}>导入 Markdown</Button>
+      <Button icon={FileDown} disabled={!bodyAvailable || fileBusy || saving} onClick={() => void exportBody()}>导出板块</Button>
+    </div>}
+    {failure && <div className="inline-alert" role="alert">
+      <div><strong>{failure}</strong>{note && <p>{note}</p>}</div>
+      {dirty && <div className="inline-actions">
+        <Button icon={Clipboard} onClick={() => void rescue(true)}>复制全文</Button>
+        <Button icon={FileDown} onClick={() => void rescue(false)}>另存草稿</Button>
+        <Button icon={Undo2} onClick={() => void discardChanges()}>放弃草稿</Button>
+      </div>}
+    </div>}
+    {conflict && <section className="version-conflict">
+      <h3>磁盘版本</h3>
+      <pre>{conflict.body ?? "磁盘正文不可读取"}</pre>
+      <Button disabled={conflict.state !== "available"} onClick={() => {
+        setLoaded(conflict); setConflict(null); setFailure("");
+        setNote("已采用磁盘基线，当前编辑区仍保留草稿");
+      }}>保留编辑区内容并采用磁盘基线</Button>
+    </section>}
+    {!bodyAvailable && <div className="inline-alert">
+      {loaded.state === "missing" ? "正文文件缺失，需从工作区诊断处理。" : "正文当前无法作为 UTF-8 Markdown 使用。"}
+    </div>}
+    <div className={"writing-area view-" + mode}>
+      {mode !== "read" && <textarea ref={input} className="markdown-input" aria-label="Markdown 正文" value={text}
+        spellCheck={false} readOnly={!canEdit} onChange={event => {
+          setDraftText(event.target.value);
+          setDraftStored(false);
+          if (!conflict) setFailure("");
+        }} />}
+      {mode !== "edit" && <MarkdownView text={shown} token={token} />}
+    </div>
+    <footer className="editor-footer">
+      <Status state={failure ? "warning" : dirty ? "pending" : ""}>
+        {saving ? "正在保存" : failure ? (draftStored ? "草稿已落盘" : note || "保存失败") : dirty ? "有未保存的改动" : note || "已读取正文"}
+      </Status>
+      <span className="muted">{text.length.toLocaleString()} 字符</span>
+      <Button icon={Save} variant="primary" disabled={!dirty || !canEdit || saving}
+        onClick={() => void save(true)}>保存</Button>
+    </footer>
+    {properties && <SectionProperties token={token} record={loaded.record} onClose={() => setProperties(false)}
+      onSaved={record => { setLoaded({...loaded, record}); setProperties(false); setNote("板块属性已保存"); onSaved(); }}/>}
+  </section>;
+}
+
+const CONTENT_STATUS = { empty: "空白", draft: "草稿", organized: "已整理", needs_update: "待更新" };
+const VERIFICATION_STATUS = { unverified: "待核验", partially_verified: "部分核验", verified: "已核验" };
+
+function SectionProperties({token, record, onClose, onSaved}: {
+  token: string; record: Item; onClose: () => void; onSaved: (record: Item) => void;
+}) {
+  const [title, setTitle] = useState(label(record));
+  const [order, setOrder] = useState(String(record.fields.sort_order ?? 0));
+  const [status, setStatus] = useState(field(record, "content_status", "empty"));
+  const [verification, setVerification] = useState(field(record, "verification_status", "unverified"));
+  const [date, setDate] = useState(field(record, "research_as_of"));
+  const [personal, setPersonal] = useState(record.fields.personal === true);
+  const [removing, setRemoving] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function save() {
+    setBusy(true); setError("");
+    try {
+      const result = await request<BatchResult>(token, "section update", { id: record.id, expect_revision: record.revision,
+        fields: { title: title.trim(), sort_order: Number(order), content_status: status,
+          verification_status: verification, research_as_of: date || null, personal } });
+      const changed = result.data.results[0];
+      if (!changed) throw new Error("未取得更新后的板块");
+      onSaved(changed);
+    } catch (failure) { setError(errorText(failure)); }
+    finally { setBusy(false); }
+  }
+  async function moveToTrash() {
+    setBusy(true); setError("");
+    try {
+      const operation = {action: "delete", id: record.id, expect_revision: record.revision};
+      if (removing === null) {
+        const preview = await request<{workspace_revision: number}>(token, "batch preview", {operations: [operation]});
+        setRemoving(preview.workspace_revision);
+        return;
+      }
+      const result = await request<BatchResult<Item[]>>(token, "batch apply", {expect_workspace_revision: removing,
+        operations: [{...operation, confirmed: true}]});
+      const deleted = result.data.results[0]?.find(item => item.id === record.id);
+      if (!deleted?.deleted_at) throw new Error("未取得已移除的板块");
+      onSaved(deleted);
+    } catch (failure) { setError(errorText(failure)); setRemoving(null); }
+    finally { setBusy(false); }
+  }
+  return <Modal title="板块属性" onClose={() => { if (!busy) onClose(); }}>
+    <form onSubmit={event => { event.preventDefault(); void save(); }}>
+      <label>名称<input required value={title} onChange={event => setTitle(event.target.value)} autoFocus/></label>
+      <label>顺序<input required type="number" step="1" value={order} onChange={event => setOrder(event.target.value)}/></label>
+      <label>内容状态<select value={status} onChange={event => setStatus(event.target.value)}>
+        {Object.entries(CONTENT_STATUS).map(([value, description]) => <option key={value} value={value}>{description}</option>)}
+      </select></label>
+      <label>核验状态<select value={verification} onChange={event => setVerification(event.target.value)}>
+        {Object.entries(VERIFICATION_STATUS).map(([value, description]) => <option key={value} value={value}>{description}</option>)}
+      </select></label>
+      <label>调研截止日期<input type="date" value={date} onChange={event => setDate(event.target.value)}/></label>
+      <label className="check-field"><input type="checkbox" checked={personal} onChange={event => setPersonal(event.target.checked)}/>个人笔记</label>
+      {removing !== null && <p className="inline-alert">此板块将移入回收站，可在设置中恢复。仍在模板中跟踪的板块会继续计入调研完整度分母。</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="modal-actions"><Button onClick={() => { if (removing !== null) setRemoving(null); else onClose(); }} disabled={busy}>取消</Button>
+        <Button variant="danger" disabled={busy} onClick={() => void moveToTrash()}>
+          {removing !== null ? "确认移入回收站" : "移入回收站"}</Button>
+        <Button variant="primary" type="submit" disabled={busy || removing !== null || !title.trim()}>保存属性</Button></div>
+    </form>
+  </Modal>;
+}

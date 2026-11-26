@@ -1,0 +1,452 @@
+use crate::{Error, Kind, RecordQuery, Result, Workspace};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<Value> {
+    if !payload.is_object() {
+        return Err(Error::new("INVALID_INPUT", "请求参数必须为 JSON 对象"));
+    }
+    let (group, action) = command
+        .split_once(' ')
+        .ok_or_else(|| unsupported(command))?;
+    match (group, action) {
+        ("workspace", "info") => Ok(json!(workspace.info()?)),
+        ("workspace", "doctor") => Ok(json!(workspace.doctor()?)),
+        ("workspace", "constraints") => Ok(json!(workspace.research_constraints()?)),
+        ("workspace", "save-constraints") => {
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            let settings = payload
+                .get("settings")
+                .cloned()
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供科研约束设置"))?;
+            workspace.save_research_constraints(operation, decode(settings)?)
+        }
+        ("workspace", "sync-markdown") => {
+            Ok(json!({"registered":workspace.synchronize_markdown()?}))
+        }
+        ("workspace", "backup") => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供完整备份输出的位置"))?;
+            workspace.backup(std::path::Path::new(path))
+        }
+        ("workspace", "repair-preview") => Ok(json!(workspace.preview_repair(decode(payload)?)?)),
+        ("workspace", "repair-apply") => {
+            let plan = payload
+                .get("plan")
+                .cloned()
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供修复预览和现场副本"))?;
+            workspace.apply_repair(
+                decode(plan)?,
+                payload.get("confirmed") == Some(&Value::Bool(true)),
+            )
+        }
+        ("workspace", "rebuild-index") => workspace.rebuild_index(),
+        ("category", "tree") => Ok(json!(workspace.tree(decode(payload)?)?)),
+        ("relation", "graph") => workspace.research_graph(decode(payload)?),
+        ("category", "convert") => run_single(
+            workspace,
+            &payload,
+            json!({
+                "action":"convert","id":id(&payload,"id")?,"expect_revision":payload.get("expect_revision"),
+                "role":payload.get("role"),"migrate_to":payload.get("migrate_to"),
+                "new_direction_title":payload.get("new_direction_title"),"template_id":payload.get("template_id"),
+                "template_version":payload.get("template_version"),"unlink":payload.get("unlink").cloned().unwrap_or_else(||json!([])),
+                "confirmed":payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false),
+            }),
+        ),
+        ("record", "path") => Ok(json!(workspace.path_titles(id(&payload, "id")?)?)),
+        ("record", "list") => Ok(json!(workspace.list_records(decode(payload)?)?)),
+        ("record", "get") => Ok(json!(workspace.record(id(&payload, "id")?)?)),
+        ("section" | "resource" | "prompt", "get") => get_markdown(workspace, group, &payload),
+        ("section", "progress") => workspace.content_progress(id(&payload, "id")?),
+        ("section", "export") => {
+            let id = id(&payload, "id")?;
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供输出 Markdown 文件路径"))?;
+            workspace.export_data(decode(json!({"path":path,"format":"markdown","scope":{
+                "roots":[id],"personal":payload.get("personal").and_then(Value::as_bool).unwrap_or(false),
+            }}))?)
+        }
+        ("section", "draft-load") => Ok(json!(workspace.draft(id(&payload, "id")?)?)),
+        ("section", "draft-save") => Ok(json!(workspace.save_draft(decode(payload)?)?)),
+        ("section", "draft-clear") => {
+            let id = id(&payload, "id")?;
+            let body = payload
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供已保存或明确放弃的草稿正文"))?;
+            Ok(json!(workspace.clear_draft(id, body)?))
+        }
+        ("search", "query") => Ok(json!(workspace.search(decode(payload)?)?)),
+        ("prompt", "render") => workspace.render_prompt(decode(payload)?),
+        ("import", "inspect" | "validate") => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供目录包或 ZIP 路径"))?;
+            let limits = payload
+                .get("limits")
+                .map(|value| decode(value.clone()))
+                .transpose()?
+                .unwrap_or_default();
+            workspace.inspect_package(std::path::Path::new(path), &limits)
+        }
+        ("import", "preview") => workspace.preview_import(decode(payload)?),
+        ("import", "apply") => {
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            let mut fields = payload.as_object().expect("checked payload").clone();
+            fields.remove("operation_id");
+            let confirmed = fields
+                .remove("plan")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .ok_or_else(|| {
+                    Error::new("CONFIRMATION_REQUIRED", "请先生成预览并提供确认的计划指纹")
+                })?;
+            workspace.apply_import(operation, decode(Value::Object(fields))?, confirmed)
+        }
+        ("import", "status") => Ok(json!(
+            workspace.operation_status(id(&payload, "operation_id")?)?
+        )),
+        ("export", "preview") => {
+            let scope = payload
+                .get("scope")
+                .map(|value| decode(value.clone()))
+                .transpose()?
+                .unwrap_or_default();
+            let limits = payload
+                .get("limits")
+                .map(|value| decode(value.clone()))
+                .transpose()?
+                .unwrap_or_default();
+            workspace.preview_export(scope, limits)
+        }
+        ("export", "package" | "markdown" | "json" | "csv") => {
+            let mut payload = payload;
+            if action != "package" {
+                payload["format"] = json!(action);
+            }
+            workspace.export_data(decode(payload)?)
+        }
+        ("task", "list") => Ok(json!(workspace.research_tasks()?)),
+        ("task", "get") => Ok(json!(workspace.research_task(id(&payload, "id")?)?)),
+        ("task", "create") => {
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            let mut fields = payload.as_object().expect("checked payload").clone();
+            fields.remove("operation_id");
+            Ok(json!(workspace.register_task(
+                operation,
+                decode(Value::Object(fields))?
+            )?))
+        }
+        ("task", "close" | "cancel") => Ok(json!(
+            workspace.close_task(id(&payload, "id")?, action == "cancel")?
+        )),
+        ("task", "export") => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供任务包输出路径"))?;
+            Ok(json!(workspace.export_task(
+                id(&payload, "id")?,
+                std::path::Path::new(path)
+            )?))
+        }
+        ("attachment", "get") => {
+            let id = id(&payload, "id")?;
+            Ok(json!({"record": workspace.record(id)?, "asset": workspace.attachment_info(id)?}))
+        }
+        ("attachment", "folders") => Ok(json!(
+            workspace.attachment_folders(id(&payload, "owner_id")?)?
+        )),
+        ("attachment", "preview") => workspace.attachment_preview(id(&payload, "id")?),
+        ("reference", "duplicate") => {
+            let fields = payload
+                .get("fields")
+                .and_then(Value::as_object)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供待匹配的文献字段"))?;
+            workspace.read(|db, _| Ok(json!(crate::records::matching_reference(db, fields)?)))
+        }
+        ("attachment", "add") => {
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            workspace.add_attachments(operation, decode(payload)?)
+        }
+        ("attachment", "export") => {
+            let id = id(&payload, "id")?;
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供导出路径"))?;
+            Ok(json!(
+                workspace.export_attachment(id, std::path::Path::new(path))?
+            ))
+        }
+        ("evaluation", "score") => Ok(json!(workspace.evaluation_score(id(&payload, "id")?)?)),
+        ("evaluation", "overview") => workspace.evaluation_overview(
+            payload
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
+        ("evaluation", "compare") => {
+            let ids: Vec<Uuid> = decode(payload.get("ids").cloned().unwrap_or(Value::Null))?;
+            workspace.compare_evaluations(&ids)
+        }
+        ("evaluation", "template-default") => {
+            let role = payload
+                .get("role")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请指定方向或选题的评分类型"))?;
+            workspace.read(|db, _| {
+                let template = crate::templates::default_template(db, role, "score")?;
+                Ok(json!({"template": template, "snapshot": crate::evaluation::score_snapshot(&template)}))
+            })
+        }
+        ("evaluation", "set-current") => {
+            let owner = id(&payload, "owner_id")?;
+            let revision = payload
+                .get("expect_revision")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供对象修订号"))?;
+            if payload.get("evaluation_id").is_none() {
+                return Err(Error::new(
+                    "INVALID_INPUT",
+                    "请指定评估 ID，清空评分使用 null",
+                ));
+            }
+            let evaluation = optional_id(&payload, "evaluation_id")?;
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            workspace.select_evaluation(operation, owner, revision, evaluation)
+        }
+        ("template", "list") => Ok(json!(workspace.templates()?)),
+        ("template", "get" | "export") => {
+            let template_id = id(&payload, "id")?;
+            let version = payload
+                .get("version")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供模板版本"))?;
+            let template = workspace
+                .templates()?
+                .into_iter()
+                .find(|template| {
+                    template.id == template_id && u64::from(template.version) == version
+                })
+                .ok_or_else(|| Error::new("TEMPLATE_NOT_FOUND", "没有找到指定模板版本"))?;
+            Ok(json!(template))
+        }
+        ("template", "create-version") => {
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            let template = payload
+                .get("template")
+                .cloned()
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供版本定义"))?;
+            workspace.create_template_version(operation, decode(template)?)
+        }
+        ("template", "apply-version") => run_single(
+            workspace,
+            &payload,
+            json!({
+                "action":"apply_template","id":id(&payload,"owner_id")?,"expect_revision":payload.get("expect_revision"),
+                "template_id":id(&payload,"template_id")?,"template_version":payload.get("template_version"),
+                "confirmed":payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false),
+            }),
+        ),
+        ("history", "list") => workspace.history(decode(payload)?),
+        ("history", "get") => workspace.history_entry(id(&payload, "operation_id")?),
+        ("history", "body") => {
+            workspace.historical_body(id(&payload, "operation_id")?, id(&payload, "record_id")?)
+        }
+        ("history", "preview-undo") => workspace.preview_undo(id(&payload, "batch_id")?),
+        ("history", "undo") => {
+            let batch = id(&payload, "batch_id")?;
+            let revision = payload
+                .get("expect_workspace_revision")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| Error::new("CONFIRMATION_REQUIRED", "请提供撤销预览的工作区版本"))?;
+            workspace.apply_undo(
+                optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4),
+                batch,
+                revision,
+                payload.get("confirmed") == Some(&Value::Bool(true)),
+            )
+        }
+        (group @ ("attachment" | "resource" | "reference"), "link") => {
+            let owner = workspace.record(id(&payload, "owner_id")?)?;
+            let target = id(&payload, "id")?;
+            let mut fields = payload
+                .get("fields")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            fields.extend(crate::batch::into_fields(json!({
+                "from_id":owner.id,"from_type":owner.kind,"to_id":target,"to_type":group,
+                "relation_type":format!("{group}_link"),
+            }))?);
+            run_single(
+                workspace,
+                &payload,
+                json!({"action":"create","kind":"relation","fields":fields}),
+            )
+        }
+        ("attachment" | "resource" | "reference", "unlink") | ("relation", "remove") => {
+            let id = id(&payload, "id")?;
+            if workspace.record(id)?.kind != Kind::Relation {
+                return Err(Error::new(
+                    "RECORD_KIND_MISMATCH",
+                    "解除关联需要指定关联记录 ID",
+                ));
+            }
+            run_single(
+                workspace,
+                &payload,
+                json!({"action":"delete","id":id,"expect_revision":payload.get("expect_revision"),
+                "confirmed":payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false)}),
+            )
+        }
+        ("batch", "preview") => workspace.preview_batch(payload),
+        ("batch", "apply") => {
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            let mut request = payload;
+            request
+                .as_object_mut()
+                .expect("checked payload")
+                .remove("operation_id");
+            workspace.apply_batch(operation, request)
+        }
+        ("batch", "status") => Ok(json!(
+            workspace.operation_status(id(&payload, "operation_id")?)?
+        )),
+        (group, "list") if group_kind(group).is_some() => {
+            let mut query: RecordQuery = decode(payload)?;
+            query.kind = group_kind(group);
+            Ok(json!(workspace.list_records(query)?))
+        }
+        (group, "get") if group_kind(group).is_some() => {
+            let record = workspace.record(id(&payload, "id")?)?;
+            if Some(record.kind) != group_kind(group) {
+                return Err(Error::new("RECORD_KIND_MISMATCH", "对象类型与命令不符"));
+            }
+            Ok(json!(record))
+        }
+        ("topic" | "reference", "search") => {
+            let mut query: crate::SearchQuery = decode(payload)?;
+            query.kind = group_kind(group);
+            Ok(json!(workspace.search(query)?))
+        }
+        (group, "add" | "create") if group_kind(group).is_some() => {
+            let kind = group_kind(group).ok_or_else(|| unsupported(command))?;
+            run_single(
+                workspace,
+                &payload,
+                json!({
+                    "action": "create", "kind": kind, "id": payload.get("id"),
+                    "fields": payload.get("fields").cloned().unwrap_or_else(|| json!({})),
+                    "body": payload.get("body"),
+                }),
+            )
+        }
+        (group, "update" | "set-content" | "move" | "archive" | "delete" | "restore")
+            if group_kind(group).is_some() =>
+        {
+            let record = workspace.record(id(&payload, "id")?)?;
+            if Some(record.kind) != group_kind(group) {
+                return Err(Error::new("RECORD_KIND_MISMATCH", "对象类型与命令不符"));
+            }
+            let expected = payload.get("expect_revision");
+            let command = match action {
+                "update" | "set-content" => {
+                    let mut mutation = json!({
+                        "action": "update", "id": record.id, "expect_revision": expected,
+                        "fields": payload.get("fields").cloned().unwrap_or_else(|| json!({})),
+                        "body": payload.get("body"),
+                    });
+                    if let Some(hash) = payload.get("expect_body_hash") {
+                        mutation["expect_body_hash"] = hash.clone();
+                    }
+                    mutation
+                }
+                "move" => json!({
+                    "action": "move", "id": record.id, "expect_revision": expected,
+                    "parent_id": payload.get("parent_id"), "sort_order": payload.get("sort_order"),
+                }),
+                "archive" => json!({
+                    "action": "archive", "id": record.id, "expect_revision": expected,
+                    "archived": payload.get("archived").and_then(Value::as_bool).unwrap_or(true),
+                }),
+                "delete" => json!({
+                    "action": "delete", "id": record.id, "expect_revision": expected,
+                    "confirmed": payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false),
+                }),
+                _ => json!({
+                    "action": "restore", "id": record.id, "expect_revision": expected,
+                    "descendants": payload.get("descendants").and_then(Value::as_bool).unwrap_or(false),
+                    "parent_id": payload.get("parent_id"),
+                }),
+            };
+            run_single(workspace, &payload, command)
+        }
+        _ => Err(unsupported(command)),
+    }
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(payload: Value) -> Result<T> {
+    serde_json::from_value(payload).map_err(|error| Error::new("INVALID_INPUT", error.to_string()))
+}
+
+pub(crate) fn id(payload: &Value, key: &str) -> Result<Uuid> {
+    optional_id(payload, key)?.ok_or_else(|| Error::new("INVALID_INPUT", format!("请提供 {key}")))
+}
+
+pub(crate) fn optional_id(payload: &Value, key: &str) -> Result<Option<Uuid>> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .map(Some)
+            .ok_or_else(|| Error::new("INVALID_INPUT", format!("{key} 不是有效 UUID"))),
+    }
+}
+
+fn group_kind(group: &str) -> Option<Kind> {
+    serde_json::from_value(json!(group)).ok()
+}
+
+fn get_markdown(workspace: &Workspace, group: &str, payload: &Value) -> Result<Value> {
+    let id = id(payload, "id")?;
+    let record = workspace.record(id)?;
+    if Some(record.kind) != group_kind(group) {
+        return Err(Error::new("RECORD_KIND_MISMATCH", "对象类型与命令不符"));
+    }
+    let markdown = if payload.get("register_external").and_then(Value::as_bool) == Some(false) {
+        workspace.markdown(id)?
+    } else {
+        workspace.register_external_markdown(id)?
+    };
+    Ok(json!(markdown))
+}
+
+fn run_single(workspace: &Workspace, payload: &Value, command: Value) -> Result<Value> {
+    let request = json!({
+        "expect_workspace_revision": payload.get("expect_workspace_revision"),
+        "operations": [command],
+    });
+    if payload
+        .get("preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        workspace.preview_batch(request)
+    } else {
+        let operation = optional_id(payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+        workspace.apply_batch(operation, request)
+    }
+}
+
+fn unsupported(command: &str) -> Error {
+    Error::new("UNKNOWN_COMMAND", format!("未知命令：{command}"))
+}

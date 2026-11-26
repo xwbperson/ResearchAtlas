@@ -1,0 +1,3056 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ResearchAtlas 科研记录 1.0",
+  "type": "object",
+  "required": [
+    "records"
+  ],
+  "properties": {
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "record_key",
+          "kind",
+          "op",
+          "fields"
+        ],
+        "properties": {
+          "record_key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,160}$"
+          },
+          "kind": {
+            "enum": [
+              "category",
+              "topic",
+              "section",
+              "reference",
+              "resource",
+              "attachment",
+              "attachment_folder",
+              "relation",
+              "reference_evidence",
+              "template",
+              "evaluation",
+              "prompt"
+            ]
+          },
+          "op": {
+            "enum": [
+              "create",
+              "snapshot",
+              "update"
+            ]
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expect_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expect_body_hash": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fields": {
+            "type": "object"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "enum": [
+                    "snapshot",
+                    "update"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "update"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "expect_revision"
+              ],
+              "properties": {
+                "expect_revision": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "update"
+                },
+                "fields": {
+                  "required": [
+                    "body_file"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "expect_body_hash"
+              ]
+            }
+          },
+          {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/category"
+              },
+              {
+                "$ref": "#/$defs/topic"
+              },
+              {
+                "$ref": "#/$defs/section"
+              },
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "$ref": "#/$defs/resource"
+              },
+              {
+                "$ref": "#/$defs/attachment"
+              },
+              {
+                "$ref": "#/$defs/attachment_folder"
+              },
+              {
+                "$ref": "#/$defs/relation"
+              },
+              {
+                "$ref": "#/$defs/reference_evidence"
+              },
+              {
+                "$ref": "#/$defs/template"
+              },
+              {
+                "$ref": "#/$defs/evaluation"
+              },
+              {
+                "$ref": "#/$defs/prompt"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ref": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "local"
+          ],
+          "properties": {
+            "local": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,160}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "contentTemplate": {
+      "type": "object",
+      "required": [
+        "template",
+        "version"
+      ],
+      "properties": {
+        "template": {
+          "$ref": "#/$defs/ref"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "dimension": {
+      "type": "object",
+      "required": [
+        "key",
+        "title",
+        "min",
+        "max",
+        "direction",
+        "weight",
+        "anchors"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "direction": {
+          "enum": [
+            "higher_better",
+            "lower_better"
+          ]
+        },
+        "weight": {
+          "type": "number",
+          "minimum": 0
+        },
+        "anchors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "scoreSnapshot": {
+      "type": "object",
+      "required": [
+        "title",
+        "version",
+        "dimensions"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "template_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dimension"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "category": {
+      "properties": {
+        "kind": {
+          "const": "category"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title_en": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "summary": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "keywords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "search_terms": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "research_status": {
+              "enum": [
+                "unresearched",
+                "researching",
+                "researched",
+                "needs_update"
+              ]
+            },
+            "attention": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "low",
+                    "normal",
+                    "high"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "research_as_of": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sort_order": {
+              "type": "integer"
+            },
+            "content_template": {
+              "$ref": "#/$defs/contentTemplate"
+            },
+            "sections_complete": {
+              "type": "boolean"
+            },
+            "current_evaluation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ref"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "role": {
+              "enum": [
+                "branch",
+                "direction"
+              ]
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ref"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "snapshot"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "content_template",
+                  "sections_complete"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "title",
+                  "role"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "topic": {
+      "properties": {
+        "kind": {
+          "const": "topic"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title_en": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "summary": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "keywords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "search_terms": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "research_status": {
+              "enum": [
+                "unresearched",
+                "researching",
+                "researched",
+                "needs_update"
+              ]
+            },
+            "attention": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "low",
+                    "normal",
+                    "high"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "research_as_of": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sort_order": {
+              "type": "integer"
+            },
+            "content_template": {
+              "$ref": "#/$defs/contentTemplate"
+            },
+            "sections_complete": {
+              "type": "boolean"
+            },
+            "current_evaluation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ref"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "direction": {
+              "$ref": "#/$defs/ref"
+            },
+            "decision_status": {
+              "enum": [
+                "candidate",
+                "watching",
+                "prioritized",
+                "rejected"
+              ]
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "snapshot"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "content_template",
+                  "sections_complete"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "section": {
+      "properties": {
+        "kind": {
+          "const": "section"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "owner": {
+              "$ref": "#/$defs/ref"
+            },
+            "owner_type": {
+              "enum": [
+                "category",
+                "topic",
+                "reference"
+              ]
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_]{1,100}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body_file": {
+              "type": "string",
+              "pattern": "\\.md$"
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "content_status": {
+              "enum": [
+                "empty",
+                "draft",
+                "organized",
+                "needs_update"
+              ]
+            },
+            "verification_status": {
+              "enum": [
+                "unverified",
+                "partially_verified",
+                "verified"
+              ]
+            },
+            "research_as_of": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "personal": {
+              "type": "boolean"
+            },
+            "sort_order": {
+              "type": "integer"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "owner",
+                  "owner_type",
+                  "key",
+                  "title"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reference": {
+      "properties": {
+        "kind": {
+          "const": "reference"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": {
+              "enum": [
+                "article",
+                "conference",
+                "book",
+                "preprint",
+                "standard",
+                "thesis",
+                "report",
+                "other"
+              ]
+            },
+            "authors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "year": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9999
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "venue": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "publisher": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "doi": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "identifiers": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "abstract": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "keywords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "reading_status": {
+              "enum": [
+                "unread",
+                "reading",
+                "read"
+              ]
+            },
+            "verification_status": {
+              "enum": [
+                "unverified",
+                "partially_verified",
+                "verified"
+              ]
+            },
+            "content_template": {
+              "$ref": "#/$defs/contentTemplate"
+            },
+            "sections_complete": {
+              "type": "boolean"
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "snapshot"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "content_template",
+                  "sections_complete"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "title",
+                  "type"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "resource": {
+      "properties": {
+        "kind": {
+          "const": "resource"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": {
+              "enum": [
+                "dataset",
+                "software",
+                "repository",
+                "course",
+                "website",
+                "benchmark",
+                "lab",
+                "other"
+              ]
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "release_date": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "organization": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "license": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "summary": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "keywords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "verification_status": {
+              "enum": [
+                "unverified",
+                "partially_verified",
+                "verified"
+              ]
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "body_file": {
+              "type": "string",
+              "pattern": "\\.md$"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "title",
+                  "type"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "attachment": {
+      "properties": {
+        "kind": {
+          "const": "attachment"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "display_name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "original_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "size_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "asset_file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "omitted": {
+              "type": "boolean"
+            },
+            "extension": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "create",
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "oneOf": [
+                  {
+                    "required": [
+                      "asset_file"
+                    ],
+                    "not": {
+                      "required": [
+                        "omitted"
+                      ],
+                      "properties": {
+                        "omitted": {
+                          "const": true
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "omitted"
+                    ],
+                    "properties": {
+                      "omitted": {
+                        "const": true
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "asset_file"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "display_name",
+                  "sha256",
+                  "size_bytes"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "attachment_folder": {
+      "properties": {
+        "kind": {
+          "const": "attachment_folder"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "owner": {
+              "$ref": "#/$defs/ref"
+            },
+            "owner_type": {
+              "enum": [
+                "category",
+                "topic",
+                "section",
+                "reference",
+                "resource",
+                "attachment"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "parent_folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ref"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sort_order": {
+              "type": "integer"
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "owner",
+                  "owner_type",
+                  "title"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "relation": {
+      "properties": {
+        "kind": {
+          "const": "relation"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "relation_type": {
+              "enum": [
+                "related_to",
+                "secondary_direction",
+                "secondary_category",
+                "reference_link",
+                "resource_link",
+                "attachment_link",
+                "depends_on"
+              ]
+            },
+            "from": {
+              "$ref": "#/$defs/ref"
+            },
+            "from_type": {
+              "enum": [
+                "category",
+                "topic",
+                "section",
+                "reference",
+                "resource",
+                "attachment"
+              ]
+            },
+            "to": {
+              "$ref": "#/$defs/ref"
+            },
+            "to_type": {
+              "enum": [
+                "category",
+                "topic",
+                "section",
+                "reference",
+                "resource",
+                "attachment"
+              ]
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sort_order": {
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ref"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "display_name_override": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "purpose": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "relation_type",
+                  "from",
+                  "from_type",
+                  "to",
+                  "to_type"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reference_evidence": {
+      "properties": {
+        "kind": {
+          "const": "reference_evidence"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "relation": {
+              "$ref": "#/$defs/ref"
+            },
+            "purpose": {
+              "type": "string",
+              "minLength": 1
+            },
+            "locator": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sort_order": {
+              "type": "integer"
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "relation",
+                  "purpose"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "template": {
+      "properties": {
+        "kind": {
+          "const": "template"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "enum": [
+                "content",
+                "score"
+              ]
+            },
+            "applicable_to": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "branch",
+                  "direction",
+                  "topic",
+                  "reference"
+                ]
+              },
+              "minItems": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "definition": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "sections"
+                  ],
+                  "properties": {
+                    "sections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "key",
+                          "title",
+                          "tracked",
+                          "personal"
+                        ],
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "tracked": {
+                            "type": "boolean"
+                          },
+                          "personal": {
+                            "type": "boolean"
+                          },
+                          "prompt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "dimensions"
+                  ],
+                  "properties": {
+                    "dimensions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/dimension"
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "not": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "title",
+                  "kind",
+                  "applicable_to",
+                  "version",
+                  "definition"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "evaluation": {
+      "properties": {
+        "kind": {
+          "const": "evaluation"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "owner": {
+              "$ref": "#/$defs/ref"
+            },
+            "owner_type": {
+              "enum": [
+                "category",
+                "topic"
+              ]
+            },
+            "template": {
+              "$ref": "#/$defs/ref"
+            },
+            "template_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "template_snapshot": {
+              "$ref": "#/$defs/scoreSnapshot"
+            },
+            "scores": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "dimension_key"
+                ],
+                "properties": {
+                  "dimension_key": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "evidence_refs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/ref"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "conclusion": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "evaluator": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "research_as_of": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "evaluated_at": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "supersedes": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ref"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "owner_role_at_evaluation": {
+              "enum": [
+                "direction",
+                "topic"
+              ]
+            },
+            "suggest_current": {
+              "type": "boolean"
+            },
+            "verification_status": {
+              "enum": [
+                "unverified",
+                "partially_verified",
+                "verified"
+              ]
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "snapshot"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "owner_role_at_evaluation"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "owner",
+                  "owner_type",
+                  "template_snapshot",
+                  "scores"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "prompt": {
+      "properties": {
+        "kind": {
+          "const": "prompt"
+        },
+        "fields": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "applicable_to": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "variables": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "body_file": {
+              "type": "string",
+              "pattern": "\\.md$"
+            },
+            "output_mode": {
+              "enum": [
+                "text",
+                "markdown",
+                "data_package",
+                "update_package"
+              ]
+            },
+            "group": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "include_defaults": {
+              "type": [
+                "boolean",
+                "object",
+                "array"
+              ]
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "source_note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "extensions": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "parent"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "direction"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "owner"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "to"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "relation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "role"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "content_template"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "current_evaluation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "sections_complete"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "archived"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "asset_file"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "omitted"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "template"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fields": {
+                "required": [
+                  "title",
+                  "applicable_to",
+                  "variables",
+                  "body_file",
+                  "output_mode"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

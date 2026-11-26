@@ -1,0 +1,295 @@
+use research_core::{Kind, RecordQuery, Workspace, dispatch};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn setup() -> (tempfile::TempDir, Workspace) {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(root.path().join("科研"), "组织测试").unwrap();
+    (root, ws)
+}
+
+#[test]
+fn role_conversion_rewrites_cross_links_even_for_recoverable_topics() {
+    let (_root, ws) = setup();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    let edge = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":first,"kind":"category","fields":{"role":"direction","title":"方向一"}},
+        {"action":"create","id":second,"kind":"category","fields":{"role":"direction","title":"方向二"}},
+        {"action":"create","id":topic,"kind":"topic","fields":{"title":"具体选题","direction_id":first}},
+        {"action":"create","id":edge,"kind":"relation","fields":{"relation_type":"secondary_direction","from_id":topic,"from_type":"topic","to_id":second,"to_type":"category","note":"共享依据"}}
+    ]})).unwrap();
+    let graph = |root: Uuid| {
+        dispatch(
+            &ws,
+            "relation graph",
+            json!({"root":root,"limit":10,"hops":1}),
+        )
+        .unwrap()
+    };
+    assert_eq!(graph(second)["edges"][0]["id"], json!(edge));
+    let tree = ws.tree(Default::default()).unwrap();
+    assert_eq!(
+        tree.iter().filter(|entry| entry.record.id == topic).count(),
+        1
+    );
+    assert_eq!(ws.record(topic).unwrap().scope_id, Some(first));
+    let revision = ws.info().unwrap().workspace_revision;
+    ws.apply_batch(Uuid::new_v4(),json!({"expect_workspace_revision":revision,"operations":[
+        {"action":"delete","id":topic,"expect_revision":ws.record(topic).unwrap().revision,"confirmed":true}
+    ]})).unwrap();
+    assert!(graph(second)["edges"].as_array().unwrap().is_empty());
+    for (role, relation_type) in [
+        ("branch", "secondary_category"),
+        ("direction", "secondary_direction"),
+    ] {
+        let revision = ws.record(second).unwrap().revision;
+        let batch = |expected: Value, confirmed: bool| {
+            json!({"expect_workspace_revision":expected,"operations":[
+                {"action":"convert","id":second,"expect_revision":revision,"role":role,"confirmed":confirmed}
+            ]})
+        };
+        let preview = ws.preview_batch(batch(Value::Null, false)).unwrap();
+        let effects = &preview["results"][0]["relations"];
+        assert_eq!(effects[0]["id"], json!(edge));
+        assert_eq!(effects[0]["recoverable_endpoint"], true);
+        ws.apply_batch(
+            Uuid::new_v4(),
+            batch(preview["workspace_revision"].clone(), true),
+        )
+        .unwrap();
+        assert_eq!(
+            ws.record(edge).unwrap().fields["relation_type"],
+            relation_type
+        );
+        assert_eq!(ws.record(edge).unwrap().fields["note"], "共享依据");
+    }
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"restore","id":topic,"expect_revision":ws.record(topic).unwrap().revision,"descendants":true}
+    ]})).unwrap();
+    assert_eq!(graph(second)["edges"][0]["id"], json!(edge));
+    soft_delete(&ws, edge);
+    assert!(graph(second)["edges"].as_array().unwrap().is_empty());
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
+fn a_new_content_template_version_binds_only_on_confirmation_and_preserves_the_body() {
+    let (_root, ws) = setup();
+    let direction = Uuid::new_v4();
+    let template = Uuid::new_v4();
+    let define = |version, sections| {
+        dispatch(
+            &ws,
+            "template create-version",
+            json!({"template":{
+                "id":template,"version":version,"kind":"content","title":"两个跟踪键","applicable_to":["direction"],
+                "definition":{"sections":sections}
+            }}),
+        )
+    };
+    let spec = |key, title| json!({"key":key,"title":title,"tracked":true,"personal":false});
+    let v1 = json!([spec("overview", "概述"), spec("frontier", "前沿")]);
+    define(1, v1.clone()).unwrap();
+    assert!(
+        define(
+            2,
+            json!([spec("overview", "重复一"), spec("overview", "重复二")])
+        )
+        .is_err()
+    );
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":direction,"kind":"category","fields":{"role":"direction","title":"模板试验方向", "content_template_id":template,"content_template_version":1}}
+    ]})).unwrap();
+    let sections = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let overview = sections
+        .iter()
+        .find(|item| item.fields["key"] == "overview")
+        .unwrap();
+    let frontier = sections
+        .iter()
+        .find(|item| item.fields["key"] == "frontier")
+        .unwrap();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"update","id":overview.id,
+        "expect_revision":overview.revision,"expect_body_hash":overview.body_hash,"body":"有正文的已整理板块",
+        "fields":{"content_status":"organized","title":"自定义概述名称","sort_order":5}}]})).unwrap();
+    let saved = ws.markdown(overview.id).unwrap();
+    define(
+        2,
+        json!([spec("overview", "新概述名称"), spec("next", "新跟踪板块")]),
+    )
+    .unwrap();
+    let progress = ws.content_progress(direction).unwrap();
+    assert_eq!(progress["version"], 1);
+    assert_eq!(progress["ratio"], 0.5);
+    soft_delete(&ws, frontier.id);
+    assert_eq!(ws.content_progress(direction).unwrap()["ratio"], 0.5);
+    let action = |confirmed: bool| {
+        json!({"action":"apply_template","id":direction,"expect_revision":ws.record(direction).unwrap().revision,
+        "template_id":template,"template_version":2,"confirmed":confirmed})
+    };
+    let preview = ws
+        .preview_batch(json!({"operations":[action(false)]}))
+        .unwrap();
+    assert_eq!(ws.content_progress(direction).unwrap()["version"], 1);
+    ws.apply_batch(Uuid::new_v4(),json!({"expect_workspace_revision":preview["workspace_revision"],"operations":[action(true)]})).unwrap();
+    assert_eq!(ws.content_progress(direction).unwrap()["version"], 2);
+    assert_eq!(ws.markdown(overview.id).unwrap().body, saved.body);
+    assert_eq!(ws.record(overview.id).unwrap().title(), "新概述名称");
+}
+
+fn soft_delete(workspace: &Workspace, id: Uuid) {
+    let mut item =
+        json!({"action":"delete","id":id,"expect_revision":workspace.record(id).unwrap().revision});
+    let preview = workspace
+        .preview_batch(json!({"operations":[item]}))
+        .unwrap();
+    item["confirmed"] = json!(true);
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"expect_workspace_revision":preview["workspace_revision"],"operations":[item]}),
+        )
+        .unwrap();
+}
+
+#[test]
+fn scoring_accounts_for_negative_dimensions_and_refuses_mixed_template_ranking() {
+    let (_root, ws) = setup();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let template = Uuid::new_v4();
+    let full = Uuid::new_v4();
+    let partial = Uuid::new_v4();
+    let snapshot = |version| {
+        json!({"title":"合成权重模板","version":version,"template_id":template,"dimensions":[
+            {"key":"benefit","title":"收益","min":0,"max":10,"weight":1,"direction":"higher_better","anchors":{}},
+            {"key":"difficulty","title":"难度","min":0,"max":10,"weight":1,"direction":"lower_better","anchors":{}}
+        ]})
+    };
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":first,"kind":"category","fields":{"role":"direction","title":"完整评价"}},
+        {"action":"create","id":second,"kind":"category","fields":{"role":"direction","title":"部分评价"}},
+        {"action":"create","id":full,"kind":"evaluation","fields":{"owner_id":first,"owner_type":"category","owner_role_at_evaluation":"direction",
+            "template_snapshot":snapshot(1),"scores":[{"dimension_key":"benefit","value":8},{"dimension_key":"difficulty","value":8}]}},
+        {"action":"create","id":partial,"kind":"evaluation","fields":{"owner_id":second,"owner_type":"category","owner_role_at_evaluation":"direction",
+            "template_snapshot":snapshot(2),"scores":[{"dimension_key":"benefit","value":8},{"dimension_key":"difficulty","value":null}]}}
+    ]})).unwrap();
+    assert_eq!(ws.evaluation_score(full).unwrap().score, Some(5.0));
+    let partial_score = ws.evaluation_score(partial).unwrap();
+    assert_eq!(partial_score.score, None);
+    assert_eq!(partial_score.partial_score, Some(8.0));
+    assert_eq!(partial_score.coverage, 0.5);
+    assert_eq!(ws.evaluation_overview("direction").unwrap(), json!([]));
+    for (owner, evaluation) in [(first, full), (second, partial)] {
+        ws.select_evaluation(
+            Uuid::new_v4(),
+            owner,
+            ws.record(owner).unwrap().revision,
+            Some(evaluation),
+        )
+        .unwrap();
+    }
+    let overview = ws.evaluation_overview("direction").unwrap();
+    assert_eq!(overview.as_array().unwrap().len(), 2);
+    assert_ne!(overview[0]["template_key"], overview[1]["template_key"]);
+    assert_eq!(
+        ws.compare_evaluations(&[first, second]).unwrap()["comparable"],
+        false
+    );
+}
+
+#[test]
+fn confirmed_history_undo_restores_old_body_and_rejects_later_revisions() {
+    let (_root, ws) = setup();
+    let direction = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"调研","role":"direction"}}
+    ]})).unwrap();
+    let section = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .next()
+        .unwrap();
+    fn edit(ws: &Workspace, id: Uuid, body: &str) -> Uuid {
+        let current = ws.record(id).unwrap();
+        let op = Uuid::new_v4();
+        ws.apply_batch(op,json!({"operations":[
+            {"action":"update","id":id,"expect_revision":current.revision,"expect_body_hash":current.body_hash,"body":body}
+        ]})).unwrap();
+        op
+    }
+    let original = edit(&ws, section.id, "旧版");
+    let recent = edit(&ws, section.id, "新版");
+    assert_eq!(ws.preview_undo(original).unwrap_err().code, "UNDO_CONFLICT");
+    assert_eq!(
+        ws.historical_body(recent, section.id).unwrap()["body"],
+        "旧版"
+    );
+    let preview = ws.preview_undo(recent).unwrap();
+    ws.apply_undo(
+        Uuid::new_v4(),
+        recent,
+        preview["workspace_revision"].as_i64().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        ws.markdown(section.id).unwrap().body.as_deref(),
+        Some("旧版")
+    );
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
+fn builtin_prompt_renders_context_only_when_requested_and_does_not_create_a_task() {
+    let (_root, ws) = setup();
+    let prompt = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Prompt),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.title() == "具体选题挖掘")
+        .unwrap();
+    assert_eq!(
+        dispatch(&ws, "prompt render", json!({"id":prompt.id}))
+            .unwrap_err()
+            .code,
+        "PROMPT_VARIABLE_REQUIRED"
+    );
+    ws.save_research_constraints(
+        Uuid::new_v4(),
+        serde_json::from_value(json!({"equipment":"本地低功耗设备"})).unwrap(),
+    )
+    .unwrap();
+    let payload = |include| json!({"id":prompt.id,"values":{"target_title":"主题 {{example}}"},"include_constraints":include});
+    let private = dispatch(&ws, "prompt render", payload(false)).unwrap();
+    assert!(!private["text"].as_str().unwrap().contains("低功耗设备"));
+    let provided = dispatch(&ws, "prompt render", payload(true)).unwrap();
+    assert!(provided["text"].as_str().unwrap().contains("低功耗设备"));
+    assert!(
+        provided["text"]
+            .as_str()
+            .unwrap()
+            .contains("主题 {{example}}")
+    );
+    assert!(ws.research_tasks().unwrap().is_empty());
+}

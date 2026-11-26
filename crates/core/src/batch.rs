@@ -1,0 +1,969 @@
+use crate::domain::{
+    ensure_structure, is_content_owner, supply_defaults, valid_hash, validate_fields,
+};
+use crate::journal::{Bytes, FileChanges, conflict, current_hash, digest};
+use crate::records::{
+    active_children, describe_markdown, find_identity, invalid_field, persist_record, record_by_id,
+    require_record, required_id, required_string,
+};
+use crate::templates::{Template, default_template, template_by_version};
+use crate::workspace::now;
+use crate::{Error, Fields, Kind, Markdown, Record, Result, Workspace};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Debug, Default)]
+pub(crate) enum BodyBaseline {
+    #[default]
+    Omitted,
+    Provided(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for BodyBaseline {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        Option::<String>::deserialize(deserializer).map(Self::Provided)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    #[serde(default)]
+    expect_workspace_revision: Option<i64>,
+    operations: Vec<Mutation>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Mutation {
+    Create {
+        kind: Kind,
+        id: Option<Uuid>,
+        fields: Fields,
+        body: Option<String>,
+    },
+    Update {
+        id: Uuid,
+        expect_revision: i64,
+        #[serde(default)]
+        fields: Fields,
+        body: Option<String>,
+        #[serde(default)]
+        expect_body_hash: BodyBaseline,
+    },
+    Move {
+        id: Uuid,
+        expect_revision: i64,
+        parent_id: Option<Uuid>,
+        sort_order: Option<i64>,
+    },
+    Convert {
+        id: Uuid,
+        expect_revision: i64,
+        role: String,
+        migrate_to: Option<Uuid>,
+        new_direction_title: Option<String>,
+        template_id: Option<Uuid>,
+        template_version: Option<u32>,
+        #[serde(default)]
+        unlink: Vec<Uuid>,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    ApplyTemplate {
+        id: Uuid,
+        expect_revision: i64,
+        template_id: Uuid,
+        template_version: u32,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    Archive {
+        id: Uuid,
+        expect_revision: i64,
+        archived: bool,
+    },
+    Delete {
+        id: Uuid,
+        expect_revision: i64,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    Restore {
+        id: Uuid,
+        expect_revision: i64,
+        #[serde(default)]
+        descendants: bool,
+        #[serde(default)]
+        parent_id: Option<Uuid>,
+    },
+}
+
+pub(crate) struct NewRecord {
+    pub(crate) kind: Kind,
+    pub(crate) id: Uuid,
+    pub(crate) fields: Fields,
+    pub(crate) body: Option<String>,
+    pub(crate) instantiate: bool,
+}
+
+pub(crate) struct Editor<'a> {
+    pub(crate) workspace: &'a Workspace,
+    pub(crate) db: &'a Connection,
+    pub(crate) files: &'a mut FileChanges,
+    pub(crate) operation: Uuid,
+    pub(crate) timestamp: String,
+    pub(crate) source: &'a str,
+    before: BTreeMap<Uuid, Option<Record>>,
+}
+
+impl<'a> Editor<'a> {
+    pub(crate) fn new(
+        workspace: &'a Workspace,
+        db: &'a Connection,
+        files: &'a mut FileChanges,
+        operation: Uuid,
+        source: &'a str,
+    ) -> Self {
+        Self {
+            workspace,
+            db,
+            files,
+            operation,
+            timestamp: now(),
+            source,
+            before: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn check_baseline(&self, id: Uuid, expected: i64) -> Result<Record> {
+        let record = require_record(self.db, id)?;
+        let baseline = self
+            .before
+            .get(&id)
+            .and_then(Option::as_ref)
+            .unwrap_or(&record);
+        if baseline.revision != expected {
+            return Err(
+                Error::new("REVISION_CONFLICT", "对象已修改，请重新读取后重试").with_details(
+                    json!({"id": id, "expected": expected, "actual": baseline.revision}),
+                ),
+            );
+        }
+        Ok(record)
+    }
+
+    pub(crate) fn save(&mut self, mut next: Record, force: bool) -> Result<Record> {
+        let current = record_by_id(self.db, next.id)?;
+        if let Some(current) = &current {
+            if current.kind != next.kind {
+                return Err(Error::new("RECORD_KIND_MISMATCH", "对象类型不能改变"));
+            }
+            if current == &next && !force {
+                return Ok(next);
+            }
+        }
+        let first = self.before.entry(next.id).or_insert(current);
+        next.revision = first.as_ref().map_or(1, |record| record.revision + 1);
+        next.updated_at.clone_from(&self.timestamp);
+        persist_record(self.db, &next)?;
+        Ok(next)
+    }
+
+    pub(crate) fn create(&mut self, input: NewRecord) -> Result<Record> {
+        let NewRecord {
+            kind,
+            id,
+            mut fields,
+            body,
+            instantiate,
+        } = input;
+        if record_by_id(self.db, id)?.is_some()
+            || self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM template_versions WHERE id = ?1)",
+                [id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(
+                Error::new("DUPLICATE_ID", "对象 ID 已存在").with_details(json!({"id": id}))
+            );
+        }
+        validate_fields(kind, &fields)?;
+        supply_defaults(kind, &mut fields);
+        let mut record = Record {
+            id,
+            kind,
+            fields,
+            scope_id: None,
+            body_path: None,
+            body_hash: None,
+            revision: 1,
+            created_at: self.timestamp.clone(),
+            updated_at: self.timestamp.clone(),
+            archived_at: None,
+            deleted_at: None,
+            delete_batch_id: None,
+            source: self.source.to_owned(),
+        };
+        ensure_structure(self.db, &mut record)?;
+        let template = if is_content_owner(kind) {
+            let template = bound_template(self.db, &record)?;
+            bind_template(&mut record, &template);
+            Some(template)
+        } else {
+            None
+        };
+        let body = match (kind, body) {
+            (Kind::Section, None) => Some(String::new()),
+            (Kind::Prompt, None) => {
+                return Err(invalid_field("body", "提示词必须提供 Markdown 正文"));
+            }
+            (_, body) => body,
+        };
+        let links = crate::links::manual_links(self, kind, body.as_deref());
+        if let Some(body) = body {
+            self.set_markdown(&mut record, body, BodyBaseline::Provided(None))?;
+        }
+        let record = self.save(record, false)?;
+        crate::links::link_registered(self, record.id, links)?;
+        if let Some(template) = template.filter(|_| instantiate) {
+            self.instantiate_sections(&record, &template)?;
+        }
+        self.touch_owner(&record)?;
+        Ok(record)
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        mut record: Record,
+        fields: Fields,
+        body: Option<String>,
+        baseline: BodyBaseline,
+    ) -> Result<Record> {
+        ensure_active(&record)?;
+        if record.kind == Kind::Prompt && record.source == "builtin" {
+            return Err(Error::new(
+                "SYSTEM_TEMPLATE",
+                "先复制内置提示词，再编辑自己的版本",
+            ));
+        }
+        validate_fields(record.kind, &fields)?;
+        if let Some(protected) = fields.keys().find(|key| !mutable_field(record.kind, key)) {
+            return Err(invalid_field(
+                protected,
+                "该字段须通过相应的独立业务操作修改",
+            ));
+        }
+        record.fields.extend(fields);
+        ensure_structure(self.db, &mut record)?;
+        let links = crate::links::manual_links(self, record.kind, body.as_deref());
+        if let Some(body) = body {
+            self.set_markdown(&mut record, body, baseline)?;
+        }
+        let changed = record != require_record(self.db, record.id)?;
+        let saved = self.save(record, false)?;
+        crate::links::link_registered(self, saved.id, links)?;
+        if changed {
+            self.touch_owner(&saved)?;
+        }
+        Ok(saved)
+    }
+
+    pub(crate) fn touch(&mut self, id: Uuid) -> Result<()> {
+        if !self.before.contains_key(&id) {
+            let record = require_record(self.db, id)?;
+            self.save(record, true)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn touch_owner(&mut self, record: &Record) -> Result<()> {
+        let Some(owner) = record.scope_id.or(record.identifier("owner_id")?) else {
+            return Ok(());
+        };
+        self.touch(owner)?;
+        if record.kind == Kind::ReferenceEvidence {
+            if let Some(link_owner) = require_record(self.db, owner)?.scope_id {
+                self.touch(link_owner)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn instantiate_sections(
+        &mut self,
+        owner: &Record,
+        template: &Template,
+    ) -> Result<()> {
+        let sections = template
+            .definition
+            .get("sections")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::new("INVALID_TEMPLATE", "内容模板没有有效的板块定义"))?;
+        for (index, spec) in sections.iter().enumerate() {
+            let definition = spec
+                .as_object()
+                .ok_or_else(|| Error::new("INVALID_TEMPLATE", "板块定义无效"))?;
+            let key = required_string(definition, "key")?;
+            if find_identity(self.db, Kind::Section, Some(owner.id), key)?.is_some() {
+                continue;
+            }
+            let fields = json!({
+                "owner_id": owner.id, "owner_type": owner.kind,
+                "title": required_string(definition, "title")?, "key": key, "sort_order": index,
+                "personal": definition.get("personal").and_then(Value::as_bool).unwrap_or(false),
+            });
+            let stable =
+                crate::journal::derived_uuid(&[b"section", owner.id.as_bytes(), key.as_bytes()]);
+            let id = if record_by_id(self.db, stable)?.is_none() {
+                stable
+            } else {
+                Uuid::new_v4()
+            };
+            self.create(NewRecord {
+                kind: Kind::Section,
+                id,
+                fields: into_fields(fields)?,
+                body: None,
+                instantiate: false,
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_markdown(
+        &mut self,
+        record: &mut Record,
+        text: String,
+        baseline: BodyBaseline,
+    ) -> Result<()> {
+        let BodyBaseline::Provided(expected) = baseline else {
+            return Err(invalid_field(
+                "expect_body_hash",
+                "写正文时需要提供基线，首次登记使用 null",
+            ));
+        };
+        if expected.as_ref().is_some_and(|value| !valid_hash(value)) {
+            return Err(invalid_field(
+                "expect_body_hash",
+                "须提供规范的 SHA-256 散列",
+            ));
+        }
+        let owner = if record.kind == Kind::Section {
+            let owner = require_record(self.db, required_id(&record.fields, "owner_id")?)?;
+            Some((owner.kind, owner.id))
+        } else {
+            None
+        };
+        let path = record.kind.body_path(record.id, owner)?;
+        let actual = self.files.expected_hash(self.workspace, &path)?;
+        if expected != record.body_hash || expected != actual {
+            return Err(conflict(&path, &expected, &actual));
+        }
+        if record
+            .body_path
+            .as_ref()
+            .is_some_and(|existing| existing != &path)
+        {
+            return Err(Error::new(
+                "WORKSPACE_CORRUPT",
+                "正文登记路径与所有者不一致",
+            ));
+        }
+        let text = text
+            .strip_prefix('\u{feff}')
+            .map(str::to_owned)
+            .unwrap_or(text);
+        let hash = digest(text.as_bytes());
+        if actual.as_deref() == Some(hash.as_str()) {
+            return Ok(());
+        }
+        if matches!(record.kind, Kind::Section | Kind::Resource) {
+            record
+                .fields
+                .insert("verification_status".into(), json!("unverified"));
+        }
+        if record.kind == Kind::Section
+            && !text.is_empty()
+            && record.fields.get("content_status") == Some(&json!("empty"))
+        {
+            record
+                .fields
+                .insert("content_status".into(), json!("draft"));
+        }
+        self.files
+            .replace(path.clone(), actual, hash.clone(), Bytes::Utf8(text))?;
+        record.body_path = Some(path);
+        record.body_hash = Some(hash);
+        Ok(())
+    }
+
+    pub(crate) fn move_record(
+        &mut self,
+        mut record: Record,
+        parent_id: Option<Uuid>,
+        sort: Option<i64>,
+    ) -> Result<Record> {
+        ensure_active(&record)?;
+        let key = match record.kind {
+            Kind::Category => "parent_id",
+            Kind::Topic => "direction_id",
+            Kind::AttachmentFolder => "parent_folder_id",
+            _ => return Err(Error::new("INVALID_INPUT", "该对象类型不能移动")),
+        };
+        let previous = record.scope_id;
+        record.fields.insert(key.into(), json!(parent_id));
+        if let Some(sort) = sort {
+            record.fields.insert("sort_order".into(), json!(sort));
+        }
+        ensure_structure(self.db, &mut record)?;
+        if record.kind == Kind::Topic && previous != record.scope_id {
+            for link in active_children(self.db, Kind::Relation, record.id)? {
+                if link.fields.get("relation_type") == Some(&json!("secondary_direction"))
+                    && link.identifier("to_id")? == record.scope_id
+                {
+                    return Err(Error::new(
+                        "RELATION_CONFLICT",
+                        "目标方向已有交叉关联，需要先解除该关联",
+                    )
+                    .with_details(json!({"relation_id": link.id})));
+                }
+            }
+        }
+        let saved = self.save(record, false)?;
+        if let Some(previous) = previous.filter(|previous| Some(*previous) != saved.scope_id) {
+            self.touch(previous)?;
+        }
+        self.touch_owner(&saved)?;
+        Ok(saved)
+    }
+
+    pub(crate) fn soft_delete(&mut self, record: Record) -> Result<Vec<Record>> {
+        ensure_active(&record)?;
+        let mut queue = VecDeque::from([record]);
+        let mut seen = HashSet::new();
+        let mut results = Vec::new();
+        while let Some(mut item) = queue.pop_front() {
+            if !seen.insert(item.id) {
+                continue;
+            }
+            let kinds: &[Kind] = match item.kind {
+                Kind::Category => &[
+                    Kind::Category,
+                    Kind::Topic,
+                    Kind::Section,
+                    Kind::Evaluation,
+                    Kind::AttachmentFolder,
+                ],
+                Kind::Topic => &[Kind::Section, Kind::Evaluation, Kind::AttachmentFolder],
+                Kind::Reference => &[Kind::Section],
+                Kind::Relation => &[Kind::ReferenceEvidence],
+                Kind::AttachmentFolder => &[Kind::AttachmentFolder],
+                _ => &[],
+            };
+            for &kind in kinds {
+                queue.extend(active_children(self.db, kind, item.id)?);
+            }
+            item.deleted_at = Some(self.timestamp.clone());
+            item.delete_batch_id = Some(self.operation);
+            let saved = self.save(item, false)?;
+            self.touch_owner(&saved)?;
+            results.push(saved);
+        }
+        Ok(results)
+    }
+
+    fn restore(
+        &mut self,
+        mut first: Record,
+        descendants: bool,
+        parent_id: Option<Uuid>,
+    ) -> Result<Vec<Record>> {
+        let Some(delete_batch) = first.delete_batch_id else {
+            return Err(Error::new("INVALID_INPUT", "此对象未在回收站中"));
+        };
+        if let Some(parent_id) = parent_id {
+            let parent_field = match first.kind {
+                Kind::Category => "parent_id",
+                Kind::Topic => "direction_id",
+                Kind::AttachmentFolder => "parent_folder_id",
+                _ => return Err(Error::new("INVALID_INPUT", "该对象不能指定新上级")),
+            };
+            first.fields.insert(parent_field.into(), json!(parent_id));
+        }
+        let mut queue = VecDeque::from([first]);
+        let mut seen = HashSet::new();
+        let mut restored = Vec::new();
+        while let Some(mut record) = queue.pop_front() {
+            if !seen.insert(record.id) {
+                continue;
+            }
+            if descendants || record.kind == Kind::Relation {
+                let mut statement = self.db.prepare_cached(
+                    "SELECT id FROM records WHERE scope_id = ?1 AND delete_batch_id = ?2 ORDER BY id",
+                )?;
+                let ids = statement
+                    .query_map(
+                        params![record.id.to_string(), delete_batch.to_string()],
+                        |row| row.get::<_, String>(0),
+                    )?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                for id in ids {
+                    queue.push_back(require_record(
+                        self.db,
+                        Uuid::parse_str(&id)
+                            .map_err(|_| Error::new("WORKSPACE_CORRUPT", "回收站记录的 ID 无效"))?,
+                    )?);
+                }
+            }
+            if !descendants && is_content_owner(record.kind) {
+                if let Some(evaluation) = record.identifier("current_evaluation_id")? {
+                    if require_record(self.db, evaluation)?.deleted_at.is_some() {
+                        record
+                            .fields
+                            .insert("current_evaluation_id".into(), Value::Null);
+                    }
+                }
+            }
+            record.deleted_at = None;
+            record.delete_batch_id = None;
+            ensure_structure(self.db, &mut record)?;
+            let record = self.save(record, false)?;
+            self.touch_owner(&record)?;
+            restored.push(record);
+        }
+        Ok(restored)
+    }
+
+    pub(crate) fn finish(self) -> Result<Vec<Value>> {
+        let mut changes = Vec::with_capacity(self.before.len());
+        for (id, before) in self.before {
+            let after = require_record(self.db, id)?;
+            let mut saved_body = None;
+            if let Some(original) = &before {
+                if original.body_hash != after.body_hash && self.source != "external_edit" {
+                    if let (Some(path), Some(hash)) = (&original.body_path, &original.body_hash) {
+                        let old = self.workspace.resolve(path)?;
+                        if current_hash(&old)?.as_ref() == Some(hash) {
+                            let destination = format!("history/{}/{id}.md", self.operation);
+                            self.files.replace(
+                                destination.clone(),
+                                None,
+                                hash.clone(),
+                                Bytes::File(old),
+                            )?;
+                            saved_body = Some(destination);
+                        }
+                    }
+                }
+            }
+            self.db.execute(
+                "INSERT INTO change_entries (operation_id, record_id, before_json, after_json, before_body_path)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    self.operation.to_string(),
+                    id.to_string(),
+                    before.as_ref().map(serde_json::to_string).transpose()?,
+                    serde_json::to_string(&after)?,
+                    saved_body,
+                ],
+            )?;
+            crate::queries::index_record(
+                self.db,
+                self.workspace,
+                self.files,
+                &after,
+                before.as_ref().map(|record| &record.body_hash) != Some(&after.body_hash),
+            )?;
+            changes.push(json!({
+                "id": id, "kind": after.kind, "title": after.title(),
+                "previous_revision": before.as_ref().map(|record| record.revision),
+                "revision": after.revision,
+                "deleted": after.deleted_at.is_some(),
+            }));
+        }
+        Ok(changes)
+    }
+
+    pub(crate) fn effects(&self) -> Result<Vec<(Option<Record>, Record)>> {
+        self.before
+            .iter()
+            .map(|(id, before)| Ok((before.clone(), require_record(self.db, *id)?)))
+            .collect()
+    }
+}
+
+pub(crate) fn ensure_active(record: &Record) -> Result<()> {
+    if record.deleted_at.is_some() {
+        return Err(Error::new("RECORD_DELETED", "该对象在回收站中"));
+    }
+    Ok(())
+}
+
+pub(crate) fn bound_template(connection: &Connection, record: &Record) -> Result<Template> {
+    let id = record.identifier("content_template_id")?;
+    let version = record
+        .fields
+        .get("content_template_version")
+        .and_then(Value::as_u64)
+        .map(|value| value as u32);
+    match (id, version) {
+        (None, None) => default_template(connection, record.role(), "content"),
+        (Some(id), Some(version)) => {
+            let template = template_by_version(connection, id, version)?
+                .ok_or_else(|| Error::new("TEMPLATE_NOT_FOUND", "找不到所选内容模板版本"))?;
+            if template.kind != "content"
+                || !template
+                    .applicable_to
+                    .iter()
+                    .any(|role| role == record.role())
+            {
+                return Err(Error::new("INVALID_TEMPLATE", "模板不适用于此对象类型"));
+            }
+            Ok(template)
+        }
+        _ => Err(Error::new(
+            "INVALID_TEMPLATE",
+            "内容模板须明确指定 ID 和版本",
+        )),
+    }
+}
+
+pub(crate) fn bind_template(record: &mut Record, template: &Template) {
+    record
+        .fields
+        .insert("content_template_id".into(), json!(template.id));
+    record
+        .fields
+        .insert("content_template_version".into(), json!(template.version));
+}
+
+pub(crate) fn into_fields(value: Value) -> Result<Fields> {
+    match value {
+        Value::Object(fields) => Ok(fields),
+        _ => Err(Error::new("INVALID_INPUT", "对象字段必须为 JSON 对象")),
+    }
+}
+
+pub(crate) fn mutable_field(kind: Kind, key: &str) -> bool {
+    let structural = [
+        "current_evaluation_id",
+        "content_template_id",
+        "content_template_version",
+        "owner_id",
+        "owner_type",
+        "parent_id",
+        "direction_id",
+        "parent_folder_id",
+        "role",
+        "key",
+        "from_id",
+        "from_type",
+        "to_id",
+        "to_type",
+        "relation_type",
+        "relation_id",
+        "sha256",
+        "size_bytes",
+    ];
+    kind != Kind::Evaluation && !structural.contains(&key)
+}
+
+fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result<Vec<Value>> {
+    let current: i64 = editor.db.query_row(
+        "SELECT revision FROM workspace_meta WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    if batch
+        .expect_workspace_revision
+        .is_some_and(|revision| revision != current)
+    {
+        return Err(
+            Error::new("PLAN_STALE", "工作区在预览后已修改，请重新预览").with_details(
+                json!({"expected": batch.expect_workspace_revision, "actual": current}),
+            ),
+        );
+    }
+    if batch.operations.is_empty() {
+        return Err(Error::new("INVALID_INPUT", "批次没有操作"));
+    }
+    batch
+        .operations
+        .into_iter()
+        .map(|operation| {
+            let value = match operation {
+                Mutation::Create {
+                    kind,
+                    id,
+                    fields,
+                    body,
+                } => {
+                    if fields.contains_key("current_evaluation_id") || kind == Kind::Attachment {
+                        return Err(Error::new("INVALID_INPUT", "请使用对应的评分或附件操作"));
+                    }
+                    json!(editor.create(NewRecord {
+                        kind,
+                        id: id.unwrap_or_else(Uuid::new_v4),
+                        fields,
+                        body,
+                        instantiate: true
+                    })?)
+                }
+                Mutation::Update {
+                    id,
+                    expect_revision,
+                    fields,
+                    body,
+                    expect_body_hash,
+                } => {
+                    let record = editor.check_baseline(id, expect_revision)?;
+                    json!(editor.update(record, fields, body, expect_body_hash)?)
+                }
+                Mutation::Move {
+                    id,
+                    expect_revision,
+                    parent_id,
+                    sort_order,
+                } => {
+                    let record = editor.check_baseline(id, expect_revision)?;
+                    json!(editor.move_record(record, parent_id, sort_order)?)
+                }
+                Mutation::Convert {
+                    id,
+                    expect_revision,
+                    role,
+                    migrate_to,
+                    new_direction_title,
+                    template_id,
+                    template_version,
+                    unlink,
+                    confirmed,
+                } => {
+                    if !preview && (!confirmed || batch.expect_workspace_revision.is_none()) {
+                        return Err(Error::new(
+                            "CONFIRMATION_REQUIRED",
+                            "转换角色需要预览和确认工作区修订",
+                        ));
+                    }
+                    let record = editor.check_baseline(id, expect_revision)?;
+                    crate::organize::convert(
+                        editor,
+                        record,
+                        &role,
+                        crate::organize::Conversion {
+                            migrate_to,
+                            new_direction_title,
+                            template_id,
+                            template_version,
+                            unlink,
+                        },
+                    )?
+                }
+                Mutation::ApplyTemplate {
+                    id,
+                    expect_revision,
+                    template_id,
+                    template_version,
+                    confirmed,
+                } => {
+                    if !preview && (!confirmed || batch.expect_workspace_revision.is_none()) {
+                        return Err(Error::new(
+                            "CONFIRMATION_REQUIRED",
+                            "应用内容模板需要先预览影响",
+                        ));
+                    }
+                    let record = editor.check_baseline(id, expect_revision)?;
+                    crate::organize::apply_template(editor, record, template_id, template_version)?
+                }
+                Mutation::Archive {
+                    id,
+                    expect_revision,
+                    archived,
+                } => {
+                    let mut record = editor.check_baseline(id, expect_revision)?;
+                    ensure_active(&record)?;
+                    if archived != record.archived_at.is_some() {
+                        record.archived_at = archived.then(|| editor.timestamp.clone());
+                    }
+                    json!(editor.save(record, false)?)
+                }
+                Mutation::Delete {
+                    id,
+                    expect_revision,
+                    confirmed,
+                } => {
+                    if !preview && (!confirmed || batch.expect_workspace_revision.is_none()) {
+                        return Err(Error::new(
+                            "CONFIRMATION_REQUIRED",
+                            "先预览删除影响，再确认并提交该工作区修订",
+                        ));
+                    }
+                    let record = editor.check_baseline(id, expect_revision)?;
+                    json!(editor.soft_delete(record)?)
+                }
+                Mutation::Restore {
+                    id,
+                    expect_revision,
+                    descendants,
+                    parent_id,
+                } => {
+                    let record = editor.check_baseline(id, expect_revision)?;
+                    json!(editor.restore(record, descendants, parent_id)?)
+                }
+            };
+            Ok(value)
+        })
+        .collect()
+}
+
+fn parse_batch(request: Value) -> Result<Batch> {
+    serde_json::from_value(request)
+        .map_err(|error| Error::new("INVALID_INPUT", format!("批次格式无效：{error}")))
+}
+
+impl Workspace {
+    pub fn apply_batch(&self, operation: Uuid, request: Value) -> Result<Value> {
+        let batch = parse_batch(request.clone())?;
+        self.write_transaction(operation, &json!({"batch": request}), |db, files| {
+            let mut editor = Editor::new(self, db, files, operation, "manual");
+            let results = execute_batch(&mut editor, batch, false)?;
+            let changes = editor.finish()?;
+            Ok((
+                !changes.is_empty(),
+                json!({"results": results, "changes": changes}),
+            ))
+        })
+    }
+
+    pub fn preview_batch(&self, request: Value) -> Result<Value> {
+        let batch = parse_batch(request)?;
+        self.read(|db, manifest| {
+            let mut preview_db = Connection::open_in_memory()?;
+            {
+                let backup = rusqlite::backup::Backup::new(db, &mut preview_db)?;
+                backup.run_to_completion(256, Duration::ZERO, None)?;
+            }
+            let revision: i64 = preview_db.query_row(
+                "SELECT revision FROM workspace_meta WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            let tx = preview_db.transaction()?;
+            let mut files = FileChanges::default();
+            let mut editor = Editor::new(self, &tx, &mut files, Uuid::new_v4(), "manual");
+            let results = execute_batch(&mut editor, batch, true)?;
+            let changes = editor.finish()?;
+            Ok(json!({
+                "workspace_id": manifest.workspace_id, "workspace_revision": revision,
+                "results": results, "changes": changes,
+            }))
+        })
+    }
+
+    pub fn register_external_markdown(&self, id: Uuid) -> Result<Markdown> {
+        let previous = self.markdown(id)?;
+        if previous.state != "external_edit" {
+            return Ok(previous);
+        }
+        self.apply_external_edits(vec![id])?;
+        self.markdown(id)
+    }
+
+    pub fn synchronize_markdown(&self) -> Result<usize> {
+        let mut changed = self.read(|db, _| {
+            let mut changed = Vec::new();
+            for file in crate::diagnostics::body_files(db)? {
+                let Some(id) = file.record else { continue };
+                let path = self.resolve(&file.path)?;
+                if current_hash(&path)?.is_some_and(|hash| hash != file.hash)
+                    && describe_markdown(self, require_record(db, id)?)?.state == "external_edit"
+                {
+                    changed.push(id);
+                }
+            }
+            Ok(changed)
+        })?;
+        if changed.is_empty() {
+            return Ok(0);
+        }
+        changed.sort_unstable();
+        self.apply_external_edits(changed)
+    }
+
+    pub fn synchronize_markdown_paths(
+        &self,
+        paths: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<Uuid>> {
+        let ids=self.read(|db,_|{
+            let mut statement=db.prepare_cached("SELECT id FROM records WHERE body_path=?1 AND deleted_at IS NULL AND source!='builtin'")?;
+            let mut changed=Vec::new();
+            for relative in paths {
+                if !(relative.starts_with("content/")||relative.starts_with("prompts/"))||!relative.ends_with(".md"){continue;}
+                let raw=statement.query_map([relative],|row|row.get::<_,String>(0))?;
+                for id in raw{
+                    let id=crate::diagnostics::parse_id(&id?)?;
+                    if describe_markdown(self,require_record(db,id)?)?.state=="external_edit"{changed.push(id);}
+                }
+            }
+            Ok(changed)
+        })?;
+        if !ids.is_empty() {
+            self.apply_external_edits(ids.clone())?;
+        }
+        Ok(ids)
+    }
+
+    fn apply_external_edits(&self, ids: Vec<Uuid>) -> Result<usize> {
+        let operation = Uuid::new_v4();
+        let applied =
+            self.write_transaction(operation, &json!({"external_edits": ids}), |db, files| {
+                let mut editor = Editor::new(self, db, files, operation, "external_edit");
+                let mut count = 0;
+                for id in ids {
+                    let markdown = describe_markdown(self, require_record(db, id)?)?;
+                    if markdown.state != "external_edit"
+                        || markdown.record.deleted_at.is_some()
+                        || markdown.record.source == "builtin"
+                    {
+                        continue;
+                    }
+                    let mut record = markdown.record;
+                    let path = record
+                        .body_path
+                        .clone()
+                        .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "正文没有登记路径"))?;
+                    editor.files.observe(path, markdown.actual_hash.clone());
+                    record.body_hash = markdown.actual_hash;
+                    record.source = "external_edit".into();
+                    if matches!(record.kind, Kind::Section | Kind::Resource) {
+                        record
+                            .fields
+                            .insert("verification_status".into(), json!("unverified"));
+                    }
+                    if record.kind == Kind::Section
+                        && record.fields.get("content_status") == Some(&json!("empty"))
+                        && markdown.body.is_some_and(|body| !body.is_empty())
+                    {
+                        record
+                            .fields
+                            .insert("content_status".into(), json!("draft"));
+                    }
+                    let record = editor.save(record, false)?;
+                    editor.touch_owner(&record)?;
+                    count += 1;
+                }
+                let changes = editor.finish()?;
+                Ok((
+                    !changes.is_empty(),
+                    json!({"changes":changes,"count":count}),
+                ))
+            })?;
+        Ok(applied["data"]["count"].as_u64().unwrap_or_default() as usize)
+    }
+}

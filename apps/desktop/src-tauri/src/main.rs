@@ -1,0 +1,925 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use research_core::{
+    Error, ExportFormat, ExportRequest, ExportScope, PackageLimits, RepairOptions, RepairPlan,
+    Result, Workspace, WorkspaceInfo, dispatch,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Session {
+    active: Mutex<Option<(Uuid, Workspace)>>,
+    imports: Mutex<BTreeMap<Uuid, (Uuid, PathBuf)>>,
+    repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    drop_target: Mutex<Option<AttachmentDropTarget>>,
+}
+
+#[derive(Clone, Copy)]
+struct AttachmentDropTarget {
+    token: Uuid,
+    owner: Uuid,
+    folder_id: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+struct ActiveWorkspace {
+    token: Uuid,
+    path: String,
+    info: WorkspaceInfo,
+    recovery_required: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct RecentWorkspace {
+    path: PathBuf,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct ImportSource {
+    ticket: Uuid,
+    name: String,
+}
+
+impl Session {
+    fn selected(&self, token: Uuid) -> Result<Workspace> {
+        let guard = self.active.lock().map_err(|_| session_error())?;
+        guard
+            .as_ref()
+            .filter(|(active, _)| *active == token)
+            .map(|(_, workspace)| workspace.clone())
+            .ok_or_else(|| Error::new("SESSION_CHANGED", "工作区已切换，请重新打开操作页面"))
+    }
+}
+
+fn session_error() -> Error {
+    Error::new("SESSION_ERROR", "应用暂时无法读取工作区会话")
+}
+
+async fn worker<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| session_error())?
+}
+
+fn recent_file(app: &AppHandle) -> Result<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .map(|path| path.join("recent-workspaces.json"))
+        .map_err(|error| Error::new("APP_CONFIG", error.to_string()))
+}
+
+fn read_recents(app: &AppHandle) -> Result<Vec<RecentWorkspace>> {
+    let path = recent_file(app)?;
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
+    let file = recent_file(app)?;
+    let mut recents = read_recents(app).unwrap_or_default();
+    let canonical = workspace.root().to_path_buf();
+    recents.retain(|entry| entry.path != canonical);
+    recents.insert(
+        0,
+        RecentWorkspace {
+            path: canonical,
+            name: name.to_owned(),
+        },
+    );
+    recents.truncate(12);
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(file, serde_json::to_vec(&recents)?)?;
+    Ok(())
+}
+
+fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
+    let (info, recovery_required) = match workspace.info() {
+        Ok(info) => (info, false),
+        Err(error) if error.code == "RECOVERY_REQUIRED" => (workspace.inspect_info()?, true),
+        Err(error) => return Err(error),
+    };
+    let path = workspace.root().display().to_string();
+    let token = Uuid::new_v4();
+    if let Err(error) = remember(app, &workspace, &info.name) {
+        eprintln!("{}", error.message);
+    }
+    let state = app.state::<Session>();
+    state.imports.lock().map_err(|_| session_error())?.clear();
+    state.repairs.lock().map_err(|_| session_error())?.clear();
+    *state.active.lock().map_err(|_| session_error())? = Some((token, workspace.clone()));
+    *state.drop_target.lock().map_err(|_| session_error())? = None;
+    let watcher = if recovery_required {
+        None
+    } else {
+        record_watcher(app, token, workspace).ok()
+    };
+    *state.watcher.lock().map_err(|_| session_error())? = watcher;
+    Ok(ActiveWorkspace {
+        token,
+        path,
+        info,
+        recovery_required,
+    })
+}
+
+#[tauri::command]
+async fn synchronize_workspace(state: State<'_, Session>, token: Uuid) -> Result<usize> {
+    let workspace = state.selected(token)?;
+    worker(move || {
+        for _ in 0..4 {
+            match workspace.synchronize_markdown() {
+                Err(error) if error.code == "WORKSPACE_LOCKED" => {
+                    std::thread::sleep(Duration::from_millis(120))
+                }
+                result => return result,
+            }
+        }
+        workspace.synchronize_markdown()
+    })
+    .await
+}
+
+fn record_watcher(
+    app: &AppHandle,
+    token: Uuid,
+    workspace: Workspace,
+) -> Result<RecommendedWatcher> {
+    let (queue, events) = mpsc::channel::<Vec<PathBuf>>();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event {
+            if event.kind.is_create() || event.kind.is_modify() || event.kind.is_remove() {
+                let _ = queue.send(event.paths);
+            }
+        }
+    })
+    .map_err(|error| Error::new("FILE_WATCHER", error.to_string()))?;
+    for folder in ["content", "prompts"] {
+        watcher
+            .watch(&workspace.root().join(folder), RecursiveMode::Recursive)
+            .map_err(|error| Error::new("FILE_WATCHER", error.to_string()))?;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut paths = BTreeSet::new();
+        while let Ok(first) = events.recv() {
+            paths.extend(first);
+            for _ in 0..20 {
+                match events.recv_timeout(Duration::from_millis(100)) {
+                    Ok(more) => paths.extend(more),
+                    Err(_) => break,
+                }
+            }
+            if app.state::<Session>().selected(token).is_err() {
+                break;
+            }
+            let relative = std::mem::take(&mut paths)
+                .into_iter()
+                .filter_map(|path| {
+                    let path = path.canonicalize().unwrap_or(path);
+                    path.strip_prefix(workspace.root())
+                        .ok()?
+                        .to_str()
+                        .map(|value| value.replace(std::path::MAIN_SEPARATOR, "/"))
+                })
+                .filter(|path| path.ends_with(".md"))
+                .collect::<BTreeSet<_>>();
+            if relative.is_empty() {
+                continue;
+            }
+            for retry in 0..5 {
+                match workspace.synchronize_markdown_paths(&relative) {
+                    Ok(ids) => {
+                        if !ids.is_empty() {
+                            let _ = app.emit(
+                                "researchatlas-markdown",
+                                serde_json::json!({"token":token,"ids":ids}),
+                            );
+                        }
+                        break;
+                    }
+                    Err(error) if error.code == "WORKSPACE_LOCKED" && retry < 4 => {
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    });
+    Ok(watcher)
+}
+
+fn validate_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    let mut parts = Path::new(name).components();
+    let valid = matches!(parts.next(), Some(Component::Normal(_)))
+        && parts.next().is_none()
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(|character| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '\\' | '/' | ':' | '?' | '*' | '"' | '<' | '>' | '|'
+                )
+        });
+    if valid {
+        Ok(name)
+    } else {
+        Err(Error::new(
+            "INVALID_INPUT",
+            "请输入可用作文件夹名称的工作区名",
+        ))
+    }
+}
+
+#[tauri::command]
+async fn recent_workspaces(app: AppHandle) -> Result<Vec<RecentWorkspace>> {
+    worker(move || read_recents(&app)).await
+}
+
+#[tauri::command]
+async fn open_recent(app: AppHandle, path: PathBuf) -> Result<ActiveWorkspace> {
+    worker(move || {
+        if !read_recents(&app)?.iter().any(|entry| entry.path == path) {
+            return Err(Error::new("INVALID_INPUT", "该目录不在最近工作区列表中"));
+        }
+        activate(&app, Workspace::inspect(path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn select_workspace(
+    app: AppHandle,
+    create_name: Option<String>,
+) -> Result<Option<ActiveWorkspace>> {
+    worker(move || {
+        let name = create_name.as_deref().map(validate_name).transpose()?;
+        let title = if name.is_some() {
+            "选择新建工作区的上级文件夹"
+        } else {
+            "打开 ResearchAtlas 工作区"
+        };
+        let Some(selection) = app.dialog().file().set_title(title).blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = selection
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件夹"))?;
+        let workspace = if let Some(name) = name {
+            Workspace::create(path.join(name), name)?
+        } else {
+            Workspace::inspect(path)?
+        };
+        activate(&app, workspace).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn research_request(
+    state: State<'_, Session>,
+    token: Uuid,
+    command: String,
+    mut payload: Value,
+) -> Result<Value> {
+    let workspace = state.selected(token)?;
+    if matches!(
+        command.as_str(),
+        "import inspect" | "import validate" | "import preview" | "import apply"
+    ) {
+        let ticket = payload
+            .get("ticket")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "请先选择数据包"))?;
+        let grants = state.imports.lock().map_err(|_| session_error())?;
+        let path = grants
+            .get(&ticket)
+            .filter(|(session, _)| *session == token)
+            .map(|(_, path)| path)
+            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "数据包选择已失效"))?;
+        payload
+            .as_object_mut()
+            .expect("identified payload")
+            .remove("ticket");
+        payload["path"] = serde_json::json!(path);
+    }
+    if matches!(
+        command.as_str(),
+        "attachment add"
+            | "attachment export"
+            | "task export"
+            | "workspace backup"
+            | "workspace repair-preview"
+            | "workspace repair-apply"
+            | "section export"
+            | "export package"
+            | "export markdown"
+            | "export json"
+            | "export csv"
+    ) {
+        return Err(Error::new(
+            "INPUT_SELECTION_REQUIRED",
+            "请通过系统文件对话框选择附件位置",
+        ));
+    }
+    worker(move || dispatch(&workspace, &command, payload)).await
+}
+
+fn choose_output(
+    app: &AppHandle,
+    title: &str,
+    filename: &str,
+    extensions: &[&str],
+) -> Result<Option<PathBuf>> {
+    app.dialog()
+        .file()
+        .set_title(title)
+        .set_file_name(filename)
+        .add_filter(title, extensions)
+        .blocking_save_file()
+        .map(|file| {
+            file.into_path()
+                .map_err(|_| Error::new("INVALID_OUTPUT_PATH", "请使用本地输出位置"))
+        })
+        .transpose()
+}
+
+#[tauri::command]
+async fn export_research(
+    app: AppHandle,
+    token: Uuid,
+    format: ExportFormat,
+    scope: ExportScope,
+    limits: PackageLimits,
+    directory_name: Option<String>,
+) -> Result<Option<Value>> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let ws = session.selected(token)?;
+        let output = match format {
+            ExportFormat::Directory => {
+                let name = validate_name(directory_name.as_deref().unwrap_or("科研数据包"))?;
+                let Some(parent) = app
+                    .dialog()
+                    .file()
+                    .set_title("选择数据包目录的上级位置")
+                    .blocking_pick_folder()
+                else {
+                    return Ok(None);
+                };
+                Some(
+                    parent
+                        .into_path()
+                        .map_err(|_| Error::new("INVALID_OUTPUT_PATH", "请选择本地文件夹"))?
+                        .join(name),
+                )
+            }
+            ExportFormat::Zip => choose_output(&app, "导出科研数据包", "科研数据包.zip", &["zip"])?,
+            ExportFormat::Markdown => choose_output(&app, "导出科研报告", "科研报告.md", &["md"])?,
+            ExportFormat::Csv => choose_output(&app, "导出 CSV 清单", "科研清单.csv", &["csv"])?,
+            ExportFormat::Json => {
+                choose_output(&app, "导出 JSON 记录", "科研记录.json", &["json"])?
+            }
+        };
+        let Some(path) = output else {
+            return Ok(None);
+        };
+        session.selected(token)?;
+        ws.export_data(ExportRequest {
+            path,
+            format,
+            scope,
+            limits,
+        })
+        .map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn export_task_archive(
+    app: AppHandle,
+    token: Uuid,
+    id: Uuid,
+) -> Result<Option<research_core::ResearchTask>> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let ws = session.selected(token)?;
+        let Some(path) = choose_output(&app, "导出外部调研任务", "科研调研任务.zip", &["zip"])?
+        else {
+            return Ok(None);
+        };
+        session.selected(token)?;
+        ws.export_task(id, &path).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn back_up_workspace(app: AppHandle, token: Uuid) -> Result<Option<Value>> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let ws = session.selected(token)?;
+        let Some(path) = choose_output(
+            &app,
+            "保存完整工作区备份",
+            "ResearchAtlas-完整备份.zip",
+            &["zip"],
+        )?
+        else {
+            return Ok(None);
+        };
+        session.selected(token)?;
+        ws.backup(&path).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_workspace(app: AppHandle, name: String) -> Result<Option<ActiveWorkspace>> {
+    worker(move || {
+        let name = validate_name(&name)?;
+        let Some(backup) = app
+            .dialog()
+            .file()
+            .set_title("选择完整工作区备份")
+            .add_filter("ZIP 备份", &["zip"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let Some(parent) = app
+            .dialog()
+            .file()
+            .set_title("选择恢复目录的上级位置")
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        let backup = backup
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地备份文件"))?;
+        let target = parent
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件夹"))?
+            .join(name);
+        activate(&app, Workspace::restore_backup(&backup, &target)?).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clone_workspace(
+    app: AppHandle,
+    token: Uuid,
+    name: String,
+) -> Result<Option<ActiveWorkspace>> {
+    worker(move || {
+        let name = validate_name(&name)?;
+        let session = app.state::<Session>();
+        let workspace = session.selected(token)?;
+        let Some(parent) = app
+            .dialog()
+            .file()
+            .set_title("选择独立工作区的上级目录")
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        let target = parent
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件夹"))?
+            .join(name);
+        session.selected(token)?;
+        let cloned = workspace.clone_to(&target)?;
+        session.selected(token)?;
+        activate(&app, cloned).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn choose_repair_plan(
+    app: AppHandle,
+    token: Uuid,
+    record_id: Option<Uuid>,
+    asset_sha256: Option<String>,
+) -> Result<Option<RepairPlan>> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let ws = session.selected(token)?;
+        let source_file = if asset_sha256.is_some() {
+            let Some(source) = app
+                .dialog()
+                .file()
+                .set_title("选择同散列的附件文件")
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            Some(
+                source
+                    .into_path()
+                    .map_err(|_| Error::new("INVALID_INPUT", "请选择本地附件文件"))?,
+            )
+        } else {
+            None
+        };
+        let Some(capture) = choose_output(
+            &app,
+            "保存故障现场副本",
+            "ResearchAtlas-现场副本.zip",
+            &["zip"],
+        )?
+        else {
+            return Ok(None);
+        };
+        session.selected(token)?;
+        let plan = ws.preview_repair(RepairOptions {
+            capture,
+            backup: None,
+            record_id,
+            asset_sha256,
+            source_file,
+        })?;
+        session
+            .repairs
+            .lock()
+            .map_err(|_| session_error())?
+            .insert(plan.recovery_id, plan.clone());
+        Ok(Some(plan))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn apply_repair_plan(
+    app: AppHandle,
+    state: State<'_, Session>,
+    token: Uuid,
+    id: Uuid,
+) -> Result<Value> {
+    let workspace = state.selected(token)?;
+    let plan = state
+        .repairs
+        .lock()
+        .map_err(|_| session_error())?
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| Error::new("PLAN_STALE", "从诊断页面重新选择修复目标"))?;
+    worker(move || {
+        let result = workspace.apply_repair(plan, true)?;
+        let session = app.state::<Session>();
+        if result["doctor"]["healthy"] == true && session.selected(token).is_ok() {
+            let mut watcher = session.watcher.lock().map_err(|_| session_error())?;
+            if watcher.is_none() {
+                *watcher = record_watcher(&app, token, workspace).ok();
+            }
+        }
+        Ok(result)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn choose_import(
+    app: AppHandle,
+    token: Uuid,
+    directory: bool,
+) -> Result<Option<ImportSource>> {
+    worker(move || {
+        app.state::<Session>().selected(token)?;
+        let dialog = app.dialog().file().set_title("选择科研数据包");
+        let selection = if directory {
+            dialog.blocking_pick_folder()
+        } else {
+            dialog
+                .add_filter("ZIP 数据包", &["zip"])
+                .blocking_pick_file()
+        };
+        let Some(selection) = selection else {
+            return Ok(None);
+        };
+        let path = selection
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件或文件夹"))?;
+        let ticket = Uuid::new_v4();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let state = app.state::<Session>();
+        state.selected(token)?;
+        let mut grants = state.imports.lock().map_err(|_| session_error())?;
+        grants.insert(ticket, (token, path));
+        Ok(Some(ImportSource { ticket, name }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn choose_attachments(
+    app: AppHandle,
+    token: Uuid,
+    owner: Uuid,
+    directory: bool,
+    folder_id: Option<Uuid>,
+) -> Result<Option<Value>> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let workspace = session.selected(token)?;
+        let dialog = app.dialog().file().set_title("选择要添加的附件");
+        let selection = if directory {
+            dialog.blocking_pick_folder().map(|path| vec![path])
+        } else {
+            dialog.blocking_pick_files()
+        };
+        let Some(selection) = selection else {
+            return Ok(None);
+        };
+        let paths = selection
+            .into_iter()
+            .map(|path| {
+                path.into_path()
+                    .map_err(|_| Error::new("INVALID_INPUT", "请选择本地附件"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        session.selected(token)?;
+        workspace
+            .add_attachments(
+                Uuid::new_v4(),
+                research_core::AttachmentAdd {
+                    paths,
+                    owner_id: Some(owner),
+                    expect_revision: None,
+                    folder_id,
+                },
+            )
+            .map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_attachment(app: AppHandle, token: Uuid, attachment: Uuid) -> Result<bool> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let workspace = session.selected(token)?;
+        let record = workspace.record(attachment)?;
+        if record.kind != research_core::Kind::Attachment {
+            return Err(Error::new("INVALID_INPUT", "请选择附件记录"));
+        }
+        let name = Path::new(record.title())
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("科研附件");
+        let Some(selection) = app
+            .dialog()
+            .file()
+            .set_title("另存附件")
+            .set_file_name(name)
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = selection
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地输出位置"))?;
+        session.selected(token)?;
+        workspace.export_attachment(attachment, &path)?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+fn set_attachment_drop_target(
+    state: State<'_, Session>,
+    token: Uuid,
+    owner: Option<Uuid>,
+    folder_id: Option<Uuid>,
+) -> Result<()> {
+    state.selected(token)?;
+    *state.drop_target.lock().map_err(|_| session_error())? =
+        owner.map(|owner| AttachmentDropTarget {
+            token,
+            owner,
+            folder_id,
+        });
+    Ok(())
+}
+
+fn add_dropped_files(app: &AppHandle, paths: Vec<PathBuf>) {
+    let state = app.state::<Session>();
+    let target = state.drop_target.lock().ok().and_then(|target| *target);
+    let Some(AttachmentDropTarget {
+        token,
+        owner,
+        folder_id,
+    }) = target
+    else {
+        return;
+    };
+    let Ok(workspace) = state.selected(token) else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = workspace.add_attachments(
+            Uuid::new_v4(),
+            research_core::AttachmentAdd {
+                paths,
+                owner_id: Some(owner),
+                expect_revision: None,
+                folder_id,
+            },
+        );
+        let payload = match result {
+            Ok(data) => {
+                serde_json::json!({"token":token,"owner":owner,"count":data["data"]["results"].as_array().map(Vec::len)})
+            }
+            Err(error) => serde_json::json!({"token":token,"owner":owner,"error":error}),
+        };
+        let _ = app.emit("researchatlas-attachments", payload);
+    });
+}
+
+#[cfg(windows)]
+fn open_in_associated_app(path: &std::ffi::OsStr) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = path.encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain([0]).collect();
+    // Both buffers remain valid for the synchronous system call.
+    let result = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result as isize <= 32 {
+        return Err(Error::new("SYSTEM_OPEN_FAILED", "系统未能打开该文件或网页"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_in_associated_app(_: &std::ffi::OsStr) -> Result<()> {
+    Err(Error::new(
+        "UNSUPPORTED_PLATFORM",
+        "系统文件关联入口仅在 Windows 上开放",
+    ))
+}
+
+#[tauri::command]
+fn open_research_link(url: String) -> Result<()> {
+    let url = tauri::Url::parse(&url).map_err(|_| Error::new("INVALID_INPUT", "网页地址无效"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(Error::new(
+            "INVALID_INPUT",
+            "请选择公开的 HTTP 或 HTTPS 链接",
+        ));
+    }
+    open_in_associated_app(std::ffi::OsStr::new(url.as_str()))
+}
+
+#[tauri::command]
+async fn open_pdf_attachment(state: State<'_, Session>, token: Uuid, id: Uuid) -> Result<()> {
+    let workspace = state.selected(token)?;
+    worker(move || open_in_associated_app(workspace.readable_pdf_copy(id)?.as_os_str())).await
+}
+
+#[tauri::command]
+async fn save_rescue_markdown(app: AppHandle, body: String) -> Result<bool> {
+    worker(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("另存草稿全文")
+            .set_file_name("科研草稿.md")
+            .add_filter("Markdown", &["md"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = file
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件"))?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Error::new("OUTPUT_EXISTS", "目标文件已存在，请选择一个未使用的名称")
+                } else {
+                    error.into()
+                }
+            })?;
+        output.write_all(body.as_bytes())?;
+        output.sync_all()?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn choose_markdown(app: AppHandle, token: Uuid) -> Result<Option<String>> {
+    worker(move || {
+        const MAX_BYTES: u64 = 64 << 20;
+        let session = app.state::<Session>();
+        session.selected(token)?;
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("选择要导入的 Markdown")
+            .add_filter("Markdown", &["md", "markdown"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = file
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地 Markdown 文件"))?;
+        session.selected(token)?;
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.is_file() || metadata.len() > MAX_BYTES {
+            return Err(Error::new(
+                "INVALID_INPUT",
+                "请选择不超过 64 MiB 的普通 Markdown 文件",
+            ));
+        }
+        let mut body = String::new();
+        fs::File::open(&path)?
+            .take(MAX_BYTES + 1)
+            .read_to_string(&mut body)
+            .map_err(|error| Error::new("INVALID_MARKDOWN", error.to_string()))?;
+        if body.len() as u64 > MAX_BYTES {
+            return Err(Error::new("INVALID_INPUT", "Markdown 正文超出 64 MiB"));
+        }
+        Ok(Some(body))
+    })
+    .await
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Session::default())
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                add_dropped_files(webview.app_handle(), paths.clone());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            select_workspace,
+            recent_workspaces,
+            open_recent,
+            research_request,
+            save_rescue_markdown,
+            choose_markdown,
+            choose_import,
+            choose_attachments,
+            save_attachment,
+            export_research,
+            export_task_archive,
+            back_up_workspace,
+            restore_workspace,
+            clone_workspace,
+            synchronize_workspace,
+            choose_repair_plan,
+            apply_repair_plan,
+            set_attachment_drop_target,
+            open_research_link,
+            open_pdf_attachment,
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to run ResearchAtlas");
+}

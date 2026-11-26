@@ -1,0 +1,39 @@
+{
+  "records": [
+    {
+      "record_key": "dir_main",
+      "kind": "category",
+      "op": "create",
+      "fields": {
+        "title": "多项式承诺方案优化",
+        "role": "direction",
+        "title_en": "Polynomial Commitment Optimization",
+        "keywords": ["多项式承诺", "零知识证明"],
+        "research_status": "unresearched"
+      }
+    },
+    {
+      "record_key": "topic_a",
+      "kind": "topic",
+      "op": "create",
+      "fields": {
+        "title": "面向特定验证场景的多项式承诺效率研究",
+        "direction": {"local": "dir_main"},
+        "decision_status": "candidate"
+      }
+    },
+    {
+      "record_key": "overview_main",
+      "kind": "section",
+      "op": "create",
+      "fields": {
+        "owner": {"local": "dir_main"},
+        "owner_type": "category",
+        "key": "overview",
+        "title": "方向概述",
+        "body_file": "content/direction_overview.md",
+        "content_status": "draft"
+      }
+    }
+  ]
+}

@@ -1,0 +1,304 @@
+use crate::batch::Editor;
+use crate::diagnostics::{parse_id, records_for_doctor};
+use crate::domain::ensure_structure;
+use crate::journal::{Bytes, FileChanges, current_hash, digest};
+use crate::records::require_record;
+use crate::{Error, Kind, Record, Result, Workspace};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::fs;
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    pub record_id: Option<Uuid>,
+    pub before_operation: Option<Uuid>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct HistoryEntry {
+    before: Option<Record>,
+    after: Record,
+    before_body_path: Option<String>,
+}
+
+impl Workspace {
+    pub fn history(&self, query: HistoryQuery) -> Result<Value> {
+        self.read(|db,_|{
+            let limit=query.limit.unwrap_or(50).clamp(1,500);
+            let cursor=query.before_operation.map(|id| id.to_string());
+            let record_id=query.record_id.map(|id|id.to_string());
+            let mut statement=db.prepare(
+                "SELECT op.operation_id,op.committed_at,count(entry.record_id)
+                 FROM committed_operations op JOIN change_entries entry USING(operation_id)
+                 WHERE (?1 IS NULL OR entry.record_id=?1)
+                   AND (?2 IS NULL OR (op.committed_at,op.operation_id) <
+                       (SELECT committed_at,operation_id FROM committed_operations WHERE operation_id=?2))
+                 GROUP BY op.operation_id,op.committed_at
+                 ORDER BY op.committed_at DESC,op.operation_id DESC LIMIT ?3"
+            )?;
+            let rows=statement.query_map(params![record_id,cursor,i64::from(limit)+1],|row|
+                Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?)))?;
+            let mut rows=rows.collect::<std::result::Result<Vec<_>,_>>()?;
+            let next=if rows.len()>limit as usize {rows.pop();rows.last().map(|row|row.0.clone())} else {None};
+            let mut items=Vec::new();
+            for (id,at,count) in rows {
+                items.push(json!({"operation_id":id,"committed_at":at,"records_changed":count}));
+            }
+            let mut repairs=Vec::new();
+            if query.record_id.is_none() {
+                let mut audit=db.prepare("SELECT recovery_id,operation_id,repaired_at FROM recovery_audit ORDER BY repaired_at DESC LIMIT ?1")?;
+                for row in audit.query_map([limit],|row| Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?,row.get::<_,String>(2)?)))? {
+                    let (id,original,at)=row?;
+                    repairs.push(json!({"recovery_id":id,"original_operation_id":original,"repaired_at":at}));
+                }
+            }
+            Ok(json!({"items":items,"next_cursor":next,"repairs":repairs}))
+        })
+    }
+
+    pub fn history_entry(&self, id: Uuid) -> Result<Value> {
+        self.read(|db,_|{
+            let summary:Option<(String,String)>=db.query_row("SELECT committed_at,result_json FROM committed_operations WHERE operation_id=?1",
+                [id.to_string()],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+            let (time,result)=summary.ok_or_else(||Error::new("RECORD_NOT_FOUND","找不到历史操作"))?;
+            Ok(json!({"operation_id":id,"committed_at":time,"result":serde_json::from_str::<Value>(&result)?,"entries":history_records(db,id)?}))
+        })
+    }
+
+    pub fn historical_body(&self, operation: Uuid, record: Uuid) -> Result<Value> {
+        self.read(|db, _| {
+            let entry = history_records(db, operation)?
+                .into_iter()
+                .find(|entry| entry.after.id == record)
+                .ok_or_else(|| Error::new("RECORD_NOT_FOUND", "该对象不在此操作批次"))?;
+            let body = if let Some((path, hash)) = entry
+                .before_body_path
+                .as_ref()
+                .zip(entry.before.as_ref().and_then(|old| old.body_hash.as_ref()))
+            {
+                let bytes = fs::read(self.resolve(path)?)?;
+                if digest(&bytes) != *hash {
+                    return Err(Error::new("HISTORY_MISMATCH", "历史正文与原记录散列不一致"));
+                }
+                Some(
+                    String::from_utf8(bytes)
+                        .map_err(|_| Error::new("INVALID_UTF8", "历史正文不可解码"))?,
+                )
+            } else {
+                None
+            };
+            Ok(json!({"operation_id":operation,"record_id":record,"body":body,"entry":entry}))
+        })
+    }
+
+    pub fn preview_undo(&self, batch: Uuid) -> Result<Value> {
+        self.read(|db,manifest|{
+            let mut clone=Connection::open_in_memory()?;
+            {
+                let snapshot=rusqlite::backup::Backup::new(db,&mut clone)?;
+                snapshot.run_to_completion(256,Duration::ZERO,None)?;
+            }
+            let current:i64=db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1",[],|row|row.get(0))?;
+            let simulation=clone.transaction()?;
+            let mut files=FileChanges::default();
+            let mut editor=Editor::new(self,&simulation,&mut files,Uuid::new_v4(),"undo");
+            revert(&mut editor,batch)?;
+            let changes=editor.finish()?;
+            Ok(json!({"workspace_id":manifest.workspace_id,"workspace_revision":current,"batch_id":batch,"changes":changes}))
+        })
+    }
+
+    pub fn apply_undo(
+        &self,
+        operation: Uuid,
+        batch: Uuid,
+        revision: i64,
+        confirmed: bool,
+    ) -> Result<Value> {
+        if !confirmed {
+            return Err(Error::new(
+                "CONFIRMATION_REQUIRED",
+                "撤销前请预览并确认受影响内容",
+            ));
+        }
+        self.write_transaction(
+            operation,
+            &json!({"undo_batch":batch,"expected_workspace_revision":revision}),
+            |db, files| {
+                let current: i64 = db.query_row(
+                    "SELECT revision FROM workspace_meta WHERE singleton=1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if revision != current {
+                    return Err(Error::new("PLAN_STALE", "工作区已在预览后发生变化"));
+                }
+                let mut editor = Editor::new(self, db, files, operation, "undo");
+                revert(&mut editor, batch)?;
+                let changes = editor.finish()?;
+                Ok((true, json!({"reverted_batch":batch,"changes":changes})))
+            },
+        )
+    }
+}
+
+fn history_records(db: &Connection, id: Uuid) -> Result<Vec<HistoryEntry>> {
+    let mut statement=db.prepare_cached("SELECT before_json,after_json,before_body_path FROM change_entries WHERE operation_id=?1 ORDER BY record_id")?;
+    let rows = statement.query_map([id.to_string()], |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, String>(1)?,
+            row.get(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (before, after, body) = row?;
+        Ok(HistoryEntry {
+            before: before
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?,
+            after: serde_json::from_str(&after)?,
+            before_body_path: body,
+        })
+    })
+    .collect()
+}
+
+fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
+    let mut entries = history_records(editor.db, batch)?;
+    if entries.is_empty() {
+        return Err(Error::new(
+            "NO_UNDO_RECORDS",
+            "此批次没有可撤销的科研对象变更",
+        ));
+    }
+    let affected = entries
+        .iter()
+        .map(|entry| entry.after.id)
+        .collect::<HashSet<_>>();
+    let created = entries
+        .iter()
+        .filter(|entry| entry.before.is_none())
+        .map(|entry| entry.after.id)
+        .collect::<HashSet<_>>();
+    for entry in &entries {
+        let current = require_record(editor.db, entry.after.id)?;
+        if current.revision != entry.after.revision {
+            return Err(Error::new("UNDO_CONFLICT","对象在此批次后还有改动")
+                .with_details(json!({"id":current.id,"batch_revision":entry.after.revision,"current_revision":current.revision})));
+        }
+    }
+    if !created.is_empty() {
+        for (_, record) in records_for_doctor(editor.db)? {
+            if affected.contains(&record.id) || record.deleted_at.is_some() {
+                continue;
+            }
+            let structural = record.scope_id.is_some_and(|id| created.contains(&id));
+            let mut dependent = structural;
+            for field in [
+                "owner_id",
+                "from_id",
+                "to_id",
+                "folder_id",
+                "supersedes_id",
+                "current_evaluation_id",
+            ] {
+                dependent |= record
+                    .identifier(field)?
+                    .is_some_and(|id| created.contains(&id));
+            }
+            if let Some(scores) = record.fields.get("scores").and_then(Value::as_array) {
+                for score in scores {
+                    for id in score
+                        .get("evidence_reference_ids")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(id) = id.as_str() {
+                            dependent |= created.contains(&parse_id(id)?);
+                        }
+                    }
+                }
+            }
+            if dependent {
+                return Err(Error::new("UNDO_CONFLICT", "此批次新增的对象已有后续依赖")
+                    .with_details(json!({"dependent":record.id})));
+            }
+        }
+    }
+    // Free the names of newly created records before restoring earlier rows.
+    entries.sort_by_key(|entry| entry.before.is_some());
+    for entry in entries {
+        let mut current = require_record(editor.db, entry.after.id)?;
+        if let Some(mut before) = entry.before {
+            if before.body_hash != current.body_hash {
+                let path = current
+                    .body_path
+                    .as_ref()
+                    .or(before.body_path.as_ref())
+                    .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "正文修订缺少路径"))?;
+                let actual = current_hash(&editor.workspace.resolve(path)?)?;
+                if actual != current.body_hash {
+                    return Err(crate::journal::conflict(path, &current.body_hash, &actual));
+                }
+                match before.body_hash.as_ref() {
+                    Some(hash) => {
+                        let source = entry.before_body_path.as_ref().ok_or_else(|| {
+                            Error::new("UNDO_CONFLICT", "旧版本正文未经过应用保存")
+                        })?;
+                        let file = editor.workspace.resolve(source)?;
+                        if current_hash(&file)?.as_ref() != Some(hash) {
+                            return Err(Error::new("HISTORY_MISMATCH", "旧正文散列与记录不一致"));
+                        }
+                        editor.files.replace(
+                            path.clone(),
+                            actual,
+                            hash.clone(),
+                            Bytes::File(file),
+                        )?;
+                    }
+                    None => {
+                        if let Some(actual) = actual {
+                            editor.files.remove(path.clone(), actual)?;
+                        }
+                    }
+                }
+            }
+            before.revision = current.revision;
+            before.updated_at = current.updated_at;
+            editor.save(before, false)?;
+        } else {
+            current.deleted_at = Some(editor.timestamp.clone());
+            current.delete_batch_id = Some(editor.operation);
+            editor.save(current, false)?;
+        }
+    }
+    for id in affected {
+        let mut record = require_record(editor.db, id)?;
+        if record.deleted_at.is_some() {
+            continue;
+        }
+        if record.kind == Kind::Relation {
+            let endpoints = [record.identifier("from_id")?, record.identifier("to_id")?];
+            let mut hidden = false;
+            for id in endpoints.into_iter().flatten() {
+                hidden |= require_record(editor.db, id)?.deleted_at.is_some();
+            }
+            if hidden {
+                continue;
+            }
+        }
+        ensure_structure(editor.db, &mut record).map_err(|error| {
+            Error::new("UNDO_CONFLICT", "恢复后的父级、关联或模板条件不再成立")
+                .with_details(json!({"id":id,"cause":error}))
+        })?;
+    }
+    Ok(())
+}

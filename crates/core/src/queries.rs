@@ -1,0 +1,330 @@
+use crate::journal::FileChanges;
+use crate::records::{active_children, normalize, record_by_id, require_record};
+use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashSet, VecDeque};
+use uuid::Uuid;
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct TreeQuery {
+    pub root: Option<Uuid>,
+    pub depth: Option<u32>,
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TreeEntry {
+    pub depth: u32,
+    pub record: Record,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct SearchQuery {
+    pub query: String,
+    pub kind: Option<Kind>,
+    pub scope_id: Option<Uuid>,
+    pub cursor: Option<Uuid>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchHit {
+    pub record: Record,
+    pub path: Vec<String>,
+    pub excerpt: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchResult {
+    pub items: Vec<SearchHit>,
+    pub next_cursor: Option<Uuid>,
+}
+
+impl Workspace {
+    pub fn tree(&self, query: TreeQuery) -> Result<Vec<TreeEntry>> {
+        self.read(|db, _| {
+            let mut queue = VecDeque::new();
+            if let Some(root) = query.root {
+                let root = require_record(db, root)?;
+                if !matches!(root.kind, Kind::Category | Kind::Topic) || root.deleted_at.is_some() {
+                    return Err(Error::new("INVALID_PARENT", "请选择活动分类、方向或选题"));
+                }
+                queue.push_back((0, root));
+            } else {
+                let mut roots = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let page = crate::records::record_page(
+                        db,
+                        RecordQuery {
+                            kind: Some(Kind::Category),
+                            root_only: true,
+                            cursor,
+                            limit: Some(1000),
+                            include_archived: query.include_archived,
+                            ..Default::default()
+                        },
+                    )?;
+                    roots.extend(page.items);
+                    cursor = page.next_cursor;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                sort_tree_children(&mut roots);
+                queue.extend(roots.into_iter().map(|root| (0, root)));
+            }
+            let mut result = Vec::new();
+            let mut visited = HashSet::new();
+            while let Some((depth, record)) = queue.pop_front() {
+                if record.archived_at.is_some() && !query.include_archived {
+                    continue;
+                }
+                if !visited.insert(record.id) {
+                    return Err(Error::new("WORKSPACE_CORRUPT", "分类树存在循环"));
+                }
+                if depth < query.depth.unwrap_or(u32::MAX) && record.kind == Kind::Category {
+                    let child_kind = if record.role() == "branch" {
+                        Kind::Category
+                    } else {
+                        Kind::Topic
+                    };
+                    let mut children = active_children(db, child_kind, record.id)?;
+                    sort_tree_children(&mut children);
+                    queue.extend(children.into_iter().map(|child| (depth + 1, child)));
+                }
+                result.push(TreeEntry { depth, record });
+            }
+            Ok(result)
+        })
+    }
+
+    pub fn path_titles(&self, id: Uuid) -> Result<Vec<String>> {
+        self.read(|db, _| {
+            let record = require_record(db, id)?;
+            path_titles(db, &record)
+        })
+    }
+
+    pub fn search(&self, query: SearchQuery) -> Result<SearchResult> {
+        self.read(|db, _| search_records(db, query))
+    }
+
+    pub fn rebuild_index(&self) -> Result<Value> {
+        self.write_transaction(
+            Uuid::new_v4(),
+            &serde_json::json!({"rebuild_index": true}),
+            |db, files| {
+                db.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS search_index (
+                     record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                     metadata TEXT NOT NULL, body TEXT NOT NULL, body_normalized TEXT NOT NULL
+                 ) STRICT;
+                 DELETE FROM search_index;",
+                )?;
+                let mut cursor = None;
+                let mut indexed = 0;
+                let mut unavailable = Vec::new();
+                loop {
+                    let page = crate::records::record_page(
+                        db,
+                        RecordQuery {
+                            include_archived: true,
+                            cursor,
+                            limit: Some(1000),
+                            ..Default::default()
+                        },
+                    )?;
+                    for record in page.items {
+                        if let Err(error) = index_record(db, self, files, &record, true) {
+                            if !matches!(
+                                error.code,
+                                "UNSAFE_PATH" | "IO_ERROR" | "PERMISSION_DENIED"
+                            ) {
+                                return Err(error);
+                            }
+                            unavailable.push(record.id);
+                            index_record(db, self, files, &record, false)?;
+                        }
+                        indexed += 1;
+                    }
+                    cursor = page.next_cursor;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                Ok((
+                    false,
+                    serde_json::json!({"indexed": indexed, "unavailable_bodies": unavailable}),
+                ))
+            },
+        )
+    }
+}
+
+fn sort_tree_children(records: &mut [Record]) {
+    records.sort_by_cached_key(|record| {
+        let order = record
+            .fields
+            .get("sort_order")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        (order, normalize(record.title()), record.id)
+    });
+}
+
+fn path_titles(connection: &Connection, record: &Record) -> Result<Vec<String>> {
+    let mut titles = vec![record.title().to_owned()];
+    let mut next = record.scope_id;
+    let mut visited = HashSet::from([record.id]);
+    while let Some(id) = next {
+        if !visited.insert(id) {
+            return Err(Error::new("WORKSPACE_CORRUPT", "对象路径存在循环"));
+        }
+        let Some(ancestor) = record_by_id(connection, id)? else {
+            break;
+        };
+        titles.push(ancestor.title().to_owned());
+        next = ancestor.scope_id;
+    }
+    titles.reverse();
+    Ok(titles)
+}
+
+pub(crate) fn index_record(
+    db: &Connection,
+    workspace: &Workspace,
+    files: &FileChanges,
+    record: &Record,
+    refresh_body: bool,
+) -> Result<()> {
+    if record.deleted_at.is_some() {
+        db.execute(
+            "DELETE FROM search_index WHERE record_id = ?1",
+            [record.id.to_string()],
+        )?;
+        return Ok(());
+    }
+    let metadata = [
+        "title",
+        "title_en",
+        "display_name",
+        "display_name_override",
+        "original_name",
+        "summary",
+        "authors",
+        "doi",
+        "identifiers",
+        "abstract",
+        "publisher",
+        "venue",
+        "url",
+        "keywords",
+        "tags",
+        "aliases",
+        "search_terms",
+        "description",
+        "organization",
+        "purpose",
+    ]
+    .iter()
+    .filter_map(|field| record.fields.get(*field))
+    .map(|value| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+    if refresh_body {
+        let body = match &record.body_path {
+            Some(path) => files.markdown(workspace, path)?,
+            None => String::new(),
+        };
+        db.execute(
+            "INSERT INTO search_index (record_id, metadata, body, body_normalized) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(record_id) DO UPDATE SET metadata=excluded.metadata, body=excluded.body,
+                body_normalized=excluded.body_normalized",
+            params![record.id.to_string(), normalize(&metadata), body, normalize(&body)],
+        )?;
+    } else {
+        db.execute(
+            "INSERT INTO search_index (record_id, metadata, body, body_normalized) VALUES (?1, ?2, '', '')
+             ON CONFLICT(record_id) DO UPDATE SET metadata=excluded.metadata",
+            params![record.id.to_string(), normalize(&metadata)],
+        )?;
+    }
+    Ok(())
+}
+
+fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
+    let text = normalize(&query.query);
+    if text.is_empty() {
+        return Ok(SearchResult {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 500) as usize;
+    let mut statement = db.prepare(
+        "WITH RECURSIVE scope_ids(id) AS (
+             SELECT id FROM records WHERE id = ?3 AND deleted_at IS NULL
+             UNION
+             SELECT child.id FROM records child JOIN scope_ids parent ON child.scope_id = parent.id
+             WHERE child.deleted_at IS NULL
+         )
+         SELECT record.id, search_index.body
+         FROM search_index JOIN records AS record ON search_index.record_id = record.id
+         WHERE record.deleted_at IS NULL AND (?1 IS NULL OR record.id > ?1)
+             AND (?2 IS NULL OR record.kind = ?2)
+             AND (?3 IS NULL OR record.id IN (SELECT id FROM scope_ids))
+             AND (?4 OR record.archived_at IS NULL)
+             AND (instr(search_index.metadata, ?5) > 0 OR instr(search_index.body_normalized, ?5) > 0)
+         ORDER BY record.id LIMIT ?6",
+    ).map_err(|error| {
+        if error.to_string().contains("no such table: search_index") {
+            Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引")
+        } else {
+            error.into()
+        }
+    })?;
+    let matches = statement
+        .query_map(
+            params![
+                query.cursor.map(|id| id.to_string()),
+                query.kind.map(Kind::name),
+                query.scope_id.map(|id| id.to_string()),
+                query.include_archived,
+                text,
+                (limit + 1) as i64
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let has_more = matches.len() > limit;
+    let mut items = Vec::new();
+    for (id, body) in matches.into_iter().take(limit) {
+        let id = Uuid::parse_str(&id)
+            .map_err(|_| Error::new("WORKSPACE_CORRUPT", "索引对象 ID 无效"))?;
+        let record = require_record(db, id)?;
+        let path = path_titles(db, &record)?;
+        let excerpt = body
+            .lines()
+            .find(|line| normalize(line).contains(&text))
+            .map(|line| line.chars().take(160).collect());
+        items.push(SearchHit {
+            record,
+            path,
+            excerpt,
+        });
+    }
+    let next_cursor = has_more
+        .then(|| items.last().map(|hit| hit.record.id))
+        .flatten();
+    Ok(SearchResult { items, next_cursor })
+}

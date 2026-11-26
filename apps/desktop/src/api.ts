@@ -1,0 +1,192 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type RecordKind =
+  | "category" | "topic" | "section" | "reference" | "resource"
+  | "attachment" | "attachment_folder" | "relation" | "reference_evidence"
+  | "evaluation" | "prompt";
+
+export interface Item {
+  id: string;
+  kind: RecordKind;
+  scope_id: string | null;
+  fields: Record<string, unknown>;
+  body_hash: string | null;
+  body_path: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+  deleted_at: string | null;
+  delete_batch_id: string | null;
+  source: string;
+}
+
+export interface Info {
+  workspace_id: string;
+  workspace_revision: number;
+  schema_version: number;
+  name: string;
+  category_count: number;
+  topic_count: number;
+  reference_count: number;
+}
+
+export interface ActiveWorkspace {
+  token: string;
+  path: string;
+  info: Info;
+  recovery_required: boolean;
+}
+
+export interface RecentWorkspace { name: string; path: string }
+export interface TreeEntry { depth: number; record: Item }
+export interface GraphEdge { id: string; from: string; to: string; kind: string; note: string | null }
+export interface ResearchGraph { nodes: TreeEntry[]; edges: GraphEdge[]; hidden: number }
+export interface SearchHit { record: Item; path: string[]; excerpt: string | null }
+export interface List<T> { items: T[]; next_cursor: string | null }
+export interface BatchResult<T = Item> { data: { results: T[] }; workspace_revision: number }
+export interface Markdown {
+  record: Item;
+  body: string | null;
+  actual_hash: string | null;
+  state: "available" | "unregistered" | "missing" | "external_edit" | "invalid_utf8";
+}
+export interface Draft { id: string; body: string; base_revision: number; base_hash: string | null; saved_at?: string }
+export interface Template {
+  id: string;
+  version: number;
+  kind: "content" | "score";
+  title: string;
+  applicable_to: string[];
+  definition: Record<string, unknown>;
+  builtin: boolean;
+}
+export interface DoctorReport {
+  healthy: boolean;
+  pending_assets: number;
+  registered_bodies: number;
+  active_journals: string[];
+  issues: {code: string; record_id: string | null; path: string | null; message: string; details: Record<string, unknown> | null}[];
+}
+export interface RepairPlan {
+  recovery_id: string;
+  capture: string;
+  backup: string;
+  repair: {kind: string; paths?: RepairPath[]; target?: RepairPath; committed?: boolean};
+}
+interface RepairPath { path: string; current: string | null; target: string | null }
+export interface ResearchTask {
+  payload: {task_id: string; workspace_id: string; target: {id: string; title: string}; task_type: string; created_at: string;
+    scope: {topic_limit: number | null; create_rules: {kind: string}[]; update_rules: Record<string, unknown>}};
+  prompt: string;
+  status: "open" | "closed" | "cancelled";
+  output_status: string;
+  output_path: string | null;
+  returns: string[];
+}
+export type ExportFormat = "zip" | "directory" | "markdown" | "json" | "csv";
+export interface PackageLimits { entries: number; single_bytes: number; total_bytes: number; compression_ratio: number; records: number }
+export const DEFAULT_PACKAGE_LIMITS: PackageLimits = { entries: 250000, single_bytes: 2 * 1024 ** 3, total_bytes: 10 * 1024 ** 3, compression_ratio: 1000, records: 250000 };
+
+export function request<T>(token: string, command: string, payload: Record<string, unknown> = {}): Promise<T> {
+  return invoke<T>("research_request", { token, command, payload });
+}
+export function pickWorkspace(name?: string) {
+  return invoke<ActiveWorkspace | null>("select_workspace", { createName: name ?? null });
+}
+export function recentWorkspaces() { return invoke<RecentWorkspace[]>("recent_workspaces"); }
+export function openRecent(path: string) { return invoke<ActiveWorkspace>("open_recent", { path }); }
+export function saveRescue(body: string) { return invoke<boolean>("save_rescue_markdown", { body }); }
+export function chooseMarkdown(token: string) { return invoke<string | null>("choose_markdown", { token }); }
+export function chooseImport(token: string, directory: boolean) {
+  return invoke<{ ticket: string; name: string } | null>("choose_import", { token, directory });
+}
+export function chooseAttachments(token: string, owner: string, directory: boolean, folderId: string | null = null) {
+  return invoke<BatchResult | null>("choose_attachments", { token, owner, directory, folderId });
+}
+export function saveAttachment(token: string, attachment: string) {
+  return invoke<boolean>("save_attachment", { token, attachment });
+}
+export function exportResearch(token: string, format: ExportFormat, scope: Record<string, unknown>, directoryName: string | null, limits: Partial<PackageLimits> = {}) {
+  return invoke<{path: string; attachment_directory?: string | null; attachment_files?: number} | null>("export_research", { token, format, scope, limits, directoryName });
+}
+export function backupWorkspace(token: string) {
+  return invoke<{path: string} | null>("back_up_workspace", { token });
+}
+export function restoreWorkspace(name: string) {
+  return invoke<ActiveWorkspace | null>("restore_workspace", { name });
+}
+export function cloneWorkspace(token: string, name: string) {
+  return invoke<ActiveWorkspace | null>("clone_workspace", { token, name });
+}
+export function synchronizeWorkspace(token: string) {
+  return invoke<number>("synchronize_workspace", { token });
+}
+export function chooseRepair(token: string, recordId: string | null, assetSha256: string | null) {
+  return invoke<RepairPlan | null>("choose_repair_plan", { token, recordId, assetSha256 });
+}
+export function applyRepair(token: string, id: string) {
+  return invoke<{doctor: DoctorReport; backup: {status: string; result?: {path?: string}; error?: {message: string}}}>(
+    "apply_repair_plan", { token, id },
+  );
+}
+export function exportTask(token: string, id: string) {
+  return invoke<ResearchTask | null>("export_task_archive", { token, id });
+}
+export function setAttachmentDropTarget(token: string, owner: string | null, folderId: string | null = null) {
+  return invoke<void>("set_attachment_drop_target", { token, owner, folderId });
+}
+export function openResearchLink(url: string) {
+  return invoke<void>("open_research_link", { url });
+}
+export function openPdfAttachment(token: string, id: string) {
+  return invoke<void>("open_pdf_attachment", { token, id });
+}
+
+export function errorText(error: unknown) {
+  if (typeof error === "object" && error !== null && "message" in error) {
+    return String(error.message);
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function errorCode(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+}
+
+export function label(item: Item) {
+  return field(item, "title", field(item, "display_name", field(item, "purpose", item.id)));
+}
+
+export function field(item: Item, key: string, fallback = "") {
+  const value = item.fields[key];
+  return typeof value === "string" ? value : fallback;
+}
+
+export function words(item: Item, key: string): string[] {
+  const value = item.fields[key];
+  return Array.isArray(value) ? value.filter((word): word is string => typeof word === "string") : [];
+}
+
+export function itemType(item: Item) {
+  switch (item.kind) {
+    case "category": return item.fields.role === "direction" ? "选题方向" : "普通分类";
+    case "topic": return "具体选题";
+    case "section": return "调研板块";
+    case "reference": return "参考文献";
+    case "resource": return "科研资源";
+    case "attachment": return "附件";
+    case "attachment_folder": return "附件文件夹";
+    case "evaluation": return "评估记录";
+    case "prompt": return "提示词";
+    case "reference_evidence": return "文献证据";
+    default: return "关联";
+  }
+}
+
+export const researchStatus: Record<string, string> = {
+  unresearched: "未调研", researching: "调研中", researched: "已整理", needs_update: "待更新",
+};
+export const decisionStatus: Record<string, string> = {
+  candidate: "候选", watching: "继续观察", prioritized: "优先研究", rejected: "暂不考虑",
+};

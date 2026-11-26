@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/research-cli"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"]
+      }
+    }
+  }
+}

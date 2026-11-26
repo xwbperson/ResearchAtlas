@@ -1,0 +1,287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ResearchAtlas 本地调研任务载荷 1",
+  "type": "object",
+  "required": [
+    "task_format_version",
+    "task_id",
+    "workspace_id",
+    "target",
+    "scope",
+    "baseline",
+    "created_at",
+    "context_files",
+    "task_type"
+  ],
+  "properties": {
+    "task_format_version": {
+      "const": 1
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "workspace_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "role",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "enum": [
+            "category",
+            "topic"
+          ]
+        },
+        "role": {
+          "enum": [
+            "branch",
+            "direction",
+            "topic"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "create_rules",
+        "update_rules",
+        "read_only_refs",
+        "template_choices",
+        "allow_reference_reuse",
+        "topic_limit"
+      ],
+      "properties": {
+        "create_rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "owner_scope",
+              "fields",
+              "relation_types"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "category",
+                  "topic",
+                  "section",
+                  "reference",
+                  "resource",
+                  "attachment",
+                  "attachment_folder",
+                  "relation",
+                  "reference_evidence",
+                  "evaluation",
+                  "prompt"
+                ]
+              },
+              "owner_scope": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "relation_types": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "update_rules": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "fields",
+              "allow_body"
+            ],
+            "properties": {
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "allow_body": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "read_only_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "template_choices": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "id",
+              "version"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "allow_reference_reuse": {
+          "type": "boolean"
+        },
+        "topic_limit": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "baseline": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind",
+          "revision",
+          "body_hash",
+          "owner_id"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "category",
+              "topic",
+              "section",
+              "reference",
+              "resource",
+              "attachment",
+              "attachment_folder",
+              "relation",
+              "reference_evidence",
+              "evaluation",
+              "prompt"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "body_hash": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "context_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "size_bytes",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "task_type": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false
+}

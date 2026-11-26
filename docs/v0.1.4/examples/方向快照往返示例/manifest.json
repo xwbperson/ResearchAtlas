@@ -1,0 +1,48 @@
+{
+  "format": "research-topic-package",
+  "schema_version": "1.0",
+  "package_id": "d9a83015-91df-402f-a33e-7187bb89962b",
+  "package_type": "direction",
+  "title": "方向快照往返测试",
+  "created_at": "2026-11-26T00:00:00Z",
+  "source": {
+    "kind": "export",
+    "note": "合成测试夹具，不是真实研究成果"
+  },
+  "source_workspace_id": "8d62ccfe-02a5-5ecc-9760-a45ff584ab1c",
+  "roots": [
+    {
+      "local": "direction"
+    }
+  ],
+  "target_hint": null,
+  "records_file": "records.json",
+  "files": [
+    {
+      "path": "assets/example.txt",
+      "sha256": "9d3bdb7bbc54596049cf318883d2088332d373a21bed07d9a105c453d98b8033",
+      "size_bytes": 43
+    },
+    {
+      "path": "content/contribution.md",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "content/frontier.md",
+      "sha256": "543b864230014a3f67bd609b72ffd501e1b0bfbcf6b3c931af1716b9fb8e8fdd",
+      "size_bytes": 92
+    },
+    {
+      "path": "content/overview.md",
+      "sha256": "8091fca561f59db5ed1bdd55b6a4d19a2c79df4827276a8a9084f9baa0f82bde",
+      "size_bytes": 83
+    },
+    {
+      "path": "records.json",
+      "sha256": "cea952a8b0a5b259d79f95594a9fc072667a635c52d02c9ae7c8104a39435c45",
+      "size_bytes": 10023
+    }
+  ],
+  "omitted": []
+}
