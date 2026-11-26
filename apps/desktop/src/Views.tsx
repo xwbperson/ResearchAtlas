@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ArchiveRestore, ArrowRight, BookOpen, CircleDot, Clipboard, Compass, Copy, Database, FileText, Folder, FolderOpen, GitFork, HardDrive, History, Layers, Plus, RefreshCw, Search, Sparkles, Target } from "lucide-react";
-import { errorText, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
+import { decisionStatus, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./Editor";
 import { ResearchPreferences, WorkspaceMaintenance } from "./WorkspaceTools";
 import { PromptPreview, TaskHistory } from "./ResearchActions";
 import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
+import { filterEvaluations } from "./evaluationFilters";
 import { TrashDialog } from "./RecordManagement";
 import { EditTemplateVersion } from "./TemplateTools";
 
@@ -292,8 +293,17 @@ export function Evaluations({token, tree, epoch, onSelect}: {token: string; tree
   const [rating, setRating] = useState("all");
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
+  const [decision, setDecision] = useState("");
+  const [attention, setAttention] = useState("");
+  const [verification, setVerification] = useState("");
   const [template, setTemplate] = useState("");
   const [minimum, setMinimum] = useState("");
+  const [maximum, setMaximum] = useState("");
+  const [updatedAfter, setUpdatedAfter] = useState("");
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [archivedTree, setArchivedTree] = useState<TreeEntry[] | null>(null);
+  const [columns, setColumns] = useState<string[]>(["category", "status", "updated"]);
+  const [nameWidth, setNameWidth] = useState(235);
   const [order, setOrder] = useState("title");
   const [overview, setOverview] = useState<EvaluationOverview[]>([]);
   const [failure, setFailure] = useState("");
@@ -301,6 +311,8 @@ export function Evaluations({token, tree, epoch, onSelect}: {token: string; tree
   const [chosen, setChosen] = useState<string[]>([]);
   const [compare, setCompare] = useState<string[] | null>(null);
   const [page, setPage] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportNote, setExportNote] = useState("");
   useEffect(() => {
     let active = true;
     setLoading(true); setFailure("");
@@ -308,32 +320,31 @@ export function Evaluations({token, tree, epoch, onSelect}: {token: string; tree
       .catch(error => { if (active) setFailure(errorText(error)); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [epoch, scope, token]);
-  const evaluations = useMemo(() => new Map(overview.map(row => [row.id, row])), [overview]);
-  const templates = useMemo(() => new Map(overview.map(row => [row.template_key, `${row.template_title} v${row.template_version}`])), [overview]);
-  const byId = useMemo(() => new Map(tree.map(({record}) => [record.id, record])), [tree]);
-  const comparable = templates.size <= 1 || Boolean(template);
-  const queryText = query.trim().toLocaleLowerCase();
-  const choices = tree.map(({record}) => record).filter(record => {
-    if ((scope === "topic" ? record.kind !== "topic" : record.fields.role !== "direction") || record.archived_at) return false;
-    if (status && field(record, "research_status") !== status) return false;
-    if (queryText && ![label(record), ...words(record, "keywords")].some(word => word.toLocaleLowerCase().includes(queryText))) return false;
-    if (category) {
-      let ancestor: Item | undefined = record;
-      while (ancestor && ancestor.id !== category) ancestor = ancestor.scope_id ? byId.get(ancestor.scope_id) : undefined;
-      if (!ancestor) return false;
-    }
-    const evaluation = evaluations.get(record.id);
-    if (rating === "scored" && !evaluation) return false;
-    if (rating === "empty" && evaluation) return false;
-    if (rating === "partial" && (!evaluation || evaluation.summary.score !== null)) return false;
-    if (template && template !== evaluation?.template_key) return false;
-    if (comparable && minimum !== "" && (evaluation?.summary.score ?? -1) < Number(minimum)) return false;
-    return true;
-  }).sort((left,right) => {
-    const score = (record: Item) => evaluations.get(record.id)?.summary.score ?? -1;
-    return ((order === "score" && comparable) ? score(right) - score(left) : order === "updated" ? right.updated_at.localeCompare(left.updated_at) : 0)
-      || label(left).localeCompare(label(right));
-  });
+  useEffect(() => {
+    setArchivedTree(null);
+    if (!includeArchived) return;
+    let current = true;
+    void request<TreeEntry[]>(token, "category tree", { include_archived: true }).then(rows => { if (current) setArchivedTree(rows); })
+      .catch(error => { if (current) { setFailure(errorText(error)); setIncludeArchived(false); } });
+    return () => { current = false; };
+  }, [token, epoch, includeArchived]);
+  const sourceTree = includeArchived && archivedTree ? archivedTree : tree;
+  const {rows: choices, templates, comparable, invalidRange} = useMemo(() => filterEvaluations(sourceTree, overview, {
+    scope, query, rating, category, status, decision, attention, verification, template, minimum, maximum, updatedAfter, includeArchived, order,
+  }), [sourceTree, overview, scope, query, rating, category, status, decision, attention, verification, template, minimum, maximum, updatedAfter, includeArchived, order]);
+  const visible = new Set(choices.map(({record}) => record.id));
+  const selected = chosen.filter(id => visible.has(id));
+  const columnOptions = [["category", "分类"], ["status", "调研状态"], ["attention", "关注度"], ["updated", "最近更新"]] as const;
+  async function exportList(format: "markdown" | "csv") {
+    const roots = selected.length ? selected : choices.map(({record}) => record.id);
+    if (!roots.length) return;
+    setExporting(true); setFailure(""); setExportNote("");
+    try {
+      const result = await exportResearch(token, format, {roots, title: "科研评估清单", descendants: false, sections: false,
+        references: false, resources: false, attachments: false, asset_bytes: false, prompts: false, archived: includeArchived, evaluation_details: true}, null);
+      if (result) setExportNote("已保存到 " + result.path);
+    } catch (error) { setFailure(errorText(error)); } finally { setExporting(false); }
+  }
   const pageSize = 35;
   const currentPage = Math.min(page,Math.max(0,Math.ceil(choices.length / pageSize) - 1));
   return <main className="general-page">
@@ -347,14 +358,16 @@ export function Evaluations({token, tree, epoch, onSelect}: {token: string; tree
       <label className="toolbar-label">评估状态<select value={rating} onChange={event => {setRating(event.target.value);setPage(0);}}>
         <option value="all">全部</option><option value="scored">已有评估</option><option value="partial">评估未完成</option><option value="empty">尚未选择</option>
       </select></label>
-      <Button variant="primary" disabled={chosen.length < 2} onClick={() => setCompare([...chosen])}>比较已选 {chosen.length} 项</Button>
+      <Button variant="primary" disabled={selected.length < 2 || loading} onClick={() => setCompare(selected)}>比较已选 {selected.length} 项</Button>
+      <Button disabled={!choices.length || loading || exporting} onClick={() => void exportList("csv")}>导出 CSV</Button>
+      <Button disabled={!choices.length || loading || exporting} onClick={() => void exportList("markdown")}>导出 Markdown</Button>
     </div>
     <div className="evaluation-controls">
       <label className="toolbar-label">调研状态<select value={status} onChange={event => {setStatus(event.target.value);setPage(0);}}>
         <option value="">全部</option>{Object.entries(researchStatus).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>
       <label className="toolbar-label">分类<select value={category} onChange={event => {setCategory(event.target.value);setPage(0);}}>
-        <option value="">全部</option>{tree.filter(({record}) => record.kind === "category").map(({record, depth}) =>
+        <option value="">全部</option>{sourceTree.filter(({record}) => record.kind === "category").map(({record, depth}) =>
           <option key={record.id} value={record.id}>{"　".repeat(Math.min(depth, 6))}{label(record)}</option>)}
       </select></label>
       <label className="toolbar-label">评分模板<select value={template} onChange={event => {setTemplate(event.target.value);setPage(0);}}>
@@ -362,26 +375,55 @@ export function Evaluations({token, tree, epoch, onSelect}: {token: string; tree
       </select></label>
       <label className="toolbar-label">最低综合分<input type="number" min="0" max="10" step="0.1" value={minimum} disabled={!comparable}
         onChange={event => {setMinimum(event.target.value);setPage(0);}}/></label>
+      <label className="toolbar-label">最高综合分<input type="number" min="0" max="10" step="0.1" value={maximum} disabled={!comparable}
+        onChange={event => {setMaximum(event.target.value);setPage(0);}}/></label>
       <label className="toolbar-label">排序<select value={order === "score" && !comparable ? "title" : order} onChange={event => {setOrder(event.target.value);setPage(0);}}>
         <option value="title">名称</option><option value="updated">最近更新</option><option value="score" disabled={!comparable}>综合分从高到低</option>
       </select></label>
     </div>
+    <details><summary>更多筛选与表格设置</summary>
+      <div className="evaluation-controls">
+        {scope === "topic" && <label className="toolbar-label">决策状态<select value={decision} onChange={event => {setDecision(event.target.value);setPage(0);}}>
+          <option value="">全部</option>{Object.entries(decisionStatus).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+        </select></label>}
+        <label className="toolbar-label">关注度<select value={attention} onChange={event => {setAttention(event.target.value);setPage(0);}}>
+          <option value="">全部</option><option value="low">低</option><option value="normal">普通</option><option value="high">高</option>
+        </select></label>
+        <label className="toolbar-label">评估核验<select value={verification} onChange={event => {setVerification(event.target.value);setPage(0);}}>
+          <option value="">全部</option><option value="unverified">未核验</option><option value="partially_verified">部分核验</option><option value="verified">已核验</option>
+        </select></label>
+        <label className="toolbar-label">更新起始日期<input type="date" value={updatedAfter} onChange={event => {setUpdatedAfter(event.target.value);setPage(0);}}/></label>
+        <label className="check-field"><input type="checkbox" checked={includeArchived} onChange={event => {setIncludeArchived(event.target.checked);setPage(0);}}/>包含归档</label>
+      </div>
+      <div className="evaluation-controls">
+        {columnOptions.map(([key, title]) => <label className="check-field" key={key}><input type="checkbox" checked={columns.includes(key)}
+          onChange={event => setColumns(current => event.target.checked ? [...current, key] : current.filter(value => value !== key))}/>显示{title}</label>)}
+        <label className="toolbar-label">对象列宽<input type="range" min="120" max="480" step="10" value={nameWidth} onChange={event => setNameWidth(Number(event.target.value))}/></label>
+      </div>
+    </details>
     {failure && <p className="form-error" role="alert">{failure}</p>}
-    {loading && <p className="muted" role="status">正在读取当前评分</p>}
-    {choices.length ? <table className="data-table"><thead><tr><th>选择</th><th>研究对象</th><th>当前评估</th><th>最近更新</th></tr></thead>
-      <tbody>{choices.slice(currentPage*pageSize,(currentPage+1)*pageSize).map(record => <tr key={record.id}>
-        <td><input type="checkbox" checked={chosen.includes(record.id)} disabled={!chosen.includes(record.id) && chosen.length>=5}
-          aria-label={"比较 " + label(record)} onChange={event => setChosen(current => event.target.checked ? [...current,record.id] : current.filter(id=>id!==record.id))}/></td>
+    {exportNote && <p className="muted" role="status">{exportNote}</p>}
+    {invalidRange && <p className="form-error" role="alert">请输入 0 到 10 之间的评分区间。</p>}
+    {!comparable && <p className="muted">选择同一评分模板版本后可按综合分筛选与排序。</p>}
+    {(loading || (includeArchived && !archivedTree)) && <p className="muted" role="status">正在读取评估列表</p>}
+    {choices.length ? <div className="compare-table"><table className="data-table"><thead><tr><th>选择</th><th style={{minWidth:nameWidth,width:nameWidth}}>研究对象</th><th>当前评估</th>
+      {columnOptions.filter(([key]) => columns.includes(key)).map(([key, title]) => <th key={key}>{title}</th>)}</tr></thead>
+      <tbody>{choices.slice(currentPage*pageSize,(currentPage+1)*pageSize).map(({record, evaluation, path}) => <tr key={record.id}>
+        <td><input type="checkbox" checked={selected.includes(record.id)} disabled={!selected.includes(record.id) && selected.length>=50}
+          aria-label={"比较 " + label(record)} onChange={event => setChosen(event.target.checked ? [...selected,record.id] : selected.filter(id=>id!==record.id))}/></td>
         <td><button type="button" onClick={() => onSelect(record)}>{label(record)}</button></td>
-        <td>{evaluations.has(record.id) ? displayScore(evaluations.get(record.id)?.summary) : record.fields.current_evaluation_id && loading ? "正在读取" : "未评分"}</td>
-        <td>{new Date(record.updated_at).toLocaleDateString()}</td></tr>)}</tbody></table>
+        <td>{evaluation ? displayScore(evaluation.summary) : record.fields.current_evaluation_id && loading ? "正在读取" : "未评分"}</td>
+        {columns.includes("category") && <td>{path.join(" / ") || "根目录"}</td>}
+        {columns.includes("status") && <td>{researchStatus[field(record,"research_status")] ?? "—"}</td>}
+        {columns.includes("attention") && <td>{{low:"低",normal:"普通",high:"高"}[field(record,"attention")] ?? "—"}</td>}
+        {columns.includes("updated") && <td>{new Date(record.updated_at).toLocaleDateString()}</td>}</tr>)}</tbody></table></div>
       : <Empty icon={Target} title="当前范围没有可评估对象"/>}
     {choices.length > pageSize && <div className="evaluation-controls">
       <Button onClick={() => setPage(currentPage-1)} disabled={currentPage===0}>上一页</Button>
       <span className="muted">第 {currentPage+1} 页 / {Math.ceil(choices.length/pageSize)} 页</span>
       <Button onClick={() => setPage(currentPage+1)} disabled={(currentPage+1)*pageSize>=choices.length}>下一页</Button>
     </div>}
-    {compare && <ComparisonDialog token={token} ids={compare} onClose={() => setCompare(null)}/>}
+    {compare && <ComparisonDialog token={token} ids={compare} onSelect={item => {setCompare(null);onSelect(item);}} onClose={() => setCompare(null)}/>}
   </main>;
 }
 

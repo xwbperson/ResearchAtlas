@@ -41,6 +41,7 @@ pub struct ExportScope {
     pub attachments: bool,
     pub asset_bytes: bool,
     pub evaluations: bool,
+    pub evaluation_details: bool,
     pub archived: bool,
     pub prompts: bool,
 }
@@ -58,6 +59,7 @@ impl Default for ExportScope {
             attachments: true,
             asset_bytes: true,
             evaluations: true,
+            evaluation_details: false,
             archived: true,
             prompts: true,
         }
@@ -96,6 +98,7 @@ struct ExportData {
     included: BTreeSet<Uuid>,
     report: Vec<ReportRecord>,
     personal: bool,
+    evaluation_details: bool,
 }
 
 struct ReportRecord {
@@ -526,6 +529,7 @@ fn gather(
         included: selection.included,
         report,
         personal: includes_personal,
+        evaluation_details: scope.evaluation_details,
     })
 }
 
@@ -879,6 +883,20 @@ fn markdown_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<S
                 Some(score) => text.push_str(&format!("当前评分 {score:.2} / 10\n\n")),
                 None => text.push_str("当前评分未完成\n\n"),
             }
+            if data.evaluation_details {
+                for detail in evaluation_details(evaluation, &records) {
+                    text.push_str("- ");
+                    text.push_str(&detail);
+                    text.push('\n');
+                }
+                text.push('\n');
+                if let Some(conclusion) =
+                    evaluation.fields.get("conclusion").and_then(Value::as_str)
+                {
+                    text.push_str(conclusion);
+                    text.push_str("\n\n");
+                }
+            }
         }
         if record.kind == Kind::Attachment {
             match links.get(&record.id) {
@@ -945,6 +963,49 @@ fn report_body(
     text
 }
 
+fn evaluation_details(evaluation: &Record, records: &HashMap<Uuid, &Record>) -> Vec<String> {
+    let snapshot = &evaluation.fields["template_snapshot"];
+    let scores: HashMap<_, _> = evaluation.fields["scores"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|score| Some((score.get("dimension_key")?.as_str()?, score)))
+        .collect();
+    snapshot["dimensions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|dimension| {
+            let score = dimension["key"].as_str().and_then(|key| scores.get(key));
+            let value = score
+                .and_then(|score| score["value"].as_f64())
+                .map_or_else(|| "未知".to_owned(), |value| value.to_string());
+            let title = dimension["title"].as_str().unwrap_or_default();
+            let mut detail = format!("{title} · {value}");
+            if let Some(reason) = score
+                .and_then(|score| score["reason"].as_str())
+                .filter(|reason| !reason.trim().is_empty())
+            {
+                detail.push_str(" · ");
+                detail.push_str(&reason.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+            let evidence = score
+                .and_then(|score| score["evidence_reference_ids"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|id| records.get(&Uuid::parse_str(id.as_str()?).ok()?))
+                .filter(|record| record.kind == Kind::Reference)
+                .map(|record| record.title().replace(['\n', '\r'], " "))
+                .collect::<Vec<_>>();
+            if !evidence.is_empty() {
+                detail.push_str(" · 依据 ");
+                detail.push_str(&evidence.join("、"));
+            }
+            detail
+        })
+        .collect()
+}
+
 fn csv_report(data: &ExportData) -> Result<String> {
     let records: HashMap<_, _> = data
         .report
@@ -952,7 +1013,11 @@ fn csv_report(data: &ExportData) -> Result<String> {
         .map(|row| (row.record.id, &row.record))
         .collect();
     let mut text =
-        String::from("\u{feff}类型,路径,标题,摘要,修订号,当前评分,评分模板,评分结论,正文\r\n");
+        String::from("\u{feff}类型,路径,标题,摘要,修订号,当前评分,评分模板,评分结论,正文");
+    if data.evaluation_details {
+        text.push_str(",评分维度与依据");
+    }
+    text.push_str("\r\n");
     for row in &data.report {
         let revision = row.record.revision.to_string();
         let summary = row
@@ -1006,6 +1071,13 @@ fn csv_report(data: &ExportData) -> Result<String> {
                 .collect::<Vec<_>>()
                 .join(","),
         );
+        if data.evaluation_details {
+            let details = evaluation
+                .map(|evaluation| evaluation_details(evaluation, &records).join("\n"))
+                .unwrap_or_default();
+            text.push(',');
+            text.push_str(&csv_cell(&details));
+        }
         text.push_str("\r\n");
     }
     Ok(text)

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, FileText, Folder, GitFork, Maximize2, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, FileText, Folder, GitFork, Maximize2, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
 import { errorText, field, label, request, type GraphEdge, type ResearchGraph, type Item, type TreeEntry } from "./api";
 import { Button, Empty } from "./components";
 
@@ -20,6 +20,8 @@ export function ResearchMap({token,tree,onSelect}: {token:string;tree:TreeEntry[
   const [graph,setGraph]=useState<ResearchGraph|null>(null);
   const [failure,setFailure]=useState("");
   const [focusedNode,setFocusedNode]=useState<Item|null>(null);
+  const [expanded,setExpanded]=useState<Record<string, boolean>>({});
+  const [locating,setLocating]=useState<string|null>(null);
   const canvas=useRef<HTMLDivElement>(null);
   const dragging=useRef<number|null>(null);
   const root=mode==="graph"
@@ -46,20 +48,24 @@ export function ResearchMap({token,tree,onSelect}: {token:string;tree:TreeEntry[
   const view=useMemo(()=>{
     if(mode==="graph") return graph??{nodes:[],edges:[],hidden:0};
     const origin=tree.find(({record})=>record.id===root);
-    const visible=origin?[{record:origin.record,depth:0}]: (treeBranches.get(null)??[]).map(({record})=>({record,depth:0}));
+    const roots=origin ? [{record:origin.record,depth:0}] : (treeBranches.get(null)??[]).map(({record})=>({record,depth:0}));
+    const visible=[...roots];
     const assembled:TreeEntry[]=[];
+    const visited=new Set<string>();
     for(let index=0;index<visible.length;index++){
       const node=visible[index];
       if(!node)break;
       if(assembled.length>=LIMIT)break;
+      if(visited.has(node.record.id))continue;
+      visited.add(node.record.id);
       assembled.push(node);
-      if(node.depth<levels)for(const child of treeBranches.get(node.record.id)??[])visible.push({record:child.record,depth:node.depth+1});
+      if(expanded[node.record.id] ?? node.depth<levels)for(const child of treeBranches.get(node.record.id)??[])visible.push({record:child.record,depth:node.depth+1});
     }
     const ids=new Set(assembled.map(node=>node.record.id));
     const edges:GraphEdge[]=assembled.flatMap(({record})=>record.scope_id&&ids.has(record.scope_id)
       ?[{id:record.id,from:record.scope_id,to:record.id,kind:"parent",note:null}]:[]);
     return {nodes:assembled,edges,hidden:Math.max(0,visible.length-assembled.length)};
-  },[graph,levels,mode,root,tree,treeBranches]);
+  },[expanded,graph,levels,mode,root,tree,treeBranches]);
   const layout=useMemo(()=>{
     const counts=new Map<number,number>();
     const positions=new Map<string,{x:number;y:number}>();
@@ -75,21 +81,50 @@ export function ResearchMap({token,tree,onSelect}: {token:string;tree:TreeEntry[
     }
     return {width,height,positions};
   },[view.nodes]);
-  const filteredChoices=(query ? tree.filter(({record})=>label(record).toLocaleLowerCase().includes(query.toLocaleLowerCase())):tree).slice(0,1000);
+  const normalizedQuery=query.trim().normalize("NFKC").toLocaleLowerCase();
+  const matches=(record:Item)=>label(record).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery);
+  const filteredChoices=(normalizedQuery ? tree.filter(({record})=>matches(record)):tree).slice(0,1000);
+  const rootRecord=tree.find(({record})=>record.id===root)?.record;
+
+  useEffect(()=>{
+    if(!locating)return;
+    const position=layout.positions.get(locating);
+    const found=view.nodes.find(({record})=>record.id===locating);
+    if(position&&found){
+      canvas.current?.scrollTo({left:Math.max(0,position.x*scale-30),top:Math.max(0,position.y*scale-30),behavior:"instant"});
+      setFocusedNode(found.record);
+      setLocating(null);
+    }
+  },[layout,locating,scale,view.nodes]);
 
   function locate() {
-    const match=view.nodes.find(({record})=>query.trim()&&label(record).toLowerCase().includes(query.trim().toLowerCase()));
-    if(!match)return;
-    const location=layout.positions.get(match.record.id);
-    if(location)canvas.current?.scrollTo({left:Math.max(0,location.x*scale-30),top:Math.max(0,location.y*scale-30),behavior:"instant"});
-    setFocusedNode(match.record);
+    setFailure("");
+    const match=view.nodes.find(({record})=>matches(record));
+    if(match){setLocating(match.record.id);return;}
+    const target=filteredChoices[0];
+    if(!target){setFailure("未找到匹配节点");return;}
+    if(mode==="graph"){
+      setSelectedRoot(target.record.id);setLocating(target.record.id);return;
+    }
+    const nodes=new Map(tree.map(node=>[node.record.id,node]));
+    const ancestors=new Set<string>();
+    let parent=target.record.scope_id;
+    while(parent&&!ancestors.has(parent)){
+      ancestors.add(parent);parent=nodes.get(parent)?.record.scope_id??null;
+    }
+    const localRoot=target.record.scope_id;
+    const siblings=treeBranches.get(localRoot)??[];
+    const tooWide=siblings.findIndex(({record})=>record.id===target.record.id)>=LIMIT-1;
+    setSelectedRoot(tooWide ? target.record.id : (localRoot??target.record.id));
+    setExpanded(current=>({...current,...Object.fromEntries([...ancestors].map(id=>[id,true]))}));
+    setLocating(target.record.id);
   }
 
   return <main className="general-page">
     <header className="page-header"><div><h1>科研地图</h1></div>
       <div className="segmented">
-        <button type="button" aria-pressed={mode==="tree"} onClick={()=>{setMode("tree");setFocusedNode(null);}}>分类思维导图</button>
-        <button type="button" aria-pressed={mode==="graph"} onClick={()=>{setMode("graph");setFocusedNode(null);}}>科研关系图谱</button>
+        <button type="button" aria-pressed={mode==="tree"} onClick={()=>{setMode("tree");setFocusedNode(null);setLocating(null);setFailure("");}}>分类思维导图</button>
+        <button type="button" aria-pressed={mode==="graph"} onClick={()=>{setMode("graph");setFocusedNode(null);setLocating(null);setFailure("");}}>科研关系图谱</button>
       </div>
     </header>
     <div className="evaluation-controls">
@@ -97,12 +132,12 @@ export function ResearchMap({token,tree,onSelect}: {token:string;tree:TreeEntry[
         <Search size={17}/><input value={query} placeholder="查找图中节点" aria-label="查找图中节点" onChange={event=>setQuery(event.target.value)}/>
         <Button type="submit" disabled={!query.trim()}>定位</Button>
       </form>
-      <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select value={root} onChange={event=>{setSelectedRoot(event.target.value);setFocusedNode(null);}}>
+      <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select value={root} onChange={event=>{setSelectedRoot(event.target.value);setFocusedNode(null);setLocating(null);setFailure("");}}>
         {mode==="tree"&&<option value="">整个工作区</option>}
-        {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{root}</option>}
+        {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?label(rootRecord):root}</option>}
         {filteredChoices.map(({record,depth})=><option key={record.id} value={record.id}>{"　".repeat(Math.min(depth,6))}{label(record)}</option>)}
       </select></label>
-      {mode==="tree" ? <label className="toolbar-label">层级<select value={levels} onChange={event=>setLevels(Number(event.target.value))}>
+      {mode==="tree" ? <label className="toolbar-label">层级<select value={levels} onChange={event=>{setLevels(Number(event.target.value));setExpanded({});}}>
         {[1,2,3,4,8,20].map(depth=><option key={depth}>{depth}</option>)}
       </select></label> : <>
         <label className="toolbar-label">跳数<select value={hops} onChange={event=>setHops(Number(event.target.value))}>
@@ -146,23 +181,29 @@ export function ResearchMap({token,tree,onSelect}: {token:string;tree:TreeEntry[
             </path>;
           })}
         </svg>
-        {view.nodes.map(({record})=>{
+        {view.nodes.map(({record,depth})=>{
           const place=layout.positions.get(record.id);
           if(!place)return null;
           const Icon=record.kind==="reference"?BookOpen:record.kind==="topic"||record.kind==="section"?FileText:
             record.fields.role==="direction"?Target:Folder;
-          return <button type="button" className={"map-node map-node-positioned" + (focusedNode?.id===record.id?" selected":"")}
-            key={record.id} title={label(record)} style={{left:place.x,top:place.y,width:NODE_WIDTH,height:NODE_HEIGHT}}
-            onClick={()=>setFocusedNode(record)} onDoubleClick={()=>onSelect(record)}>
-            <Icon size={15}/><span>{label(record)}</span>
-          </button>;
+          const canExpand=mode==="tree"&&Boolean(treeBranches.get(record.id)?.length);
+          const isExpanded=canExpand&&(expanded[record.id]??depth<levels);
+          return <div key={record.id} className="map-node-positioned" style={{left:place.x,top:place.y,width:NODE_WIDTH,height:NODE_HEIGHT}}>
+            <button type="button" className={"map-node" + (focusedNode?.id===record.id?" selected":"")}
+              title={label(record)} onClick={()=>setFocusedNode(record)} onDoubleClick={()=>onSelect(record)}>
+              <Icon size={15}/><span>{label(record)}</span>
+            </button>
+            {canExpand&&<button type="button" className="map-expand" aria-expanded={isExpanded}
+              aria-label={(isExpanded?"折叠 ":"展开 ")+label(record)} onClick={()=>setExpanded(current=>({...current,[record.id]:!isExpanded}))}>
+              {isExpanded?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>}
+          </div>;
         })}
       </div>
     </div> : <Empty icon={GitFork} title={mode==="graph"&&root&&!failure?"正在读取图谱":"建好分类后即可浏览地图"}/>}
     {view.hidden>0&&<p className="muted">当前画布达到节点显示上限。可收窄范围以查看其余节点。</p>}
     {focusedNode&&<div className="surface map-detail">
       <div><h2>{label(focusedNode)}</h2><p className="muted">{field(focusedNode,"summary",field(focusedNode,"abstract"))}</p></div>
-      {["category","topic","section","reference"].includes(focusedNode.kind)&&<Button onClick={()=>onSelect(focusedNode)}>打开详情</Button>}
+      {["category","topic","section","reference","resource","attachment"].includes(focusedNode.kind)&&<Button onClick={()=>onSelect(focusedNode)}>打开详情</Button>}
     </div>}
   </main>;
 }

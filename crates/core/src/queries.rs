@@ -178,7 +178,7 @@ fn sort_tree_children(records: &mut [Record]) {
     });
 }
 
-fn path_titles(connection: &Connection, record: &Record) -> Result<Vec<String>> {
+pub(crate) fn path_titles(connection: &Connection, record: &Record) -> Result<Vec<String>> {
     let mut titles = vec![record.title().to_owned()];
     let mut next = record.scope_id;
     let mut visited = HashSet::from([record.id]);

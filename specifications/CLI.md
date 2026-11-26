@@ -11,7 +11,7 @@
 | 正文 | section list、section get、section set-content |
 | 文献和科研资源 | reference add、reference link、reference_evidence add、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
-| 评分 | evaluation add、evaluation set-current、evaluation compare |
+| 评分 | evaluation add、evaluation set-current、evaluation overview --role direction、evaluation compare |
 | 调研提示词和任务 | prompt render、task create、task export、task list |
 | 交换和备份 | import inspect、import preview、import apply、export package、workspace backup、workspace restore |
 | 历史与维修 | history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |

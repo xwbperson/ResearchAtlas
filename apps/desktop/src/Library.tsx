@@ -486,6 +486,7 @@ function EditItem({ token, item, onCancel, onSaved }: {
   const [keywords, setKeywords] = useState(words(item, "keywords").join("、"));
   const [status, setStatus] = useState(field(item, "research_status", "unresearched"));
   const [decision, setDecision] = useState(field(item, "decision_status", "candidate"));
+  const [attention, setAttention] = useState(field(item, "attention"));
   const [researchDate, setResearchDate] = useState(field(item, "research_as_of"));
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
@@ -493,7 +494,7 @@ function EditItem({ token, item, onCancel, onSaved }: {
     setBusy(true); setFailure("");
     const fields: Record<string, unknown> = { title, title_en: english || null, summary: summary || null,
       keywords: keywords.split(/[、，,\n]/).map(word => word.trim()).filter(Boolean), research_status: status,
-      research_as_of: researchDate || null };
+      research_as_of: researchDate || null, attention: attention || null };
     if (item.kind === "topic") fields.decision_status = decision;
     try {
       await request(token, item.kind + " update", { id: item.id, expect_revision: item.revision, fields });
@@ -516,6 +517,9 @@ function EditItem({ token, item, onCancel, onSaved }: {
         </select></label>
         <label>调研截止日期<input type="date" value={researchDate} onChange={event => setResearchDate(event.target.value)}/></label>
       </div>
+      <label>关注度<select value={attention} onChange={event => setAttention(event.target.value)}>
+        <option value="">未设置</option><option value="low">低</option><option value="normal">普通</option><option value="high">高</option>
+      </select></label>
       {item.kind === "topic" && <label>决策状态<select value={decision} onChange={event => setDecision(event.target.value)}>
         {Object.entries(decisionStatus).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>}

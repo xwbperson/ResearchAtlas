@@ -437,6 +437,114 @@ fn scoring_accounts_for_negative_dimensions_and_refuses_mixed_template_ranking()
 }
 
 #[test]
+fn comparison_and_reading_exports_keep_selected_scores_context_and_evidence() {
+    use research_core::{ExportFormat, ExportRequest, ExportScope};
+    use std::fs;
+
+    let (temp, workspace) = setup();
+    let parent = Uuid::new_v4();
+    let reference = Uuid::new_v4();
+    let selected = [Uuid::new_v4(), Uuid::new_v4()];
+    let omitted = Uuid::new_v4();
+    let template = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":parent,"fields":{"role":"branch","title":"比较所属分类"}},
+        {"action":"create","kind":"reference","id":reference,"fields":{"type":"article","title":"中文评估证据"}},
+        {"action":"create","kind":"category","id":omitted,"fields":{"role":"direction","title":"未选择的方向"}}
+    ]})).unwrap();
+    for (id, title, value) in [(selected[0], "甲方案", 4), (selected[1], "乙方案", 8)] {
+        let evaluation = Uuid::new_v4();
+        workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+            {"action":"create","kind":"category","id":id,"fields":{"role":"direction","title":title,"parent_id":parent}},
+            {"action":"create","kind":"evaluation","id":evaluation,"fields":{"owner_id":id,"owner_type":"category",
+                "owner_role_at_evaluation":"direction","verification_status":"verified","conclusion":"两阶段验证",
+                "template_snapshot":{"title":"比较模板","version":1,"template_id":template,"dimensions":[
+                    {"key":"quality","title":"质量","min":0,"max":10,"weight":1,"direction":"higher_better","anchors":{}}
+                ]},"scores":[{"dimension_key":"quality","value":value,"reason":"使用 \"基准\", 中文理由","evidence_reference_ids":[reference]}]}}
+        ]})).unwrap();
+        workspace
+            .select_evaluation(
+                Uuid::new_v4(),
+                id,
+                workspace.record(id).unwrap().revision,
+                Some(evaluation),
+            )
+            .unwrap();
+    }
+    let section = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(selected[0]),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|record| record.fields["key"] == "requirements")
+        .unwrap();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"update","id":section.id,
+        "expect_revision":section.revision,"expect_body_hash":section.body_hash,"body":"需要独立实验数据"}]})).unwrap();
+    let result = workspace.compare_evaluations(&selected).unwrap();
+    assert_eq!(result["comparable"], true);
+    assert_eq!(
+        result["items"][0]["path"],
+        json!(["比较所属分类", "甲方案"])
+    );
+    assert_eq!(
+        result["items"][0]["sections"][0]["excerpt"],
+        "需要独立实验数据"
+    );
+    assert_eq!(
+        result["items"][0]["evidence_references"][reference.to_string()],
+        "中文评估证据"
+    );
+    assert_eq!(result["items"][1]["summary"]["score"], 8.0);
+    assert!(
+        workspace
+            .evaluation_overview("direction")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["verification_status"] == "verified")
+    );
+    for (format, name) in [
+        (ExportFormat::Markdown, "比较.md"),
+        (ExportFormat::Csv, "比较.csv"),
+    ] {
+        let path = temp.path().join(name);
+        workspace
+            .export_data(ExportRequest {
+                path: path.clone(),
+                format,
+                limits: Default::default(),
+                scope: ExportScope {
+                    roots: selected.to_vec(),
+                    evaluation_details: true,
+                    descendants: false,
+                    sections: false,
+                    attachments: false,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let body = fs::read_to_string(path).unwrap();
+        assert!(
+            body.contains("甲方案") && body.contains("乙方案") && !body.contains("未选择的方向")
+        );
+        assert!(
+            body.contains("质量 · 8 · 使用")
+                && body.contains("依据 中文评估证据")
+                && body.contains("两阶段验证")
+        );
+        if name.ends_with(".csv") {
+            assert!(body.contains("评分维度与依据\r\n"));
+            assert!(body.contains("\"\"基准\"\", 中文理由"));
+        }
+    }
+}
+
+#[test]
 fn confirmed_history_undo_restores_old_body_and_rejects_later_revisions() {
     let (_root, ws) = setup();
     let direction = Uuid::new_v4();

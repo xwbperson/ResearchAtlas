@@ -100,6 +100,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "get",
             "add",
             "score",
+            "overview",
             "compare",
             "template-default",
             "set-current",

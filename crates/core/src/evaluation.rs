@@ -1,5 +1,7 @@
 use crate::batch::{Editor, ensure_active};
-use crate::records::{field_id, invalid_field, require_record};
+use crate::records::{
+    active_children, describe_markdown, field_id, invalid_field, record_by_id, require_record,
+};
 use crate::templates::{Template, template_by_version};
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::Connection;
@@ -326,7 +328,57 @@ impl Workspace {
                 } else {
                     None
                 };
-                results.push(json!({"owner":owner,"evaluation":evaluation,"summary":score}));
+                let mut references = HashMap::new();
+                if let Some(item) = &evaluation {
+                    for id in score_evidence_references(&item.fields)? {
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            references.entry(id)
+                        {
+                            if let Some(reference) = record_by_id(db, id)?.filter(|record| {
+                                record.kind == Kind::Reference && record.deleted_at.is_none()
+                            }) {
+                                entry.insert(reference.title().to_owned());
+                            }
+                        }
+                    }
+                }
+                let mut sections = Vec::new();
+                for section in active_children(db, Kind::Section, owner.id)? {
+                    let Some(key @ ("requirements" | "feasibility" | "gaps" | "risks")) =
+                        section.fields.get("key").and_then(Value::as_str)
+                    else {
+                        continue;
+                    };
+                    if section.fields.get("personal") == Some(&Value::Bool(true)) {
+                        continue;
+                    }
+                    let key = key.to_owned();
+                    let Ok(markdown) = describe_markdown(self, section) else {
+                        continue;
+                    };
+                    if markdown.state != "available" {
+                        continue;
+                    }
+                    let Some(body) = markdown
+                        .body
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|body| !body.is_empty())
+                    else {
+                        continue;
+                    };
+                    let mut chars = body.chars();
+                    let mut excerpt: String = chars.by_ref().take(360).collect();
+                    if chars.next().is_some() {
+                        excerpt.push('…');
+                    }
+                    sections.push(json!({"id":markdown.record.id,"key":key,"excerpt":excerpt}));
+                }
+                let path = crate::queries::path_titles(db, &owner)?;
+                results.push(
+                    json!({"owner":owner,"path":path,"evaluation":evaluation,"summary":score,
+                    "evidence_references":references,"sections":sections}),
+                );
             }
             Ok(json!({"role":role,"comparable":comparable,"items":results}))
         })
@@ -350,6 +402,7 @@ impl Workspace {
                     let template = &evaluation.fields["template_snapshot"];
                     let key = crate::journal::digest(&serde_json::to_vec(&comparison_template(&evaluation)?)?);
                     current.push(json!({"id": owner.id, "summary": evaluation_summary(&evaluation.fields)?,
+                        "verification_status": evaluation.fields.get("verification_status").and_then(Value::as_str).unwrap_or("unverified"),
                         "template_key": key, "template_title": template.get("title"), "template_version": template.get("version")}));
                 }
                 cursor = page.next_cursor;
