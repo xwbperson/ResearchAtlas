@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const SPECIAL: &str = ".workspace/journal/recovery";
+const FOLLOW_UP_CHECK: &str = ".workspace/journal/recovery/verify-workspace";
 const CAPTURE_FORMAT: &str = "research-topic-repair-capture";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -109,10 +110,7 @@ impl Workspace {
             if options.record_id.is_some() || options.asset_sha256.is_some() {
                 return Err(Error::new("RECOVERY_REQUIRED", "请先处置阻塞的原事务"));
             }
-            let healthy: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-            if healthy != "ok" {
-                return Err(Error::new("WORKSPACE_CORRUPT", "数据库提交状态无法验证"));
-            }
+            verify_recovery_database(&db)?;
             let original = Journal::load(self, *operation)?;
             let committed = original.committed(&db)?;
             let mut paths = Vec::new();
@@ -274,6 +272,7 @@ impl Workspace {
                 let _lock=self.lock(true)?;
                 let db=self.connect(true)?;
                 self.verify(&db)?;
+                verify_recovery_database(&db)?;
                 if !audit_exists(&db,plan.recovery_id)? {
                     if database_revision(&db)? != plan.workspace_revision {
                         return Err(stale());
@@ -301,7 +300,7 @@ impl Workspace {
                 json!({"original_operation_id":original.operation_id,"committed":committed,"paths_recovered":paths.len()})
             }
             Repair::Body { id,revision,source,target } => {
-                self.write_transaction(plan.recovery_id,&json!({"repair":plan.fingerprint}),|db,files| {
+                self.write_repair_transaction(plan.recovery_id,&json!({"repair":plan.fingerprint}),|db,files| {
                     if database_revision(db)? != plan.workspace_revision { return Err(stale()); }
                     verify_initial(self,std::slice::from_ref(target))?;
                     let mut editor=Editor::new(self,db,files,plan.recovery_id,"repair");
@@ -328,7 +327,7 @@ impl Workspace {
                 })?
             }
             Repair::Asset { sha256,size_bytes,revision,source,target } => {
-                self.write_transaction(plan.recovery_id,&json!({"repair":plan.fingerprint}),|db,files| {
+                self.write_repair_transaction(plan.recovery_id,&json!({"repair":plan.fingerprint}),|db,files| {
                     if database_revision(db)?!=plan.workspace_revision { return Err(stale()); }
                     verify_initial(self,std::slice::from_ref(target))?;
                     let asset=asset_by_hash(db,sha256)?.ok_or_else(stale)?;
@@ -365,6 +364,19 @@ fn database_revision(db: &Connection) -> Result<i64> {
         [],
         |row| row.get(0),
     )?)
+}
+
+fn verify_recovery_database(db: &Connection) -> Result<()> {
+    let result: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    let foreign_key_errors: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_check)",
+        [],
+        |row| row.get(0),
+    )?;
+    if result != "ok" || foreign_key_errors {
+        return Err(Error::new("WORKSPACE_CORRUPT", "数据库提交状态无法验证"));
+    }
+    Ok(())
 }
 
 fn stale() -> Error {
@@ -456,6 +468,7 @@ pub(crate) fn special_operations(workspace: &Workspace) -> Result<Vec<Uuid>> {
 
 pub(crate) fn resume_special_recovery(workspace: &Workspace, db: &Connection) -> Result<()> {
     for id in special_operations(workspace)? {
+        verify_recovery_database(db)?;
         let path = workspace.resolve(&format!("{SPECIAL}/{id}.json"))?;
         let plan: RepairPlan = serde_json::from_reader(File::open(&path)?)
             .map_err(|_| Error::new("RECOVERY_REQUIRED", "专用恢复日志无法解析"))?;
@@ -509,6 +522,7 @@ pub(crate) fn resume_special_recovery(workspace: &Workspace, db: &Connection) ->
                 }
             }
             verify_final(workspace, paths)?;
+            verify_recovered_workspace(workspace, db, &plan, original.operation_id, paths)?;
             audit(db, &plan, Some(original.operation_id))?;
             failure_point("recovery_audit_saved")?;
             original.finish(workspace)?;
@@ -518,10 +532,72 @@ pub(crate) fn resume_special_recovery(workspace: &Workspace, db: &Connection) ->
                 return Err(original.blocked("原日志和已保存的处置记录不完整"));
             }
             verify_final(workspace, paths)?;
+            verify_recovered_workspace(workspace, db, &plan, original.operation_id, paths)?;
             original.finish(workspace)?;
         }
         verify_final(workspace, paths)?;
         fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn verify_recovered_workspace(
+    workspace: &Workspace,
+    db: &Connection,
+    plan: &RepairPlan,
+    original: Uuid,
+    paths: &[PathState],
+) -> Result<()> {
+    let report = crate::diagnostics::scan(workspace, db, plan.workspace_id)?;
+    let original_id = json!(original);
+    let recovery_id = json!(plan.recovery_id);
+    let still_open: Vec<_> = report
+        .issues
+        .into_iter()
+        .filter(|issue| {
+            issue.code != "RECOVERY_REQUIRED"
+                || (issue.details.get("operation_id") != Some(&original_id)
+                    && issue.details.get("recovery_id") != Some(&recovery_id))
+        })
+        .collect();
+    // A separate file fault can be repaired only after the original transaction is resolved.
+    if still_open.iter().any(|issue| {
+        !matches!(
+            issue.code.as_str(),
+            "BODY_MISSING" | "BODY_HASH_MISMATCH" | "ASSET_FAULT"
+        ) || issue
+            .path
+            .as_ref()
+            .is_none_or(|path| paths.iter().any(|state| &state.path == path))
+    }) {
+        return Err(Error::new(
+            "RECOVERY_REQUIRED",
+            "工作区尚未通过完整性检查，恢复日志仍有效",
+        )
+        .with_details(json!({"recovery_id":plan.recovery_id,"issues":still_open})));
+    }
+    if !still_open.is_empty() {
+        let marker = workspace.resolve(FOLLOW_UP_CHECK)?;
+        if !marker.try_exists()? {
+            let temporary = workspace.resolve(&format!("{SPECIAL}/{}.writing", Uuid::new_v4()))?;
+            write_new(&temporary, b"doctor\n")?;
+            durable_rename(&temporary, &marker, false)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_after_recovery(workspace: &Workspace, db: &Connection, id: Uuid) -> Result<()> {
+    let marker = workspace.resolve(FOLLOW_UP_CHECK)?;
+    if marker.try_exists()? {
+        let report = crate::diagnostics::scan(workspace, db, id)?;
+        if !report.healthy {
+            return Err(
+                Error::new("RECOVERY_REQUIRED", "请先修复完整性检查发现的独立故障")
+                    .with_details(json!({"issues": report.issues})),
+            );
+        }
+        fs::remove_file(marker)?;
     }
     Ok(())
 }
@@ -797,6 +873,116 @@ mod tests {
         assert!(capture.exists());
         assert_eq!(fs::read_to_string(path).unwrap(), "第二次外部编辑");
         assert_eq!(ws.inspect_info().unwrap(), baseline);
+    }
+
+    #[test]
+    fn blocked_recovery_keeps_its_capture_until_the_database_and_managed_files_are_consistent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("数据库状态未知");
+        let ws = Workspace::create(&root, "数据库恢复校验").unwrap();
+        let item = sample(&ws);
+        let other = ws
+            .list_records(RecordQuery {
+                kind: Some(Kind::Section),
+                scope_id: item.scope_id,
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|record| record.id != item.id)
+            .unwrap();
+        ws.apply_batch(Uuid::new_v4(), change(&other, "可供修复的历史正文"))
+            .unwrap();
+        let other = ws.record(other.id).unwrap();
+        ws.apply_batch(Uuid::new_v4(), change(&other, "独立故障的现有正文"))
+            .unwrap();
+        let other = ws.record(other.id).unwrap();
+        let operation = Uuid::new_v4();
+        crate::journal::inject_failure("after_database_commit");
+        assert_eq!(
+            ws.apply_batch(operation, change(&item, "已提交正文"))
+                .unwrap_err()
+                .code,
+            "INJECTED_FAILURE"
+        );
+        let body = root.join(item.body_path.as_deref().unwrap());
+        fs::write(&body, "需保全的外部修改").unwrap();
+        let capture = temp.path().join("数据库异常现场.zip");
+        let backup = temp.path().join("全部校验后才能备份.zip");
+        let plan = ws
+            .preview_repair(RepairOptions {
+                capture: capture.clone(),
+                backup: Some(backup.clone()),
+                record_id: None,
+                asset_sha256: None,
+                source_file: None,
+            })
+            .unwrap();
+        {
+            let db = ws.connect(true).unwrap();
+            db.pragma_update(None, "ignore_check_constraints", true)
+                .unwrap();
+            db.execute(
+                "UPDATE records SET revision=0 WHERE id=?1",
+                [other.id.to_string()],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            ws.apply_repair(plan.clone(), true).unwrap_err().code,
+            "WORKSPACE_CORRUPT"
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), "需保全的外部修改");
+        assert!(capture.is_file());
+        assert!(!backup.exists());
+        {
+            let db = ws.connect(true).unwrap();
+            db.execute(
+                "UPDATE records SET revision=?2 WHERE id=?1",
+                params![other.id.to_string(), other.revision],
+            )
+            .unwrap();
+        }
+        let other_path = root.join(other.body_path.unwrap());
+        fs::remove_file(&other_path).unwrap();
+        let result = ws.apply_repair(plan, true).unwrap();
+        assert_eq!(result["backup"]["status"], "waiting_for_diagnostics");
+        assert_eq!(fs::read_to_string(&body).unwrap(), "已提交正文");
+        assert!(active_operations(&ws).unwrap().is_empty());
+        assert!(special_operations(&ws).unwrap().is_empty());
+        assert!(ws.resolve(FOLLOW_UP_CHECK).unwrap().is_file());
+        let reopened = Workspace::open(&root).unwrap();
+        let item = reopened.record(item.id).unwrap();
+        assert_eq!(
+            reopened
+                .apply_batch(Uuid::new_v4(), change(&item, "普通写入仍需等待"))
+                .unwrap_err()
+                .code,
+            "RECOVERY_REQUIRED"
+        );
+        assert!(!backup.exists());
+        assert!(capture.is_file());
+        let independent = reopened
+            .preview_repair(RepairOptions {
+                capture: temp.path().join("独立故障现场.zip"),
+                backup: Some(backup.clone()),
+                record_id: Some(other.id),
+                asset_sha256: None,
+                source_file: None,
+            })
+            .unwrap();
+        let result = reopened.apply_repair(independent, true).unwrap();
+        assert_eq!(result["backup"]["status"], "complete");
+        assert_eq!(
+            fs::read_to_string(other_path).unwrap(),
+            "可供修复的历史正文"
+        );
+        reopened
+            .apply_batch(Uuid::new_v4(), change(&item, "校验通过后重新开放写入"))
+            .unwrap();
+        assert!(!ws.resolve(FOLLOW_UP_CHECK).unwrap().exists());
+        assert!(Workspace::open(&root).unwrap().doctor().unwrap().healthy);
     }
 
     #[test]

@@ -95,9 +95,7 @@ fn scores_and_summary(fields: &Fields) -> Result<(Vec<Score>, ScoreSummary)> {
     }
     field_id(snapshot, "template_id")?;
     let dimensions = dimension_values(snapshot.get("dimensions").unwrap_or(&Value::Null))?;
-    let scores: Vec<Score> =
-        serde_json::from_value(fields.get("scores").cloned().unwrap_or(Value::Null))
-            .map_err(|_| invalid_field("scores", "评分数组无效"))?;
+    let scores = read_scores(fields)?;
     let mut score_by_key = HashMap::new();
     for score in &scores {
         if score_by_key
@@ -175,6 +173,17 @@ fn comparison_template(evaluation: &Record) -> Result<Value> {
         snapshot.get("version"),
         snapshot.get("dimensions")
     ]))
+}
+
+fn read_scores(fields: &Fields) -> Result<Vec<Score>> {
+    serde_json::from_value(fields.get("scores").cloned().unwrap_or(Value::Null))
+        .map_err(|_| invalid_field("scores", "评分数组无效"))
+}
+
+pub(crate) fn score_evidence_references(fields: &Fields) -> Result<impl Iterator<Item = Uuid>> {
+    Ok(read_scores(fields)?
+        .into_iter()
+        .flat_map(|score| score.evidence_reference_ids))
 }
 
 pub(crate) fn validate_evaluation(db: &Connection, fields: &Fields) -> Result<()> {

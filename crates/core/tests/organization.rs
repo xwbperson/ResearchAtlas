@@ -247,6 +247,109 @@ fn archived_and_recycled_branches_leave_shared_references_and_assets_available()
     assert!(ws.record(branch).unwrap().deleted_at.is_none());
     assert_eq!(ws.record(direction).unwrap().scope_id, Some(branch));
     assert!(ws.record(direction).unwrap().deleted_at.is_none());
+    soft_delete(&ws, branch);
+    let alternative = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","fields":{"role":"branch","title":"待归档分类"}},
+        {"action":"create","kind":"category","id":alternative,"fields":{"role":"branch","title":"新的恢复位置"}}
+    ]})).unwrap();
+    let deleted = ws.record(branch).unwrap();
+    let recover = |parent| {
+        json!({"operations":[{"action":"restore","id":branch,"expect_revision":deleted.revision,
+        "descendants":true,"parent_id":parent}]})
+    };
+    assert_eq!(
+        ws.apply_batch(Uuid::new_v4(), recover(None))
+            .unwrap_err()
+            .code,
+        "DUPLICATE_RECORD"
+    );
+    assert_eq!(
+        ws.apply_batch(Uuid::new_v4(), recover(Some(other)))
+            .unwrap_err()
+            .code,
+        "INVALID_PARENT"
+    );
+    assert_eq!(ws.record(branch).unwrap(), deleted);
+    assert!(ws.record(direction).unwrap().deleted_at.is_some());
+    ws.apply_batch(Uuid::new_v4(), recover(Some(alternative)))
+        .unwrap();
+    assert_eq!(ws.record(branch).unwrap().scope_id, Some(alternative));
+    assert_eq!(ws.record(direction).unwrap().scope_id, Some(branch));
+    assert!(ws.record(direction).unwrap().deleted_at.is_none());
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
+fn research_graph_filters_shared_resources_and_refreshes_after_unlink() {
+    let (_root, ws) = setup();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    let paper = Uuid::new_v4();
+    let resource = Uuid::new_v4();
+    let software = Uuid::new_v4();
+    let material_link = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":first,"kind":"category","fields":{"title":"采集方法","role":"direction"}},
+        {"action":"create","id":second,"kind":"category","fields":{"title":"测量方法","role":"direction"}},
+        {"action":"create","id":topic,"kind":"topic","fields":{"title":"具体实验","direction_id":first}},
+        {"action":"create","id":paper,"kind":"reference","fields":{"title":"合成实验文献","type":"article"}},
+        {"action":"create","id":software,"kind":"resource","fields":{"title":"仪器校验工具","type":"software","url":"https://example.test/software"}},
+        {"action":"create","id":resource,"kind":"resource","fields":{"title":"合成测量数据","type":"dataset","url":"https://example.test/data"}},
+        {"action":"create","id":material_link,"kind":"relation","fields":{"from_id":first,"from_type":"category","to_id":resource,
+            "to_type":"resource","relation_type":"resource_link","note":"实验输入"}},
+        {"action":"create","kind":"relation","fields":{"from_id":topic,"from_type":"topic","to_id":resource,"to_type":"resource","relation_type":"resource_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":topic,"from_type":"topic","to_id":second,"to_type":"category","relation_type":"secondary_direction"}},
+        {"action":"create","kind":"relation","fields":{"from_id":second,"from_type":"category","to_id":paper,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":second,"from_type":"category","to_id":software,"to_type":"resource","relation_type":"resource_link"}}
+    ]})).unwrap();
+    let graph = |hops, limit, relation_types| {
+        dispatch(
+            &ws,
+            "relation graph",
+            json!({
+                "root":topic,"hops":hops,"limit":limit,"relation_types":relation_types
+            }),
+        )
+        .unwrap()
+    };
+    let has_node = |graph: &Value, id| {
+        graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["record"]["id"] == json!(id))
+    };
+    let local = graph(1, 10, json!([]));
+    assert!(has_node(&local, resource) && has_node(&local, second));
+    assert!(!has_node(&local, paper) && !has_node(&local, software));
+    let expanded = graph(2, 10, json!([]));
+    assert!(
+        has_node(&expanded, first) && has_node(&expanded, paper) && has_node(&expanded, software)
+    );
+    let filtered = graph(3, 10, json!(["resource_link"]));
+    assert!(has_node(&filtered, resource) && has_node(&filtered, first));
+    assert!(!has_node(&filtered, second) && !has_node(&filtered, paper));
+    let limited = graph(3, 1, json!([]));
+    assert_eq!(limited["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(limited["hidden"], 2);
+    let found = ws
+        .search(research_core::SearchQuery {
+            query: "合成测量".into(),
+            kind: Some(Kind::Resource),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.items[0].record.id, resource);
+    assert_eq!(
+        found.items[0].record.fields["url"],
+        "https://example.test/data"
+    );
+    soft_delete(&ws, material_link);
+    let refreshed = graph(3, 10, json!(["resource_link"]));
+    assert!(has_node(&refreshed, resource) && !has_node(&refreshed, first));
+    assert_eq!(refreshed["edges"].as_array().unwrap().len(), 1);
     assert!(ws.doctor().unwrap().healthy);
 }
 
@@ -293,6 +396,43 @@ fn scoring_accounts_for_negative_dimensions_and_refuses_mixed_template_ranking()
     assert_eq!(
         ws.compare_evaluations(&[first, second]).unwrap()["comparable"],
         false
+    );
+    let topic = Uuid::new_v4();
+    let topic_score = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"topic","id":topic,"fields":{"title":"高分选题","direction_id":first}},
+        {"action":"create","kind":"evaluation","id":topic_score,"fields":{"owner_id":topic,"owner_type":"topic",
+            "template_snapshot":snapshot(1),"scores":[{"dimension_key":"benefit","value":9},{"dimension_key":"difficulty","value":1}]}}
+    ]})).unwrap();
+    assert_eq!(ws.evaluation_overview("topic").unwrap(), json!([]));
+    ws.select_evaluation(
+        Uuid::new_v4(),
+        topic,
+        ws.record(topic).unwrap().revision,
+        Some(topic_score),
+    )
+    .unwrap();
+    assert_eq!(ws.evaluation_score(topic_score).unwrap().score, Some(9.0));
+    assert_eq!(
+        ws.record(first).unwrap().fields["current_evaluation_id"],
+        json!(full)
+    );
+    assert_eq!(ws.evaluation_score(full).unwrap().score, Some(5.0));
+    assert_eq!(
+        ws.evaluation_overview("direction")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        ws.evaluation_overview("topic")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
 }
 

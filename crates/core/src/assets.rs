@@ -407,3 +407,154 @@ pub(crate) fn outside_workspace(workspace: &Workspace, path: &Path) -> Result<Pa
     }
     Ok(result)
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ExportFormat, ExportRequest, ExportScope, ImportRequest, RecordQuery};
+
+    #[test]
+    fn interrupted_cross_direction_completion_keeps_shared_asset_state_consistent() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = Workspace::create(temp.path().join("共享资料来源"), "附件一致性").unwrap();
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/v0.1.4/examples/方向快照往返示例");
+        let options = |path: &Path| -> ImportRequest {
+            serde_json::from_value(
+                json!({"path":path,"adopt_current_evaluation":true,"adopt_content_template":true}),
+            )
+            .unwrap()
+        };
+        let commit = |workspace: &Workspace, input: ImportRequest| {
+            let plan = workspace.preview_import(input.clone()).unwrap()["plan"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            workspace.apply_import(Uuid::new_v4(), input, plan).unwrap();
+        };
+        commit(&original, options(&sample));
+        let list = |workspace: &Workspace, kind: Kind| {
+            workspace
+                .list_records(RecordQuery {
+                    kind: Some(kind),
+                    ..Default::default()
+                })
+                .unwrap()
+                .items
+        };
+        let earlier_direction = list(&original, Kind::Category).remove(0);
+        let earlier_attachment = list(&original, Kind::Attachment).remove(0);
+        let available = original.attachment_info(earlier_attachment.id).unwrap();
+        let pending = temp.path().join("省略附件字节.zip");
+        original
+            .export_data(ExportRequest {
+                path: pending.clone(),
+                format: ExportFormat::Zip,
+                scope: ExportScope {
+                    roots: vec![earlier_direction.id],
+                    asset_bytes: false,
+                    ..Default::default()
+                },
+                limits: Default::default(),
+            })
+            .unwrap();
+
+        let direction = Uuid::new_v4();
+        original
+            .apply_batch(
+                Uuid::new_v4(),
+                json!({"operations":[{"action":"create","id":direction,"kind":"category",
+            "fields":{"role":"direction","title":"补齐资料的另一方向"}}]}),
+            )
+            .unwrap();
+        let byte_file = sample.join("assets/example.txt");
+        original
+            .add_attachments(
+                Uuid::new_v4(),
+                AttachmentAdd {
+                    paths: vec![byte_file.clone()],
+                    owner_id: Some(direction),
+                    expect_revision: None,
+                    folder_id: None,
+                },
+            )
+            .unwrap();
+        let newcomer = list(&original, Kind::Relation)
+            .into_iter()
+            .find(|link| link.scope_id == Some(direction))
+            .unwrap();
+        let later_attachment = newcomer.identifier("to_id").unwrap().unwrap();
+        assert_ne!(earlier_attachment.id, later_attachment);
+        let supply = temp.path().join("补齐字节.zip");
+        original
+            .export_data(ExportRequest {
+                path: supply.clone(),
+                format: ExportFormat::Zip,
+                scope: ExportScope {
+                    roots: vec![direction],
+                    ..Default::default()
+                },
+                limits: Default::default(),
+            })
+            .unwrap();
+        for (phase, backed) in [
+            ("journal_first_file", false),
+            ("before_database_commit", false),
+            ("after_database_commit", true),
+        ] {
+            let root = temp.path().join(phase);
+            let target = Workspace::create(&root, "目标附件回写").unwrap();
+            commit(&target, options(&pending));
+            let earlier = target.record(earlier_direction.id).unwrap();
+            let asset_path = target.root().join(&available.relative_path);
+            assert_eq!(
+                target
+                    .attachment_info(earlier_attachment.id)
+                    .unwrap()
+                    .availability,
+                "pending"
+            );
+            assert!(!asset_path.exists());
+            let input = options(&supply);
+            let plan = target.preview_import(input.clone()).unwrap()["plan"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let operation = Uuid::new_v4();
+            crate::journal::inject_failure(phase);
+            assert_eq!(
+                target
+                    .apply_import(operation, input.clone(), plan.clone())
+                    .unwrap_err()
+                    .code,
+                "INJECTED_FAILURE"
+            );
+            let target = Workspace::open(&root).unwrap();
+            assert_eq!(
+                target
+                    .attachment_info(earlier_attachment.id)
+                    .unwrap()
+                    .availability,
+                if backed { "available" } else { "pending" }
+            );
+            assert_eq!(asset_path.exists(), backed);
+            assert_eq!(
+                target.operation_status(operation).unwrap().is_some(),
+                backed
+            );
+            assert!(target.doctor().unwrap().healthy);
+            let result = target
+                .apply_import(operation, input.clone(), plan.clone())
+                .unwrap();
+            assert_eq!(target.apply_import(operation, input, plan).unwrap(), result);
+            assert_eq!(target.record(earlier_direction.id).unwrap(), earlier);
+            let asset = target.attachment_info(earlier_attachment.id).unwrap();
+            assert_eq!(asset, target.attachment_info(later_attachment).unwrap());
+            assert_eq!(asset.availability, "available");
+            assert_eq!(
+                file_digest(&asset_path).unwrap(),
+                file_digest(&byte_file).unwrap()
+            );
+            assert!(target.doctor().unwrap().healthy);
+        }
+    }
+}

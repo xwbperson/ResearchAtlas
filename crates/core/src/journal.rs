@@ -459,6 +459,25 @@ impl Workspace {
         request: &Value,
         change: impl FnOnce(&Connection, &mut FileChanges) -> Result<(bool, Value)>,
     ) -> Result<Value> {
+        self.run_transaction(operation, request, false, change)
+    }
+
+    pub(crate) fn write_repair_transaction(
+        &self,
+        operation: Uuid,
+        request: &Value,
+        change: impl FnOnce(&Connection, &mut FileChanges) -> Result<(bool, Value)>,
+    ) -> Result<Value> {
+        self.run_transaction(operation, request, true, change)
+    }
+
+    fn run_transaction(
+        &self,
+        operation: Uuid,
+        request: &Value,
+        repairing: bool,
+        change: impl FnOnce(&Connection, &mut FileChanges) -> Result<(bool, Value)>,
+    ) -> Result<Value> {
         let _guard = self.lock(true)?;
         let mut connection = self.connect(true)?;
         let manifest = self.verify(&connection)?;
@@ -477,6 +496,9 @@ impl Workspace {
                 ));
             }
             return workspace_operation_result(&result, manifest.workspace_id);
+        }
+        if !repairing {
+            crate::repair::check_after_recovery(self, &connection, manifest.workspace_id)?;
         }
 
         let mut files = FileChanges::default();

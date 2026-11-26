@@ -1,6 +1,6 @@
 use research_core::{
-    ExportFormat, ExportRequest, ExportScope, ImportRequest, Kind, PackageLimits, RecordQuery,
-    RepairOptions, Template, Workspace,
+    AttachmentAdd, ExportFormat, ExportRequest, ExportScope, ImportRequest, Kind, PackageLimits,
+    RecordQuery, RepairOptions, Template, Workspace,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,6 +43,42 @@ fn commit(ws: &Workspace, request: ImportRequest) -> Value {
         preview["plan"].as_str().unwrap().into(),
     )
     .unwrap()
+}
+
+#[test]
+fn import_rejects_an_orphan_reference_relation_without_writing_any_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("科研"), "拒绝孤儿关联").unwrap();
+    let package = temp.path().join("缺少关联端点的包");
+    write_package(
+        &package,
+        "direction",
+        None,
+        json!([{"local":"direction"}]),
+        json!([
+            {"record_key":"direction","kind":"category","op":"create","fields":{"role":"direction","title":"合成方向"}},
+            {"record_key":"link","kind":"relation","op":"create","fields":{"relation_type":"reference_link",
+              "from":{"local":"direction"},"from_type":"category","to":{"local":"missing_reference"},"to_type":"reference"}}
+        ]),
+    );
+    let original = ws.info().unwrap();
+    let original_records = ws.list_records(RecordQuery::default()).unwrap().items;
+    let outside = temp.path().join("工作区外原文件.txt");
+    fs::write(&outside, "工作区外的合成校验文件").unwrap();
+    assert_eq!(
+        ws.preview_import(options(&package)).unwrap_err().code,
+        "INVALID_PACKAGE"
+    );
+    assert_eq!(ws.info().unwrap(), original);
+    assert_eq!(
+        ws.list_records(RecordQuery::default()).unwrap().items,
+        original_records
+    );
+    assert_eq!(
+        fs::read_to_string(outside).unwrap(),
+        "工作区外的合成校验文件"
+    );
+    assert!(ws.doctor().unwrap().healthy);
 }
 
 #[test]
@@ -121,7 +157,7 @@ fn a_topic_can_be_imported_and_an_incremental_section_update_respects_its_baseli
         None,
         json!([{"local":"topic"}]),
         json!([
-            {"record_key":"topic","id":topic_id,"kind":"topic","op":"create","fields":{"title":"新选题"}}
+            {"record_key":"topic","id":topic_id,"kind":"topic","op":"create","fields":{"title":"新选题","summary":"可复核的选题简介","decision_status":"prioritized"}}
         ]),
     );
     commit(
@@ -137,6 +173,68 @@ fn a_topic_can_be_imported_and_an_incremental_section_update_respects_its_baseli
         .unwrap()
         .items
     };
+    let notes = list()
+        .into_iter()
+        .find(|item| item.fields["key"] == "personal_notes")
+        .unwrap();
+    let evaluation = Uuid::new_v4();
+    let template_id = Uuid::new_v4();
+    let reference = Uuid::new_v4();
+    let reference_link = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":notes.id,"expect_revision":notes.revision,"expect_body_hash":notes.body_hash,
+         "body":"独立的个人笔记（合成）"},
+        {"action":"create","kind":"reference","id":reference,"fields":{"title":"选题参考文献","type":"article"}},
+        {"action":"create","kind":"relation","id":reference_link,"fields":{"relation_type":"reference_link",
+         "from_id":topic_id,"from_type":"topic","to_id":reference,"to_type":"reference"}},
+        {"action":"create","id":evaluation,"kind":"evaluation","fields":{"owner_id":topic_id,"owner_type":"topic",
+         "template_snapshot":{"title":"选题评价","version":1,"template_id":template_id,"dimensions":[
+             {"key":"benefit","title":"收益","min":0,"max":10,"weight":1,"direction":"higher_better","anchors":{}}
+         ]},"scores":[{"dimension_key":"benefit","value":7}]}}
+    ]})).unwrap();
+    ws.select_evaluation(
+        Uuid::new_v4(),
+        topic_id,
+        ws.record(topic_id).unwrap().revision,
+        Some(evaluation),
+    )
+    .unwrap();
+    let asset_bytes = b"synthetic topic attachment";
+    let asset = temp.path().join("选题附件.txt");
+    fs::write(&asset, asset_bytes).unwrap();
+    ws.add_attachments(
+        Uuid::new_v4(),
+        AttachmentAdd {
+            paths: vec![asset],
+            owner_id: Some(topic_id),
+            expect_revision: Some(ws.record(topic_id).unwrap().revision),
+            folder_id: None,
+        },
+    )
+    .unwrap();
+    let attachments = || {
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+    };
+    let relations = || {
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+    };
+    let original_attachments = attachments();
+    let original_relations = relations();
+    assert_eq!(original_attachments.len(), 1);
+    assert_eq!(original_relations.len(), 2);
+    let asset_info = ws.attachment_info(original_attachments[0].id).unwrap();
+    assert_eq!(asset_info.availability, "available");
+    let original_evaluation = ws.record(evaluation).unwrap();
     let before = list();
     let frontier = before
         .iter()
@@ -193,7 +291,209 @@ fn a_topic_can_be_imported_and_an_incremental_section_update_respects_its_baseli
     for item in before.iter().filter(|item| item.id != frontier.id) {
         assert_eq!(after.iter().find(|record| record.id == item.id), Some(item));
     }
-    assert!(ws.doctor().unwrap().healthy);
+    assert_eq!(
+        ws.markdown(notes.id).unwrap().body.as_deref(),
+        Some("独立的个人笔记（合成）")
+    );
+    assert_eq!(
+        ws.record(topic_id).unwrap().fields["current_evaluation_id"],
+        json!(evaluation)
+    );
+    assert_eq!(ws.record(evaluation).unwrap(), original_evaluation);
+    assert_eq!(ws.evaluation_score(evaluation).unwrap().score, Some(7.0));
+    assert_eq!(attachments(), original_attachments);
+    assert_eq!(relations(), original_relations);
+    assert_eq!(
+        ws.attachment_info(original_attachments[0].id).unwrap(),
+        asset_info
+    );
+    assert_eq!(
+        fs::read(ws.root().join(asset_info.relative_path)).unwrap(),
+        asset_bytes
+    );
+    let reopened = Workspace::open(ws.root()).unwrap();
+    let topic = reopened.record(topic_id).unwrap();
+    assert_eq!(topic.fields["summary"], "可复核的选题简介");
+    assert_eq!(topic.fields["decision_status"], "prioritized");
+    assert_eq!(
+        reopened.record(reference_link).unwrap().scope_id,
+        Some(topic_id)
+    );
+    assert_eq!(
+        reopened.record(reference_link).unwrap().fields["to_id"],
+        json!(reference)
+    );
+    assert_eq!(reopened.record(reference).unwrap().title(), "选题参考文献");
+    assert_eq!(
+        reopened.evaluation_score(evaluation).unwrap().score,
+        Some(7.0)
+    );
+    assert_eq!(
+        reopened
+            .attachment_info(original_attachments[0].id)
+            .unwrap()
+            .availability,
+        "available"
+    );
+    assert!(reopened.doctor().unwrap().healthy);
+}
+
+#[test]
+fn single_section_and_cross_category_selection_export_only_the_scope_and_required_dependencies() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("选择源"), "局部导出").unwrap();
+    let first_branch = Uuid::new_v4();
+    let second_branch = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let second_direction = Uuid::new_v4();
+    let unselected_direction = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    let reference = Uuid::new_v4();
+    let relation = Uuid::new_v4();
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":first_branch,"fields":{"title":"领域一","role":"branch"}},
+        {"action":"create","kind":"category","id":second_branch,"fields":{"title":"领域二","role":"branch"}},
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"被选板块方向","role":"direction","parent_id":first_branch}},
+        {"action":"create","kind":"category","id":second_direction,"fields":{"title":"另一个选中方向","role":"direction","parent_id":second_branch}},
+        {"action":"create","kind":"category","id":unselected_direction,"fields":{"title":"未选方向","role":"direction","parent_id":second_branch}},
+        {"action":"create","kind":"topic","id":topic,"fields":{"title":"板块所属选题","direction_id":direction}},
+        {"action":"create","kind":"reference","id":reference,"fields":{"title":"局部包文献依赖","type":"article"}}
+    ]})).unwrap();
+    let section = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["key"] == "frontier")
+        .unwrap();
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":section.id,"expect_revision":section.revision,"expect_body_hash":section.body_hash,"body":"选中板块的唯一合成正文"},
+        {"action":"create","kind":"relation","id":relation,"fields":{"from_id":section.id,"from_type":"section",
+          "to_id":reference,"to_type":"reference","relation_type":"reference_link"}}
+    ]})).unwrap();
+    let expected = [
+        (
+            "方向包",
+            vec![direction],
+            "direction",
+            vec![direction, topic, section.id, relation, reference],
+            vec![first_branch, second_direction],
+        ),
+        (
+            "选题包",
+            vec![topic],
+            "topic",
+            vec![
+                first_branch,
+                direction,
+                topic,
+                section.id,
+                relation,
+                reference,
+            ],
+            vec![second_direction],
+        ),
+        (
+            "板块包",
+            vec![section.id],
+            "selection",
+            vec![
+                first_branch,
+                direction,
+                topic,
+                section.id,
+                relation,
+                reference,
+            ],
+            vec![second_direction],
+        ),
+        (
+            "跨分类包",
+            vec![section.id, second_direction],
+            "selection",
+            vec![
+                first_branch,
+                direction,
+                topic,
+                section.id,
+                relation,
+                reference,
+                second_direction,
+            ],
+            vec![unselected_direction],
+        ),
+        (
+            "领域包",
+            vec![first_branch],
+            "field",
+            vec![
+                first_branch,
+                direction,
+                topic,
+                section.id,
+                relation,
+                reference,
+            ],
+            vec![second_branch, second_direction],
+        ),
+    ];
+    for (name, roots, package_type, included, omitted) in expected {
+        let path = temporary.path().join(name);
+        source
+            .export_data(ExportRequest {
+                path: path.clone(),
+                format: ExportFormat::Directory,
+                scope: ExportScope {
+                    roots,
+                    ..Default::default()
+                },
+                limits: Default::default(),
+            })
+            .unwrap();
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["package_type"], package_type);
+        let records: Value =
+            serde_json::from_slice(&fs::read(path.join("records.json")).unwrap()).unwrap();
+        let rows = records["records"].as_array().unwrap();
+        for id in included {
+            assert!(
+                rows.iter().any(|row| row["id"] == json!(id)),
+                "{name} 缺少 {id}"
+            );
+        }
+        for id in omitted {
+            assert!(
+                !rows.iter().any(|row| row["id"] == json!(id)),
+                "{name} 额外包含 {id}"
+            );
+        }
+        if name == "板块包" {
+            let topic_sections = rows
+                .iter()
+                .filter(|row| {
+                    row["kind"] == "section" && row["fields"]["owner"]["id"] == json!(topic)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(topic_sections.len(), 1);
+            assert_eq!(topic_sections[0]["id"], json!(section.id));
+        }
+        let target = Workspace::create(temporary.path().join(format!("接收{name}")), name).unwrap();
+        commit(&target, options(&path));
+        assert_eq!(
+            target.markdown(section.id).unwrap().body.as_deref(),
+            Some("选中板块的唯一合成正文")
+        );
+        assert_eq!(
+            target.record(relation).unwrap().fields["to_id"],
+            json!(reference)
+        );
+        assert!(target.doctor().unwrap().healthy);
+    }
 }
 
 #[test]
@@ -321,8 +621,12 @@ fn an_explicit_null_baseline_is_required_for_the_first_resource_body() {
     let root = tempfile::tempdir().unwrap();
     let ws = Workspace::create(root.path().join("科研"), "资源").unwrap();
     let id = Uuid::new_v4();
+    let imported = Uuid::new_v4();
+    let occupied_id = Uuid::new_v4();
     ws.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"resource","id":id,"fields":{"title":"样例语料","type":"dataset"}}
+        {"action":"create","kind":"resource","id":id,"fields":{"title":"样例语料","type":"dataset"}},
+        {"action":"create","kind":"resource","id":imported,"fields":{"title":"导入说明的资源","type":"software"}},
+        {"action":"create","kind":"resource","id":occupied_id,"fields":{"title":"未登记位置已占用","type":"dataset"}}
     ]})).unwrap();
     let before = ws.record(id).unwrap();
     assert_eq!(ws.markdown(id).unwrap().state, "unregistered");
@@ -353,6 +657,49 @@ fn an_explicit_null_baseline_is_required_for_the_first_resource_body() {
         {"action":"update","id":id,"expect_revision":empty.record.revision,"expect_body_hash":empty.record.body_hash,"body":"覆盖"}
     ]})).unwrap_err();
     assert_eq!(missing.code, "BODY_CONFLICT");
+
+    let original = ws.record(imported).unwrap();
+    let package = root.path().join("首次导入资源正文");
+    write_package(
+        &package,
+        "update",
+        Some(ws.info().unwrap().workspace_id),
+        json!([{"local":"resource"}]),
+        json!([
+            {"record_key":"resource","kind":"resource","id":imported,"op":"update","expect_revision":original.revision,
+             "expect_body_hash":null,"fields":{"body_file":"resource.md"}}
+        ]),
+    );
+    fs::write(package.join("resource.md"), "通过数据包首次写入说明").unwrap();
+    commit(&ws, options(&package));
+    let current = ws.markdown(imported).unwrap();
+    assert_eq!(current.body.as_deref(), Some("通过数据包首次写入说明"));
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"update","id":imported,
+        "expect_revision":current.record.revision,"expect_body_hash":current.record.body_hash,"body":""}]})).unwrap();
+    let cleared = ws.markdown(imported).unwrap();
+    assert_eq!(cleared.body.as_deref(), Some(""));
+    assert_eq!(cleared.actual_hash, empty.actual_hash);
+    assert_eq!(cleared.record.body_path, current.record.body_path);
+
+    let occupied_path = ws
+        .root()
+        .join(format!("content/resources/{occupied_id}/description.md"));
+    fs::create_dir_all(occupied_path.parent().unwrap()).unwrap();
+    fs::write(&occupied_path, "未由工作区登记的合成正文").unwrap();
+    let original = ws.record(occupied_id).unwrap();
+    let conflict = ws
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{"action":"update","id":occupied_id,
+        "expect_revision":original.revision,"expect_body_hash":null,"body":"拒绝覆盖"}]}),
+        )
+        .unwrap_err();
+    assert_eq!(conflict.code, "BODY_CONFLICT");
+    assert_eq!(
+        fs::read_to_string(occupied_path).unwrap(),
+        "未由工作区登记的合成正文"
+    );
+    assert_eq!(ws.record(occupied_id).unwrap(), original);
 }
 
 fn asset_package(
@@ -412,6 +759,19 @@ fn a_shared_asset_fills_every_reference_and_omission_cannot_downgrade_it() {
     );
     let check = ws.preview_import(options(&invalid)).unwrap_err();
     assert_eq!(check.code, "ASSET_HASH_MISMATCH");
+    let wrong_size = root.path().join("声明大小错误");
+    asset_package(
+        &wrong_size,
+        "错误大小方向",
+        Uuid::new_v4(),
+        &hash,
+        Some(bytes),
+        bytes.len() + 1,
+    );
+    assert_eq!(
+        ws.preview_import(options(&wrong_size)).unwrap_err().code,
+        "ASSET_CONFLICT"
+    );
     assert_eq!(ws.attachment_info(first).unwrap().availability, "pending");
     let pending_backup = root.path().join("待补资料备份.zip");
     assert_eq!(ws.backup(&pending_backup).unwrap()["pending_assets"], 1);
@@ -438,6 +798,14 @@ fn a_shared_asset_fills_every_reference_and_omission_cannot_downgrade_it() {
     let first_asset = ws.attachment_info(first).unwrap();
     assert_eq!(first_asset.availability, "available");
     assert_eq!(first_asset, ws.attachment_info(second).unwrap());
+    for (id, name) in [(first, "方向一另存.txt"), (second, "方向二另存.txt")] {
+        let output = root.path().join(name);
+        assert_eq!(ws.export_attachment(id, &output).unwrap(), first_asset);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(output).unwrap())),
+            hash
+        );
+    }
     let package_c = root.path().join("省略文件");
     asset_package(&package_c, "方向三", third, &hash, None, bytes.len());
     commit(&ws, options(&package_c));
@@ -492,6 +860,35 @@ fn a_shared_asset_fills_every_reference_and_omission_cannot_downgrade_it() {
         fs::read(restored.root().join(&first_asset.relative_path)).unwrap(),
         bytes
     );
+    let links = restored
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let link_to = |attachment| {
+        links
+            .iter()
+            .find(|record| record.fields["to_id"] == json!(attachment))
+            .unwrap()
+    };
+    let detached = link_to(first);
+    let retained = link_to(second);
+    let retained_asset = restored.attachment_info(second).unwrap();
+    let mut unlink = json!({"operations":[{"action":"delete","id":detached.id,"expect_revision":detached.revision}]});
+    let preview = restored.preview_batch(unlink.clone()).unwrap();
+    unlink["expect_workspace_revision"] = preview["workspace_revision"].clone();
+    unlink["operations"][0]["confirmed"] = json!(true);
+    restored.apply_batch(Uuid::new_v4(), unlink).unwrap();
+    let reopened = Workspace::open(restored.root()).unwrap();
+    assert!(reopened.record(detached.id).unwrap().deleted_at.is_some());
+    assert_eq!(reopened.record(retained.id).unwrap(), *retained);
+    assert_eq!(reopened.attachment_info(second).unwrap(), retained_asset);
+    let saved = root.path().join("解除其他关系后的另存.txt");
+    reopened.export_attachment(second, &saved).unwrap();
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    assert!(reopened.doctor().unwrap().healthy);
 }
 
 #[test]
@@ -573,11 +970,17 @@ fn portable_task_creates_keep_verified_shared_metadata_and_prior_score_selection
         .unwrap();
     let attachment = list(Kind::Attachment).remove(0);
     let resource = Uuid::new_v4();
+    let distinct_reference = Uuid::new_v4();
+    let existing_topic = Uuid::new_v4();
     let old_eval = list(Kind::Evaluation).remove(0);
     ws.apply_batch(Uuid::new_v4(), json!({"operations":[
         {"action":"update","id":reference.id,"expect_revision":reference.revision,"fields":{"verification_status":"verified","doi":"10.0000/ra.portable","abstract":"本地核验摘要"}},
+        {"action":"create","kind":"reference","id":distinct_reference,"fields":{"title":reference.title(),"type":"article","doi":"10.0000/ra.distinct","abstract":"人工确认的同名文献"}},
+        {"action":"create","kind":"topic","id":existing_topic,"fields":{"title":"现场已有选题","direction_id":direction.id,"summary":"原选题说明"}},
         {"action":"create","kind":"resource","id":resource,"fields":{"title":"共享资源","type":"dataset","summary":"原有资料说明"}}
     ]})).unwrap();
+    let other_reference = ws.record(distinct_reference).unwrap();
+    let original_topic = ws.record(existing_topic).unwrap();
     let path = temp.path().join("普通新增结果包");
     let mut scores = old_eval.fields["scores"].clone();
     for score in scores.as_array_mut().unwrap() {
@@ -600,6 +1003,7 @@ fn portable_task_creates_keep_verified_shared_metadata_and_prior_score_selection
           {"record_key":"attachment","kind":"attachment","op":"create","id":attachment.id,"fields":{"display_name":"建议的附件名","sha256":attachment.fields["sha256"],"size_bytes":attachment.fields["size_bytes"],"omitted":true}},
           {"record_key":"attachment_use","kind":"relation","op":"create","fields":{"from":{"local":"direction"},"from_type":"category","to":{"local":"attachment"},"to_type":"attachment","relation_type":"attachment_link","display_name_override":"外部改名","purpose":"外部用途"}},
           {"record_key":"score","kind":"evaluation","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","owner_role_at_evaluation":"direction","template_snapshot":old_eval.fields["template_snapshot"],"scores":scores}},
+          {"record_key":"existing_topic","kind":"topic","op":"create","id":existing_topic,"fields":{"title":"现场已有选题","summary":"禁止覆盖选题简介","direction":{"local":"direction"}}},
           {"record_key":"new_topic","kind":"topic","op":"create","fields":{"title":"可正式新增的选题","direction":{"local":"direction"}}}
         ]),
     );
@@ -631,9 +1035,19 @@ fn portable_task_creates_keep_verified_shared_metadata_and_prior_score_selection
     );
     assert_eq!(ws.record(attachment.id).unwrap(), attachment);
     assert_eq!(ws.record(link.id).unwrap(), link);
-    assert_eq!(list(Kind::Reference).len(), 1);
+    assert_eq!(list(Kind::Reference).len(), 2);
+    assert_eq!(ws.record(distinct_reference).unwrap(), other_reference);
+    assert_eq!(other_reference.title(), reference.title());
+    assert!(
+        list(Kind::Relation)
+            .iter()
+            .any(|row| row.scope_id == Some(direction.id)
+                && row.fields["relation_type"] == "reference_link"
+                && row.fields["to_id"] == json!(reference.id))
+    );
     assert_eq!(list(Kind::Evaluation).len(), 3);
-    assert_eq!(list(Kind::Topic).len(), 1);
+    assert_eq!(list(Kind::Topic).len(), 2);
+    assert_eq!(ws.record(existing_topic).unwrap(), original_topic);
     assert_eq!(commit(&ws, request)["changed"], false);
     assert!(ws.doctor().unwrap().healthy);
 }
@@ -738,6 +1152,119 @@ fn mapped_score_version_roundtrips_independently_of_the_historical_snapshot() {
             .iter()
             .any(|item| item.id == original.id && item.version == 3)
     );
+}
+
+#[test]
+fn snapshot_only_scores_roundtrip_and_explicit_template_version_mismatches_are_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        Workspace::create(temp.path().join("仅原始评分的来源"), "无本地绑定的评估").unwrap();
+    let owner = Uuid::new_v4();
+    let evaluation = Uuid::new_v4();
+    let historical = Uuid::new_v4();
+    let snapshot = json!({"title":"历史评分定义","template_id":historical,"version":2,"dimensions":[
+        {"key":"benefit","title":"收益","min":0,"max":10,"direction":"higher_better","weight":1,"anchors":{}}
+    ]});
+    source.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":owner,"fields":{"role":"direction","title":"只保留原评分快照"}},
+        {"action":"create","kind":"evaluation","id":evaluation,"fields":{"owner_id":owner,"owner_type":"category",
+            "template_snapshot":snapshot,"scores":[{"dimension_key":"benefit","value":7}]}}
+    ]})).unwrap();
+    source
+        .select_evaluation(
+            Uuid::new_v4(),
+            owner,
+            source.record(owner).unwrap().revision,
+            Some(evaluation),
+        )
+        .unwrap();
+    let output = temp.path().join("原始快照目录");
+    source
+        .export_data(ExportRequest {
+            path: output.clone(),
+            format: ExportFormat::Directory,
+            scope: ExportScope::default(),
+            limits: Default::default(),
+        })
+        .unwrap();
+    let wire: Value =
+        serde_json::from_slice(&fs::read(output.join("records.json")).unwrap()).unwrap();
+    let row = wire["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == json!(evaluation))
+        .unwrap();
+    assert!(row["fields"].get("template_version").is_none());
+    assert!(row["fields"].get("template").is_none());
+    let target = Workspace::create(temp.path().join("独立接收区"), "接收无绑定快照").unwrap();
+    commit(
+        &target,
+        serde_json::from_value(
+            json!({"path":output,"adopt_content_template":true,"adopt_current_evaluation":true}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        target.record(owner).unwrap().fields["current_evaluation_id"],
+        json!(evaluation)
+    );
+    assert_eq!(
+        target.record(evaluation).unwrap().fields["template_snapshot"],
+        snapshot
+    );
+    assert_eq!(
+        target.evaluation_score(evaluation).unwrap().score,
+        Some(7.0)
+    );
+
+    let package = fixture();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(package.join("manifest.json")).unwrap()).unwrap();
+    let mut records: Value =
+        serde_json::from_slice(&fs::read(package.join("records.json")).unwrap()).unwrap();
+    let selected = records["records"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["record_key"] == "eval_old")
+        .unwrap();
+    assert_eq!(
+        selected["fields"]["template"],
+        json!({"local":"score_template_v1"})
+    );
+    selected["fields"]["template_version"] = json!(2);
+    let error_path = temp.path().join("拒绝模板引用版本不符");
+    fs::create_dir(&error_path).unwrap();
+    let mut manifest = manifest;
+    manifest["package_id"] = json!(Uuid::new_v4());
+    let content = serde_json::to_vec(&records).unwrap();
+    for file in manifest["files"].as_array_mut().unwrap() {
+        let relative = file["path"].as_str().unwrap();
+        if relative == "records.json" {
+            file["size_bytes"] = json!(content.len());
+            file["sha256"] = json!(format!("{:x}", Sha256::digest(&content)));
+        } else {
+            let destination = error_path.join(relative);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::copy(package.join(relative), destination).unwrap();
+        }
+    }
+    fs::write(error_path.join("records.json"), content).unwrap();
+    fs::write(
+        error_path.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let before = target.info().unwrap();
+    assert_eq!(
+        target
+            .preview_import(options(&error_path))
+            .unwrap_err()
+            .code,
+        "INVALID_PACKAGE"
+    );
+    assert_eq!(target.info().unwrap(), before);
 }
 
 #[test]

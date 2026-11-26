@@ -1,6 +1,6 @@
 use research_core::{Kind, RecordQuery, RepairOptions, TaskOptions, Workspace};
 use serde_json::json;
-use std::fs;
+use std::{fs, path::Path};
 use uuid::Uuid;
 
 #[test]
@@ -31,12 +31,69 @@ fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
     let task: TaskOptions =
         serde_json::from_value(json!({"target_id":direction,"create_topics":true})).unwrap();
     let task = source.register_task(Uuid::new_v4(), task).unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1.4/examples/方向快照往返示例");
+    let options: research_core::ImportRequest = serde_json::from_value(json!({
+        "path":fixture,"adopt_content_template":true,"adopt_current_evaluation":true,
+    }))
+    .unwrap();
+    let preview = source.preview_import(options.clone()).unwrap();
+    source
+        .apply_import(
+            Uuid::new_v4(),
+            options,
+            preview["plan"].as_str().unwrap().into(),
+        )
+        .unwrap();
+    let scored = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|record| {
+            record
+                .fields
+                .get("current_evaluation_id")
+                .is_some_and(|value| value.is_string())
+        })
+        .unwrap();
+    let current =
+        Uuid::parse_str(scored.fields["current_evaluation_id"].as_str().unwrap()).unwrap();
+    let attachment = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let asset = source.attachment_info(attachment.id).unwrap();
+    assert_eq!(asset.availability, "available");
     let output = temporary.path().join("备份.zip");
     let backup = source.backup(&output).unwrap();
     assert_eq!(backup["format"], "research-topic-workspace-backup");
     let target = temporary.path().join("异地 工作区");
     let restored = Workspace::restore_backup(&output, &target).unwrap();
     assert_eq!(restored.info().unwrap(), source.info().unwrap());
+    assert_eq!(restored.record(scored.id).unwrap(), scored);
+    assert_eq!(
+        json!(restored.templates().unwrap()),
+        json!(source.templates().unwrap())
+    );
+    assert_eq!(
+        restored.record(current).unwrap(),
+        source.record(current).unwrap()
+    );
+    assert!((restored.evaluation_score(current).unwrap().score.unwrap() - 6.0).abs() < 1e-9);
+    assert_eq!(restored.record(attachment.id).unwrap(), attachment);
+    assert_eq!(restored.attachment_info(attachment.id).unwrap(), asset);
+    assert_eq!(
+        fs::read(restored.root().join(&asset.relative_path)).unwrap(),
+        fs::read(source.root().join(&asset.relative_path)).unwrap()
+    );
     assert_eq!(
         restored.research_task(task.payload.task_id).unwrap().status,
         "open"

@@ -178,12 +178,22 @@ impl Workspace {
                 scope.template_choices.insert(format!("score/{role}"), TemplateBinding { id: score.id, version: score.version });
                 templates.push(score);
             }
+            let target_template = bound_template(db, &record)?;
+            if !templates.iter().any(|template| template.id == target_template.id && template.version == target_template.version) {
+                templates.push(target_template.clone());
+            }
+            let mut materials = Vec::new();
             for id in &options.read_only_refs {
                 let candidate = require_record(db, *id)?;
                 ensure_active(&candidate)?;
                 if !matches!(candidate.kind, Kind::Reference | Kind::Resource) {
                     return Err(Error::new("INVALID_TARGET", "只读材料必须为工作区中的文献或科研资源"));
                 }
+                baseline.insert(candidate.id, baseline_record(&candidate));
+                let fields: BTreeMap<_, _> = ["title", "type", "authors", "year", "doi", "url", "organization",
+                    "version", "license", "verification_status"].into_iter()
+                    .filter_map(|key| candidate.fields.get(key).map(|value| (key, value))).collect();
+                materials.push(json!({"id": candidate.id, "kind": candidate.kind, "revision": candidate.revision, "fields": fields}));
             }
             for id in options.update_sections.union(&options.context_sections) {
                 let section = require_record(db, *id)?;
@@ -206,10 +216,25 @@ impl Workspace {
             let topics: Vec<Value> = active_children(db, Kind::Topic, record.id)?.iter()
                 .map(|topic| json!({"id": topic.id, "title": topic.title(), "revision": topic.revision}))
                 .collect();
+            let mut ancestry = vec![json!({"id":record.id,"role":record.role(),"title":record.title()})];
+            let mut ancestors = BTreeSet::from([record.id]);
+            let mut parent = record.scope_id;
+            while let Some(id) = parent {
+                if !ancestors.insert(id) {
+                    return Err(Error::new("WORKSPACE_CORRUPT", "调研目标的分类路径存在循环"));
+                }
+                let ancestor = require_record(db, id)?;
+                ancestry.push(json!({"id":ancestor.id,"role":ancestor.role(),"title":ancestor.title()}));
+                parent = ancestor.scope_id;
+            }
+            ancestry.reverse();
+            context.insert("context/category_tree.json".into(), serde_json::to_string_pretty(&ancestry)?);
             context.insert("context/existing_records.json".into(),
-                serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "baseline": baseline}))?);
+                serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "baseline": baseline,
+                    "read_only_materials": materials, "content_template": {"id": target_template.id,"version":target_template.version},
+                    "current_evaluation_id": record.identifier("current_evaluation_id")?}))?);
             context.insert("templates/versions.json".into(), serde_json::to_string_pretty(&templates)?);
-            for (name,body) in crate::specifications::task_schemas() {
+            for (name,body) in crate::specifications::task_specifications() {
                 context.insert(format!("specifications/{name}"),body.into());
             }
             if options.include_constraints {
@@ -483,6 +508,24 @@ fn baseline_record(record: &Record) -> Baseline {
 
 fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
     let title = &payload.target.title;
+    let focus = match payload.task_type.as_str() {
+        "方向调研" | "完整方向调研" => "梳理研究现状、主要路线、前沿证据和未决问题。",
+        "科研方向探索" => "按研究问题和技术路线梳理方向，说明各方向的边界与调研价值。",
+        "具体选题挖掘" => {
+            "结合已有选题避免重复，为每个候选写明研究问题、创新设想和可验证性。"
+        }
+        "方向前沿更新" => {
+            "检查近期进展及其原始出处，逐项说明已授权板块中的新增、修正与仍待核实之处。"
+        }
+        "具体选题调研" | "研究方案与创新点分析" => {
+            "分析研究问题、相关工作的差异、实验条件、验证方案和主要风险。"
+        }
+        "补充文献" | "领域文献调研" => {
+            "按研究问题补充可核验的文献，对每条引用标明用途、出处和具体证据位置。"
+        }
+        "重新评估" => "按登记的评分模板逐维检查证据，为有依据的维度给出候选评分和理由。",
+        _ => "按所选任务和授权范围开展调研，列出证据和仍待核实的问题。",
+    };
     let scope = serde_json::to_string_pretty(&payload.scope).unwrap_or_default();
     let scoring: Vec<Value> = templates
         .iter()
@@ -491,7 +534,7 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         .collect();
     let score_rules = serde_json::to_string_pretty(&scoring).unwrap_or_default();
     format!(
-        "# {task_type}\n\n研究对象为「{title}」。请阅读随附的上下文、授权和交换包规范，按要求组织可复核的科研材料。\n\n\
+        "# {task_type}\n\n研究对象为「{title}」。{focus}请阅读随附的上下文、授权和交换包规范。\n\n\
         - 区分有出处的事实、分析判断和待验证推测。文献列出实际来源和定位。缺少证据时留空。\n\
         - 使用 ResearchAtlas 交换包 1.0，并返回原任务 ID {task_id} 和工作区 ID {workspace_id}。\n\
         - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
@@ -862,11 +905,15 @@ fn validate_created(
                     .ok_or_else(|| scope_error(record.id, "任务未授权该评分模板类型"))?;
                 let allowed = crate::templates::template_by_version(db, choice.id, choice.version)?
                     .ok_or_else(|| scope_error(record.id, "任务登记的评分模板版本不可用"))?;
-                if record
-                    .fields
-                    .get("template_snapshot")
-                    .and_then(|snapshot| snapshot.get("dimensions"))
-                    != allowed.definition.get("dimensions")
+                let snapshot = &record.fields["template_snapshot"];
+                if snapshot.get("dimensions") != allowed.definition.get("dimensions")
+                    || snapshot
+                        .get("template_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                        != Some(choice.id)
+                    || snapshot.get("version").and_then(Value::as_u64)
+                        != Some(u64::from(choice.version))
                     || record
                         .identifier("template_id")?
                         .is_some_and(|id| id != choice.id)
@@ -877,6 +924,12 @@ fn validate_created(
                         .is_some_and(|version| version != u64::from(choice.version))
                 {
                     return Err(scope_error(record.id, "候选评分使用了任务范围之外的模板"));
+                }
+                for reference in crate::evaluation::score_evidence_references(&record.fields)? {
+                    if !newborn.contains_key(&reference) && !readable.contains(&reference) {
+                        return Err(scope_error(record.id, "候选评分引用了任务未授权的已有文献")
+                            .with_details(json!({"id": record.id, "reference_id": reference})));
+                    }
                 }
             }
         }

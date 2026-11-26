@@ -305,3 +305,164 @@ impl Workspace {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversion_moves_topics_binds_the_new_template_and_clears_the_current_score_atomically() {
+        for (phase, committed) in [
+            ("before_database_commit", false),
+            ("after_database_commit", true),
+        ] {
+            let temporary = tempfile::tempdir().unwrap();
+            let workspace =
+                Workspace::create(temporary.path().join("角色转换"), "转换验收").unwrap();
+            let source = Uuid::new_v4();
+            let target = Uuid::new_v4();
+            let parent_branch = Uuid::new_v4();
+            let child_branch = Uuid::new_v4();
+            let topic = Uuid::new_v4();
+            let archived_topic = Uuid::new_v4();
+            let archived_edge = Uuid::new_v4();
+            let conflicting_edge = Uuid::new_v4();
+            let evaluation = Uuid::new_v4();
+            let branch_template = workspace
+                .templates()
+                .unwrap()
+                .into_iter()
+                .find(|template| template.kind == "content" && template.applicable_to == ["branch"])
+                .unwrap();
+            let snapshot_id = Uuid::new_v4();
+            workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+                {"action":"create","kind":"category","id":source,"fields":{"title":"来源方向","role":"direction"}},
+                {"action":"create","kind":"category","id":target,"fields":{"title":"迁移目标方向","role":"direction"}},
+                {"action":"create","kind":"category","id":parent_branch,"fields":{"title":"上级分类","role":"branch"}},
+                {"action":"create","kind":"category","id":child_branch,"fields":{"title":"下级分类","role":"branch","parent_id":parent_branch}},
+                {"action":"create","kind":"topic","id":topic,"fields":{"title":"直属选题","direction_id":source}},
+                {"action":"create","kind":"topic","id":archived_topic,"fields":{"title":"归档选题","direction_id":target}},
+                {"action":"create","kind":"relation","id":archived_edge,"fields":{"from_id":archived_topic,"from_type":"topic",
+                 "to_id":source,"to_type":"category","relation_type":"secondary_direction","note":"归档方向关联"}},
+                {"action":"create","kind":"relation","id":conflicting_edge,"fields":{"from_id":topic,"from_type":"topic",
+                 "to_id":target,"to_type":"category","relation_type":"secondary_direction"}},
+                {"action":"create","kind":"evaluation","id":evaluation,"fields":{"owner_id":source,"owner_type":"category",
+                 "owner_role_at_evaluation":"direction","template_snapshot":{"template_id":snapshot_id,"version":1,"title":"来源评分",
+                  "dimensions":[{"key":"impact","title":"影响","min":0,"max":10,"weight":1,"direction":"higher_better","anchors":{}}]},
+                  "scores":[{"dimension_key":"impact","value":8}]}}
+            ]})).unwrap();
+            workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"archive","id":archived_topic,
+                "expect_revision":workspace.record(archived_topic).unwrap().revision,"archived":true}]})).unwrap();
+            workspace
+                .select_evaluation(
+                    Uuid::new_v4(),
+                    source,
+                    workspace.record(source).unwrap().revision,
+                    Some(evaluation),
+                )
+                .unwrap();
+            let original_source = workspace.record(source).unwrap();
+            let original_target = workspace.record(target).unwrap();
+            let original_topic = workspace.record(topic).unwrap();
+            let original_evaluation = workspace.record(evaluation).unwrap();
+            let original_link = workspace.record(archived_edge).unwrap();
+            let convert = |unlink: Value, confirmed| {
+                json!({"operations":[
+                    {"action":"convert","id":source,"expect_revision":original_source.revision,"role":"branch","migrate_to":target,
+                     "template_id":branch_template.id,"template_version":branch_template.version,"unlink":unlink,"confirmed":confirmed}
+                ]})
+            };
+            assert_eq!(
+                workspace
+                    .preview_batch(convert(json!([]), false))
+                    .unwrap_err()
+                    .code,
+                "RELATION_CONFLICT"
+            );
+            let preview = workspace
+                .preview_batch(convert(json!([conflicting_edge]), false))
+                .unwrap();
+            assert_eq!(preview["results"][0]["moved_topics"], json!([topic]));
+            assert_eq!(
+                preview["results"][0]["relations"][0]["id"],
+                json!(archived_edge)
+            );
+            assert_eq!(workspace.record(source).unwrap(), original_source);
+            let operation = Uuid::new_v4();
+            let mut request = convert(json!([conflicting_edge]), true);
+            request["expect_workspace_revision"] = preview["workspace_revision"].clone();
+            crate::journal::inject_failure(phase);
+            assert_eq!(
+                workspace
+                    .apply_batch(operation, request.clone())
+                    .unwrap_err()
+                    .code,
+                "INJECTED_FAILURE"
+            );
+            let root = workspace.root().to_path_buf();
+            drop(workspace);
+            let workspace = Workspace::open(root).unwrap();
+            assert!(workspace.doctor().unwrap().healthy);
+            assert_eq!(
+                workspace.operation_status(operation).unwrap().is_some(),
+                committed
+            );
+            if !committed {
+                assert_eq!(workspace.record(source).unwrap(), original_source);
+                assert_eq!(workspace.record(target).unwrap(), original_target);
+                assert_eq!(workspace.record(topic).unwrap(), original_topic);
+                assert_eq!(workspace.record(archived_edge).unwrap(), original_link);
+                assert!(
+                    workspace
+                        .record(conflicting_edge)
+                        .unwrap()
+                        .deleted_at
+                        .is_none()
+                );
+                workspace.apply_batch(operation, request).unwrap();
+            }
+            let branch = workspace.record(source).unwrap();
+            assert_eq!(branch.role(), "branch");
+            assert_eq!(branch.fields["current_evaluation_id"], Value::Null);
+            assert_eq!(
+                branch.fields["content_template_id"],
+                json!(branch_template.id)
+            );
+            assert_eq!(
+                branch.fields["content_template_version"],
+                json!(branch_template.version)
+            );
+            assert_eq!(workspace.record(target).unwrap().scope_id, Some(source));
+            assert_eq!(workspace.record(topic).unwrap().scope_id, Some(target));
+            assert_eq!(workspace.record(evaluation).unwrap(), original_evaluation);
+            assert_eq!(
+                workspace.evaluation_score(evaluation).unwrap().score,
+                Some(8.0)
+            );
+            let converted_edge = workspace.record(archived_edge).unwrap();
+            assert_eq!(converted_edge.fields["relation_type"], "secondary_category");
+            assert_eq!(converted_edge.fields["note"], "归档方向关联");
+            let removed = workspace.record(conflicting_edge).unwrap();
+            let restore = json!({"operations":[{"action":"restore","id":removed.id,"expect_revision":removed.revision}]});
+            assert_eq!(
+                workspace
+                    .apply_batch(Uuid::new_v4(), restore)
+                    .unwrap_err()
+                    .code,
+                "INVALID_RELATION"
+            );
+            assert_eq!(workspace.record(removed.id).unwrap(), removed);
+            let cycle = json!({"operations":[{"action":"move","id":parent_branch,"expect_revision":workspace.record(parent_branch).unwrap().revision,"parent_id":child_branch}]});
+            assert_eq!(
+                workspace.preview_batch(cycle).unwrap_err().code,
+                "TREE_CYCLE"
+            );
+            let invalid_parent = json!({"operations":[{"action":"move","id":topic,"expect_revision":workspace.record(topic).unwrap().revision,"parent_id":source}]});
+            assert_eq!(
+                workspace.preview_batch(invalid_parent).unwrap_err().code,
+                "INVALID_PARENT"
+            );
+            assert!(workspace.doctor().unwrap().healthy);
+        }
+    }
+}

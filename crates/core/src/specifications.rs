@@ -100,11 +100,20 @@ pub(crate) fn initialize(workspace: &Workspace) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn task_schemas() -> impl Iterator<Item = (&'static str, &'static str)> {
-    SCHEMAS.iter().map(|(name, bytes)| {
-        (
-            *name,
-            std::str::from_utf8(bytes).expect("bundled schema UTF-8"),
+pub(crate) fn task_specifications() -> impl Iterator<Item = (String, &'static str)> {
+    SCHEMAS
+        .iter()
+        .map(|(name, bytes)| (name.to_string(), *bytes))
+        .chain(
+            EXAMPLES
+                .iter()
+                .filter(|(name, _)| name.starts_with("最小方向包示例/"))
+                .map(|(name, bytes)| (format!("examples/{name}"), *bytes)),
         )
-    })
+        .map(|(name, bytes)| {
+            (
+                name,
+                std::str::from_utf8(bytes).expect("bundled specification UTF-8"),
+            )
+        })
 }

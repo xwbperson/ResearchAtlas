@@ -17,17 +17,27 @@ fn result_package(
     actual_direction: Uuid,
     title: &str,
 ) {
+    task_result(
+        path,
+        workspace,
+        task,
+        "direction",
+        json!([{"id":root}]),
+        json!([
+            {"record_key":"candidate","kind":"topic","op":"create","fields":{"title":title,"direction":{"id":actual_direction}}}
+        ]),
+    );
+}
+
+fn task_result(path: &Path, workspace: Uuid, task: Uuid, kind: &str, roots: Value, records: Value) {
     std::fs::create_dir(path).unwrap();
     let manifest = json!({
         "format":"research-topic-package", "schema_version":"1.0",
-        "package_id":Uuid::new_v4(), "package_type":"direction", "title":"选题返回",
+        "package_id":Uuid::new_v4(), "package_type":kind, "title":"调研结果",
         "created_at":"2026-11-26T00:00:00Z", "source":{"kind":"ai","task_id":task},
-        "source_workspace_id":workspace, "roots":[{"id":root}],
+        "source_workspace_id":workspace, "roots":roots,
         "target_hint":null, "records_file":"records.json", "omitted":[],
     });
-    let records = json!({"records":[
-        {"record_key":"candidate","kind":"topic","op":"create","fields":{"title":title,"direction":{"id":actual_direction}}}
-    ]});
     std::fs::write(
         path.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -35,9 +45,286 @@ fn result_package(
     .unwrap();
     std::fs::write(
         path.join("records.json"),
-        serde_json::to_vec_pretty(&records).unwrap(),
+        serde_json::to_vec_pretty(&json!({"records":records})).unwrap(),
     )
     .unwrap();
+}
+
+fn assert_import_rejected(workspace: &Workspace, options: ImportRequest, error: &str) {
+    use sha2::{Digest, Sha256};
+    let before = workspace.info().unwrap();
+    assert_eq!(
+        workspace.preview_import(options.clone()).unwrap_err().code,
+        error
+    );
+    let source = workspace
+        .inspect_package(&options.path, &options.limits)
+        .unwrap();
+    let matched_plan = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&json!([
+                before.workspace_id,
+                before.workspace_revision,
+                source["fingerprint"],
+                options
+            ]))
+            .unwrap()
+        )
+    );
+    let operation = Uuid::new_v4();
+    assert_eq!(
+        workspace
+            .apply_import(operation, options, matched_plan)
+            .unwrap_err()
+            .code,
+        error
+    );
+    assert_eq!(workspace.info().unwrap(), before);
+    assert!(workspace.operation_status(operation).unwrap().is_none());
+}
+
+#[test]
+fn a_task_evaluation_checks_the_exact_template_and_its_embedded_reference_endpoints() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("评分任务验收"), "评分任务").unwrap();
+    let target = Uuid::new_v4();
+    let allowed = Uuid::new_v4();
+    let unrelated = Uuid::new_v4();
+    direction(&ws, target, "目标方向");
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"reference","id":allowed,"fields":{"type":"article","title":"授权依据"}},
+        {"action":"create","kind":"reference","id":unrelated,"fields":{"type":"article","title":"无关的已有依据"}}
+    ]})).unwrap();
+    let task = ws
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({
+                "target_id":target,"include_evaluations":true,"read_only_refs":[allowed]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let template = ws
+        .templates()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == "score" && item.applicable_to == ["direction"])
+        .unwrap();
+    let dimensions = &template.definition["dimensions"];
+    let row = |name: &str, template_id: Uuid, version: u32, reference_id: Uuid| {
+        let path = temp.path().join(name);
+        task_result(
+            &path,
+            task.payload.workspace_id,
+            task.payload.task_id,
+            "direction",
+            json!([{"id":target}]),
+            json!([
+                {"record_key":"score","op":"create","kind":"evaluation","fields":{
+                    "owner":{"id":target},"owner_type":"category","owner_role_at_evaluation":"direction",
+                    "template_snapshot":{"template_id":template_id,"version":version,"title":template.title,"dimensions":dimensions},
+                    "scores":[{"dimension_key":dimensions[0]["key"],"value":dimensions[0]["min"],"evidence_refs":[{"id":reference_id}]}]
+                }}
+            ]),
+        );
+        request(json!({"path":path}))
+    };
+    assert_import_rejected(
+        &ws,
+        row("未授权依据", template.id, template.version, unrelated),
+        "TASK_SCOPE_VIOLATION",
+    );
+    assert_import_rejected(
+        &ws,
+        row("未授权模板", Uuid::new_v4(), template.version, allowed),
+        "TASK_SCOPE_VIOLATION",
+    );
+    assert_import_rejected(
+        &ws,
+        row("未授权模板版本", template.id, template.version + 1, allowed),
+        "TASK_SCOPE_VIOLATION",
+    );
+    let good = row("合法的候选评估", template.id, template.version, allowed);
+    let preview = ws.preview_import(good.clone()).unwrap();
+    let accepted = ws
+        .apply_import(
+            Uuid::new_v4(),
+            good,
+            preview["plan"].as_str().unwrap().to_owned(),
+        )
+        .unwrap();
+    assert_eq!(accepted["changed"], true);
+    let candidate: Uuid =
+        serde_json::from_value(accepted["data"]["report"]["records"][0]["target"]["id"].clone())
+            .unwrap();
+    assert_eq!(
+        ws.record(candidate).unwrap().fields["scores"][0]["evidence_reference_ids"],
+        json!([allowed])
+    );
+    assert!(
+        ws.record(target)
+            .unwrap()
+            .fields
+            .get("current_evaluation_id")
+            .is_none_or(Value::is_null)
+    );
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
+fn original_task_checks_the_actual_plan_and_uses_its_saved_section_baseline() {
+    use research_core::{Kind, RecordQuery};
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("授权计划"), "计划范围验收").unwrap();
+    let target = Uuid::new_v4();
+    let elsewhere = Uuid::new_v4();
+    let shared = Uuid::new_v4();
+    direction(&ws, target, "原任务方向");
+    direction(&ws, elsewhere, "范围外方向");
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[{"action":"create","kind":"reference","id":shared,
+        "fields":{"title":"共享文献","doi":"10.0000/scope","type":"article","verification_status":"verified","abstract":"已核验的本地摘录"}}]})).unwrap();
+    let original_shared = ws.record(shared).unwrap();
+    let frontier = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(target),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["key"] == "frontier")
+        .unwrap();
+    let task = ws
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({"target_id":target,"create_topics":true,
+        "include_references":true,"read_only_refs":[shared],"update_sections":[frontier.id]}))
+            .unwrap(),
+        )
+        .unwrap();
+    let task_id = task.payload.task_id;
+    let workspace_id = task.payload.workspace_id;
+    let content = serde_json::to_value(&task.payload).unwrap();
+    assert_eq!(
+        content["baseline"][frontier.id.to_string()]["body_hash"],
+        json!(frontier.body_hash)
+    );
+
+    let mixed = temp.path().join("合法与越界选题混合");
+    task_result(
+        &mixed,
+        workspace_id,
+        task_id,
+        "direction",
+        json!([{"id":target}]),
+        json!([
+            {"record_key":"legal","kind":"topic","op":"create","fields":{"title":"合法选题","direction":{"id":target}}},
+            {"record_key":"out_of_scope","kind":"topic","op":"create","fields":{"title":"越界选题","direction":{"id":elsewhere}}}
+        ]),
+    );
+    assert_import_rejected(&ws, request(json!({"path":mixed})), "TASK_SCOPE_VIOLATION");
+    let narrowed = request(json!({"path":mixed,"skip_records":["out_of_scope"]}));
+    let plan = ws.preview_import(narrowed.clone()).unwrap();
+    let returned = Uuid::new_v4();
+    ws.apply_import(
+        returned,
+        narrowed,
+        plan["plan"].as_str().unwrap().to_owned(),
+    )
+    .unwrap();
+    assert_eq!(ws.info().unwrap().topic_count, 1);
+
+    let new_link = temp.path().join("篡改外部映射");
+    task_result(
+        &new_link,
+        workspace_id,
+        task_id,
+        "selection",
+        json!([{"id":target}]),
+        json!([
+            {"record_key":"relation","kind":"relation","op":"create","fields":{"from":{"id":target},"from_type":"category",
+                "to":{"id":shared},"to_type":"reference","relation_type":"reference_link"}}
+        ]),
+    );
+    assert_import_rejected(
+        &ws,
+        request(json!({"path":new_link,"external_map":{(target.to_string()):elsewhere}})),
+        "TASK_SCOPE_VIOLATION",
+    );
+
+    let override_paper = temp.path().join("共享文献快照覆盖");
+    task_result(
+        &override_paper,
+        workspace_id,
+        task_id,
+        "selection",
+        json!([{"id":target},{"local":"paper"}]),
+        json!([
+            {"record_key":"paper","id":shared,"kind":"reference","op":"snapshot","fields":{"type":"article","title":"共享文献",
+                "abstract":"拟覆盖的外部摘录","content_template":{"template":{"id":original_shared.fields["content_template_id"]},
+                    "version":original_shared.fields["content_template_version"]},"sections_complete":true}}
+        ]),
+    );
+    assert_import_rejected(
+        &ws,
+        request(json!({"path":override_paper,"snapshot_fields":{"paper":["abstract"]}})),
+        "TASK_SCOPE_VIOLATION",
+    );
+    assert_eq!(ws.record(shared).unwrap(), original_shared);
+
+    let update = |name: &str, revision: i64, hash: Value, body: &str| {
+        let path = temp.path().join(name);
+        task_result(
+            &path,
+            workspace_id,
+            task_id,
+            "update",
+            json!([{"id":target},{"local":"frontier"}]),
+            json!([
+                {"record_key":"frontier","id":frontier.id,"kind":"section","op":"update","expect_revision":revision,"expect_body_hash":hash,
+                    "fields":{"body_file":"frontier.md","content_status":"organized"}}
+            ]),
+        );
+        std::fs::write(path.join("frontier.md"), body).unwrap();
+        request(json!({"path":path}))
+    };
+    let first = update(
+        "原始授权更新",
+        frontier.revision,
+        json!(frontier.body_hash),
+        "原任务授权的正文",
+    );
+    let preview = ws.preview_import(first.clone()).unwrap();
+    let update_receipt = Uuid::new_v4();
+    ws.apply_import(
+        update_receipt,
+        first,
+        preview["plan"].as_str().unwrap().to_owned(),
+    )
+    .unwrap();
+    let updated = ws.markdown(frontier.id).unwrap();
+    let newer = update(
+        "伪装成新基线",
+        updated.record.revision,
+        json!(updated.record.body_hash),
+        "不可刷新任务原基线",
+    );
+    assert_import_rejected(&ws, newer, "REVISION_CONFLICT");
+    assert_eq!(ws.markdown(frontier.id).unwrap().body, updated.body);
+    let backup = temp.path().join("保留任务回执.zip");
+    ws.backup(&backup).unwrap();
+    let reopened = Workspace::restore_backup(&backup, &temp.path().join("原身份恢复")).unwrap();
+    let record = reopened.research_task(task_id).unwrap();
+    assert_eq!(record.status, "open");
+    assert!(record.returns.contains(&returned) && record.returns.contains(&update_receipt));
+    let clone = ws.clone_to(&temp.path().join("不继承授权")).unwrap();
+    assert_eq!(
+        clone.research_task(task_id).unwrap_err().code,
+        "TASK_NOT_FOUND"
+    );
+    assert!(ws.doctor().unwrap().healthy);
 }
 
 fn request(value: Value) -> ImportRequest {
@@ -268,5 +555,39 @@ fn authorizes_topic_returns_after_restart_and_rejects_a_different_destination() 
         )
         .unwrap();
     assert_eq!(replay, first_result);
+    assert_eq!(workspace.info().unwrap().topic_count, 2);
+
+    let cancelled_task = workspace
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({
+                "target_id":allowed,"create_topics":true,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let cancelled_id = cancelled_task.payload.task_id;
+    let cancelled = temporary.path().join("已取消任务结果");
+    result_package(
+        &cancelled,
+        workspace_id,
+        cancelled_id,
+        allowed,
+        allowed,
+        "已取消时不得写入",
+    );
+    workspace.close_task(cancelled_id, true).unwrap();
+    assert_import_rejected(
+        &workspace,
+        request(json!({"path":cancelled})),
+        "TASK_CLOSED",
+    );
+    assert!(
+        workspace
+            .research_task(cancelled_id)
+            .unwrap()
+            .returns
+            .is_empty()
+    );
     assert_eq!(workspace.info().unwrap().topic_count, 2);
 }

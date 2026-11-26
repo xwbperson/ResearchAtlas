@@ -85,6 +85,10 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
 }) {
   const role = field(target, "role", target.kind);
   const [sections, setSections] = useState<Item[]>([]);
+  const [materials, setMaterials] = useState<Item[]>([]);
+  const taskTypes = role === "topic" ? ["具体选题调研", "研究方案与创新点分析", "补充文献", "重新评估"] :
+    role === "branch" ? ["科研方向探索", "领域文献调研"] : ["方向调研", "具体选题挖掘", "方向前沿更新", "补充文献", "重新评估"];
+  const [taskType, setTaskType] = useState(taskTypes[0]);
   const [options, setOptions] = useState({
     create_topics: role === "direction", create_directions: role === "branch",
     topic_markdown: false, include_references: false, include_resources: false, include_evaluations: false, include_constraints: false,
@@ -92,6 +96,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const [limit, setLimit] = useState("5");
   const [authorizedSections, setAuthorizedSections] = useState<string[]>([]);
   const [providedSections, setProvidedSections] = useState<string[]>([]);
+  const [providedMaterials, setProvidedMaterials] = useState<string[]>([]);
   const [task, setTask] = useState<ResearchTask | null>(null);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
@@ -105,6 +110,14 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       if (active) setSections(page.items.filter(item => item.fields.personal !== true)
         .sort((left, right) => Number(left.fields.sort_order ?? 0) - Number(right.fields.sort_order ?? 0)));
     }).catch(error => { if (active) setFailure(errorText(error)); });
+    void request<List<Item>>(token, "relation list", { scope_id: target.id, limit: 1000 }).then(page => {
+      const ids = new Set(page.items.filter(link => ["reference_link", "resource_link"].includes(field(link, "relation_type")))
+        .map(link => field(link, "to_id")));
+      return Promise.all([...ids].map(id => request<Item>(token, "record get", { id })));
+    }).then(items => {
+      if (active) setMaterials(items.filter(item => item.deleted_at === null)
+        .sort((left, right) => label(left).localeCompare(label(right))));
+    }).catch(error => { if (active) setFailure(errorText(error)); });
     return () => { active = false; };
   }, [target.id, task, token]);
   async function create() {
@@ -115,8 +128,9 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
     }
     try {
       const result = await request<ResearchTask>(token, "task create", {
-        ...options, target_id: target.id, task_type: (role === "topic" ? "具体选题调研" : "方向调研"),
+        ...options, target_id: target.id, task_type: taskType,
         topic_limit: max, update_sections: authorizedSections, context_sections: providedSections,
+        read_only_refs: providedMaterials,
       });
       setTask(result); onChanged();
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
@@ -135,6 +149,9 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       <textarea className="prompt-preview" value={task.prompt} readOnly aria-label="调研任务提示词"/>
       {task.output_path && <p className="output-result">{task.output_path}</p>}
     </> : <>
+      <label>任务类型<select value={taskType} onChange={event => setTaskType(event.target.value)}>
+        {taskTypes.map(type => <option key={type}>{type}</option>)}
+      </select></label>
       <div className="export-options">
         {([
           ["create_directions", "新增下属方向", role === "branch"],
@@ -159,6 +176,10 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
           <label className="check-field"><input type="checkbox" checked={providedSections.includes(item.id)}
             onChange={event => setProvidedSections(current => chooseId(current,item.id,event.target.checked))}/>附上正文</label>
         </div>)}</div>
+      </details>}
+      {!!materials.length && <details className="task-sections"><summary>附上现有关联的文献与资源</summary>
+        {materials.map(item => <label key={item.id} className="check-field"><input type="checkbox" checked={providedMaterials.includes(item.id)}
+          onChange={event => setProvidedMaterials(current => chooseId(current, item.id, event.target.checked))}/>{label(item)}</label>)}
       </details>}
     </>}
     {busy && <p role="status" className="quiet-note">{busy}</p>}

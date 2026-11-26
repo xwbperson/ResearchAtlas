@@ -3,6 +3,118 @@ use serde_json::json;
 use uuid::Uuid;
 
 #[test]
+fn two_workspaces_keep_drafts_assets_templates_and_tasks_bound_to_their_origin() {
+    use research_core::{AttachmentAdd, Draft, Kind, RecordQuery};
+    use std::fs;
+    let temporary = tempfile::tempdir().unwrap();
+    let owner = Uuid::new_v4();
+    let template_id = Uuid::new_v4();
+    let prepare = |name: &str, section_title: &str| {
+        let workspace = Workspace::create(temporary.path().join(name), name).unwrap();
+        let template =
+            serde_json::from_value(json!({"id":template_id,"version":1,"kind":"content",
+            "title":name,"applicable_to":["direction"],"definition":{"sections":[
+                {"key":"overview","title":section_title,"tracked":true,"personal":false}
+            ]}}))
+            .unwrap();
+        workspace
+            .create_template_version(Uuid::new_v4(), template)
+            .unwrap();
+        workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"create","kind":"category","id":owner,
+            "fields":{"role":"direction","title":name,"content_template_id":template_id,"content_template_version":1}}]})).unwrap();
+        let section = workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Section),
+                scope_id: Some(owner),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0);
+        let attachment_file = temporary.path().join(format!("{name}.txt"));
+        fs::write(&attachment_file, name).unwrap();
+        workspace
+            .add_attachments(
+                Uuid::new_v4(),
+                AttachmentAdd {
+                    paths: vec![attachment_file],
+                    owner_id: Some(owner),
+                    expect_revision: None,
+                    folder_id: None,
+                },
+            )
+            .unwrap();
+        let attachment = workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Attachment),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0);
+        (workspace, section, attachment)
+    };
+    let (first, first_section, first_attachment) = prepare("工作区甲", "甲的板块");
+    let (second, second_section, second_attachment) = prepare("工作区乙", "乙的板块");
+    assert_eq!(first_section.id, second_section.id);
+    assert_ne!(
+        first.info().unwrap().workspace_id,
+        second.info().unwrap().workspace_id
+    );
+    let draft = first
+        .save_draft(Draft {
+            id: first_section.id,
+            body: "仅在甲的未发布内容".into(),
+            base_revision: first_section.revision,
+            base_hash: first_section.body_hash,
+            saved_at: String::new(),
+        })
+        .unwrap();
+    let options = serde_json::from_value(json!({"target_id":owner,"create_topics":true})).unwrap();
+    let task = first.register_task(Uuid::new_v4(), options).unwrap();
+    let in_flight = first.clone();
+    drop(first);
+    let active = Workspace::open(second.root()).unwrap();
+    assert_eq!(active.record(owner).unwrap().title(), "工作区乙");
+    assert_eq!(
+        active.markdown(second_section.id).unwrap().record.title(),
+        "乙的板块"
+    );
+    assert!(active.draft(second_section.id).unwrap().is_none());
+    assert_eq!(
+        active.research_task(task.payload.task_id).unwrap_err().code,
+        "TASK_NOT_FOUND"
+    );
+    let delayed_archive = temporary.path().join("甲工作区延后导出的任务.zip");
+    in_flight
+        .export_task(task.payload.task_id, &delayed_archive)
+        .unwrap();
+    assert!(delayed_archive.exists());
+    let reopen = Workspace::open(in_flight.root()).unwrap();
+    assert_eq!(reopen.draft(first_section.id).unwrap(), Some(draft));
+    assert_eq!(
+        reopen.markdown(first_section.id).unwrap().record.title(),
+        "甲的板块"
+    );
+    assert_eq!(
+        reopen
+            .research_task(task.payload.task_id)
+            .unwrap()
+            .output_status,
+        "exported"
+    );
+    for (workspace, attachment, name) in [
+        (reopen, first_attachment, "工作区甲"),
+        (active, second_attachment, "工作区乙"),
+    ] {
+        let path = temporary.path().join(format!("另存{name}.txt"));
+        workspace.export_attachment(attachment.id, &path).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), name);
+        assert!(workspace.doctor().unwrap().healthy);
+    }
+}
+
+#[test]
 fn creates_an_empty_portable_workspace_with_builtin_templates() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("研究调研 工作区");
@@ -95,9 +207,32 @@ fn markdown_roundtrip_indexes_chinese_and_keeps_external_edits_on_conflict() {
     let path = temporary.path().join("内容保存");
     let workspace = Workspace::create(&path, "个人研究").unwrap();
     let direction = Uuid::new_v4();
+    let reference = Uuid::new_v4();
     workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
-        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"无线感知"}}
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"无线感知","keywords":["协同探测"]}},
+        {"action":"create","kind":"reference","id":reference,"fields":{"type":"article","title":"信号检测文献"}}
     ]})).unwrap();
+    let attachment_file = temporary.path().join("测量结果.txt");
+    std::fs::write(&attachment_file, "合成测量值").unwrap();
+    workspace
+        .add_attachments(
+            Uuid::new_v4(),
+            research_core::AttachmentAdd {
+                paths: vec![attachment_file],
+                owner_id: Some(direction),
+                expect_revision: None,
+                folder_id: None,
+            },
+        )
+        .unwrap();
+    let attachment = workspace
+        .list_records(research_core::RecordQuery {
+            kind: Some(research_core::Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
     let section = workspace
         .list_records(research_core::RecordQuery {
             kind: Some(research_core::Kind::Section),
@@ -123,6 +258,16 @@ fn markdown_roundtrip_indexes_chinese_and_keeps_external_edits_on_conflict() {
         .unwrap();
     let saved = workspace.markdown(section.id).unwrap();
     assert_eq!(saved.body.as_deref(), Some(body));
+    let editor_text = "界面中的旧草稿";
+    let draft = workspace
+        .save_draft(research_core::Draft {
+            id: section.id,
+            body: editor_text.into(),
+            base_revision: saved.record.revision,
+            base_hash: saved.record.body_hash.clone(),
+            saved_at: String::new(),
+        })
+        .unwrap();
     let hits = workspace
         .search(research_core::SearchQuery {
             query: "证据".into(),
@@ -136,11 +281,7 @@ fn markdown_roundtrip_indexes_chinese_and_keeps_external_edits_on_conflict() {
     let error = workspace
         .apply_batch(
             Uuid::new_v4(),
-            request(
-                saved.record.revision,
-                &saved.record.body_hash,
-                "界面中的旧草稿",
-            ),
+            request(saved.record.revision, &saved.record.body_hash, editor_text),
         )
         .unwrap_err();
     assert_eq!(error.code, "BODY_CONFLICT");
@@ -154,6 +295,7 @@ fn markdown_roundtrip_indexes_chinese_and_keeps_external_edits_on_conflict() {
     );
     drop(workspace);
     let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.draft(section.id).unwrap(), Some(draft));
     assert_eq!(
         reopened.markdown(section.id).unwrap().body.as_deref(),
         Some(external)
@@ -165,6 +307,34 @@ fn markdown_roundtrip_indexes_chinese_and_keeps_external_edits_on_conflict() {
         })
         .unwrap();
     assert!(hits.items.iter().any(|hit| hit.record.id == section.id));
+    let find = |query: &str| {
+        reopened
+            .search(research_core::SearchQuery {
+                query: query.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+    };
+    for (query, id) in [
+        ("无线", direction),
+        ("协同", direction),
+        ("信号检测", reference),
+        ("测量结果", attachment.id),
+    ] {
+        let items = find(query);
+        let hit = items.iter().find(|hit| hit.record.id == id).unwrap();
+        assert_eq!(
+            hit.path.last().map(String::as_str),
+            Some(hit.record.title())
+        );
+    }
+    let mut remove = json!({"operations":[{"action":"delete","id":reference,"expect_revision":reopened.record(reference).unwrap().revision}]});
+    let preview = reopened.preview_batch(remove.clone()).unwrap();
+    remove["expect_workspace_revision"] = preview["workspace_revision"].clone();
+    remove["operations"][0]["confirmed"] = json!(true);
+    reopened.apply_batch(Uuid::new_v4(), remove).unwrap();
+    assert!(find("信号检测").is_empty());
 }
 
 #[test]
