@@ -26,9 +26,22 @@ pub enum ExportFormat {
     Zip,
     Directory,
     Markdown,
+    MarkdownObjects,
+    MarkdownSections,
     Html,
     Json,
     Csv,
+}
+
+impl ExportFormat {
+    fn is_split_markdown(self) -> bool {
+        matches!(self, Self::MarkdownObjects | Self::MarkdownSections)
+    }
+
+    fn is_reading_output(self) -> bool {
+        self.is_split_markdown()
+            || matches!(self, Self::Markdown | Self::Html | Self::Json | Self::Csv)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -159,6 +172,15 @@ struct ReportRecord {
 
 impl Workspace {
     pub fn preview_export(&self, scope: ExportScope, limits: PackageLimits) -> Result<Value> {
+        self.preview_export_format(ExportFormat::Zip, scope, limits)
+    }
+
+    pub fn preview_export_format(
+        &self,
+        format: ExportFormat,
+        scope: ExportScope,
+        limits: PackageLimits,
+    ) -> Result<Value> {
         self.read(|db, manifest| {
             let data = gather(
                 self,
@@ -166,8 +188,12 @@ impl Workspace {
                 manifest.workspace_id,
                 &manifest.name,
                 &scope,
-                false,
+                format.is_split_markdown(),
             )?;
+            if format.is_split_markdown() {
+                let report = markdown_directory(data, format, &limits)?;
+                return Ok(report.details);
+            }
             let (_, preview) = package_contents(data, &limits)?;
             Ok(json!(preview))
         })
@@ -176,8 +202,19 @@ impl Workspace {
     pub fn export_data(&self, request: ExportRequest) -> Result<Value> {
         let output = outside_workspace(self, &request.path)?;
         self.read(|db, workspace| {
-            let reader_output = matches!(request.format, ExportFormat::Markdown | ExportFormat::Html | ExportFormat::Json | ExportFormat::Csv);
+            let reader_output = request.format.is_reading_output();
             let data = gather(self, db, workspace.workspace_id, &workspace.name, &request.scope, reader_output)?;
+            if request.format.is_split_markdown() {
+                let report = markdown_directory(data, request.format, &request.limits)?;
+                write_bundle(&report.entries, &output, true, report.bytes)?;
+                let mut details = report.details;
+                details["path"] = json!(output);
+                details["index_path"] = json!(output.join("index.md"));
+                if details["attachment_files"].as_u64().is_some_and(|count| count > 0) {
+                    details["attachment_directory"] = json!(output.join("assets"));
+                }
+                return Ok(details);
+            }
             if matches!(request.format, ExportFormat::Markdown | ExportFormat::Html) {
                 return export_reading_report(data, &output, request.format);
             }
@@ -1109,8 +1146,6 @@ fn export_reading_report(
     output: &Path,
     format: ExportFormat,
 ) -> Result<Value> {
-    let mut filenames = BTreeMap::new();
-    let mut links = HashMap::new();
     let companion_name = match format {
         ExportFormat::Html => output.file_name(),
         _ => output.file_stem(),
@@ -1119,6 +1154,31 @@ fn export_reading_report(
     .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "报告需要合法文件名"))?;
     let companion = output.with_file_name(format!("{companion_name}.assets"));
     let companion_uri = uri_segment(&format!("{companion_name}.assets"));
+    let (assets, links) = take_report_assets(&mut data, &companion_uri)?;
+    let report = match format {
+        ExportFormat::Html => html_report(&data, &links)?,
+        _ => markdown_report(&data, &links)?,
+    };
+    let entry = BundleEntry::bytes("report", report.into_bytes());
+    let companion = (!assets.is_empty()).then_some(companion);
+    write_report(
+        &entry,
+        output,
+        companion.as_deref().map(|path| (path, assets.as_slice())),
+    )?;
+    Ok(
+        json!({"path": output, "format": format, "size_bytes": entry.size,
+        "sha256": entry.sha256, "records": data.included.len(), "omitted": data.manifest.omitted,
+        "attachment_directory": companion, "attachment_files": assets.len()}),
+    )
+}
+
+fn take_report_assets(
+    data: &mut ExportData,
+    uri_base: &str,
+) -> Result<(Vec<BundleEntry>, HashMap<Uuid, String>)> {
+    let mut filenames = BTreeMap::new();
+    let mut links = HashMap::new();
     for row in &data.report {
         let record = &row.record;
         if record.kind != Kind::Attachment {
@@ -1143,13 +1203,8 @@ fn export_reading_report(
                 |ext| format!("{hash}.{}", ext.to_ascii_lowercase()),
             )
         });
-        links.insert(record.id, format!("{companion_uri}/{filename}"));
+        links.insert(record.id, format!("{uri_base}/{filename}"));
     }
-    let report = match format {
-        ExportFormat::Html => html_report(&data, &links)?,
-        _ => markdown_report(&data, &links)?,
-    };
-    let entry = BundleEntry::bytes("report", report.into_bytes());
     let assets = filenames
         .into_iter()
         .map(|(hash, filename)| {
@@ -1161,17 +1216,106 @@ fn export_reading_report(
             Ok(entry)
         })
         .collect::<Result<Vec<_>>>()?;
-    let companion = (!assets.is_empty()).then_some(companion);
-    write_report(
-        &entry,
-        output,
-        companion.as_deref().map(|path| (path, assets.as_slice())),
-    )?;
-    Ok(
-        json!({"path": output, "format": format, "size_bytes": entry.size,
-        "sha256": entry.sha256, "records": data.included.len(), "omitted": data.manifest.omitted,
-        "attachment_directory": companion, "attachment_files": assets.len()}),
-    )
+    Ok((assets, links))
+}
+
+struct MarkdownDirectory {
+    entries: Vec<BundleEntry>,
+    details: Value,
+    bytes: u64,
+}
+
+fn markdown_directory(
+    mut data: ExportData,
+    format: ExportFormat,
+    limits: &PackageLimits,
+) -> Result<MarkdownDirectory> {
+    let (mut entries, asset_links) = take_report_assets(&mut data, "../assets")?;
+    let attachment_files = entries.len();
+    for entry in &mut entries {
+        entry.path = format!("assets/{}", entry.path);
+    }
+    let records = data
+        .report
+        .iter()
+        .map(|row| (row.record.id, &row.record))
+        .collect();
+    let ordered = ordered_report_rows(&data);
+    let visible: HashMap<_, _> = ordered.iter().map(|row| (row.record.id, *row)).collect();
+    let mut groups: BTreeMap<Uuid, Vec<&ReportRecord>> = BTreeMap::new();
+    for row in ordered {
+        let record = &row.record;
+        let group_id = if format == ExportFormat::MarkdownObjects && record.kind == Kind::Section {
+            record
+                .scope_id
+                .filter(|owner| visible.contains_key(owner))
+                .unwrap_or(record.id)
+        } else {
+            record.id
+        };
+        groups.entry(group_id).or_default().push(row);
+    }
+    let name = |id: Uuid| format!("{}-{id}.md", visible[&id].record.kind.name());
+    let mut page_links = HashMap::new();
+    for (&id, rows) in &groups {
+        let filename = name(id);
+        for row in rows {
+            page_links.insert(row.record.id, filename.clone());
+        }
+    }
+
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_cached_key(|(id, _)| (visible[id].path.clone(), *id));
+    let mut index = format!("# {}\n\n", markdown_label(&data.manifest.title));
+    let report_files = groups.len() + 1;
+    if groups.is_empty() {
+        index.push_str("当前选区没有可阅读条目。\n");
+    }
+    for (id, rows) in groups {
+        let title = markdown_label(&visible[&id].path);
+        let path = format!("pages/{}", name(id));
+        index.push_str(&format!("- [{title}](<{path}>)\n"));
+        let mut page = format!("# {title}\n\n[返回目录](<../index.md>)\n\n");
+        for row in rows {
+            if row.record.id != id {
+                page.push_str(&format!("## {}\n\n", markdown_label(row.record.title())));
+            }
+            page.push_str(&report_row_content(
+                row,
+                &records,
+                &asset_links,
+                Some(&page_links),
+                data.evaluation_details,
+            )?);
+        }
+        entries.push(BundleEntry::bytes(path, page.into_bytes()));
+    }
+    entries.push(BundleEntry::bytes("index.md", index.into_bytes()));
+    let (entry_count, bytes) = preflight(&entries, limits)?;
+    Ok(MarkdownDirectory {
+        details: json!({
+            "format":format, "records":data.included.len(), "entries":entry_count,
+            "report_files":report_files, "attachment_files":attachment_files, "bytes":bytes,
+            "omitted":data.manifest.omitted, "includes_personal_notes":data.personal,
+        }),
+        entries,
+        bytes,
+    })
+}
+
+fn markdown_label(text: &str) -> String {
+    let mut result = String::new();
+    for character in text.chars() {
+        match character {
+            '\r' | '\n' => result.push(' '),
+            '\\' | '[' | ']' | '<' | '>' | '*' | '_' | '`' => {
+                result.push('\\');
+                result.push(character);
+            }
+            _ => result.push(character),
+        }
+    }
+    result
 }
 
 fn uri_segment(name: &str) -> String {
@@ -1224,6 +1368,7 @@ fn markdown_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<S
             row,
             &records,
             links,
+            None,
             data.evaluation_details,
         )?);
     }
@@ -1242,7 +1387,7 @@ fn html_report(data: &ExportData, links: &HashMap<Uuid, String>) -> Result<Strin
             Ok(HtmlSection {
                 id: format!("{}-{}", row.record.kind.name(), row.record.id),
                 title: &row.path,
-                markdown: report_row_content(row, &records, links, data.evaluation_details)?,
+                markdown: report_row_content(row, &records, links, None, data.evaluation_details)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1257,6 +1402,7 @@ fn report_row_content(
     row: &ReportRecord,
     records: &HashMap<Uuid, &Record>,
     links: &HashMap<Uuid, String>,
+    page_links: Option<&HashMap<Uuid, String>>,
     include_evaluation_details: bool,
 ) -> Result<String> {
     let mut text = String::new();
@@ -1307,6 +1453,7 @@ fn report_row_content(
             body.trim_start_matches('\u{feff}'),
             records,
             links,
+            page_links,
         ));
         text.push_str("\n\n");
     }
@@ -1317,6 +1464,7 @@ fn report_body(
     body: &str,
     records: &HashMap<Uuid, &Record>,
     assets: &HashMap<Uuid, String>,
+    pages: Option<&HashMap<Uuid, String>>,
 ) -> String {
     let mut text = String::with_capacity(body.len());
     let mut start = 0;
@@ -1335,6 +1483,7 @@ fn report_body(
             };
         let uri = assets
             .get(&id)
+            .or_else(|| pages.and_then(|pages| pages.get(&id)))
             .cloned()
             .unwrap_or_else(|| format!("#{}-{id}", target.kind.name()));
         let prefix = &body[..scheme_start];

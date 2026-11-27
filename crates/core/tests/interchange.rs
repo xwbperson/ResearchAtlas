@@ -518,6 +518,154 @@ fn reading_reports_keep_markdown_and_export_relative_verified_attachments() {
 }
 
 #[test]
+fn split_markdown_reports_group_pages_and_keep_relative_links_after_moving() {
+    use std::fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "多文件报告").unwrap();
+    apply(
+        &workspace,
+        ImportRequest {
+            path: fixture("方向快照往返示例"),
+            adopt_current_evaluation: true,
+            adopt_content_template: true,
+            ..Default::default()
+        },
+    );
+    let first = |kind| {
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(kind),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let direction = first(Kind::Category);
+    let reference = first(Kind::Reference);
+    let attachment = first(Kind::Attachment);
+    let sections = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let overview = sections
+        .iter()
+        .find(|item| item.fields["key"] == "overview")
+        .unwrap();
+    let frontier = sections
+        .iter()
+        .find(|item| item.fields["key"] == "frontier")
+        .unwrap();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":overview.id,"expect_revision":overview.revision,"expect_body_hash":overview.body_hash,
+         "body":format!("公开概述内容\n\n[材料](attachment:{})\n\n<ref:{}>",attachment.id,reference.id)},
+        {"action":"update","id":frontier.id,"expect_revision":frontier.revision,"expect_body_hash":frontier.body_hash,"body":"公开前沿内容"},
+        {"action":"create","kind":"section","fields":{"owner_id":direction.id,"owner_type":"category",
+         "title":"导出筛选测试","key":"private_runtime","personal":true},"body":"私人正文不应出现在报告中"}
+    ]})).unwrap();
+    let revision = workspace.info().unwrap().workspace_revision;
+    let scope = ExportScope {
+        roots: vec![direction.id],
+        title: Some("中文 [目录]".into()),
+        ..Default::default()
+    };
+    for (format, path_name) in [
+        (ExportFormat::MarkdownObjects, "分对象报告"),
+        (ExportFormat::MarkdownSections, "分板块报告"),
+    ] {
+        let preview = workspace
+            .preview_export_format(format, scope.clone(), Default::default())
+            .unwrap();
+        let path = temporary.path().join(path_name);
+        let request = ExportRequest {
+            path: path.clone(),
+            format,
+            scope: scope.clone(),
+            limits: Default::default(),
+        };
+        let result = workspace.export_data(request.clone()).unwrap();
+        assert_eq!(result["report_files"], preview["report_files"]);
+        assert_eq!(result["bytes"], preview["bytes"]);
+        assert_eq!(result["attachment_files"], 1);
+        assert_eq!(
+            workspace.export_data(request).unwrap_err().code,
+            "OUTPUT_EXISTS"
+        );
+        let moved = temporary.path().join(format!("{path_name} 移动后"));
+        fs::rename(&path, &moved).unwrap();
+        let index = fs::read_to_string(moved.join("index.md")).unwrap();
+        assert!(index.contains(r"中文 \[目录\]"));
+        let pages = fs::read_dir(moved.join("pages"))
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(preview["report_files"], pages.len() + 1);
+        for page in &pages {
+            assert!(index.contains(&format!("<pages/{}>", page.file_name().to_string_lossy())));
+            let text = fs::read_to_string(page.path()).unwrap();
+            assert!(text.contains("[返回目录](<../index.md>)"));
+            assert!(!text.contains("私人正文不应出现在报告中"));
+        }
+        let object_page = moved.join(format!("pages/category-{}.md", direction.id));
+        let overview_page = moved.join(format!("pages/section-{}.md", overview.id));
+        let frontier_page = moved.join(format!("pages/section-{}.md", frontier.id));
+        let page = if format == ExportFormat::MarkdownObjects {
+            assert!(!overview_page.exists());
+            assert!(!frontier_page.exists());
+            assert!(
+                fs::read_to_string(&object_page)
+                    .unwrap()
+                    .contains("公开前沿内容")
+            );
+            object_page
+        } else {
+            assert!(
+                !fs::read_to_string(&object_page)
+                    .unwrap()
+                    .contains("公开概述内容")
+            );
+            assert!(
+                fs::read_to_string(&frontier_page)
+                    .unwrap()
+                    .contains("公开前沿内容")
+            );
+            overview_page
+        };
+        let text = fs::read_to_string(page).unwrap();
+        assert!(text.contains("公开概述内容"));
+        let reference_page = format!("reference-{}.md", reference.id);
+        assert!(text.contains(&format!("[文献](<{reference_page}>)")));
+        assert!(moved.join("pages").join(reference_page).is_file());
+        let assets = fs::read_dir(moved.join("assets"))
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(assets.len(), 1);
+        assert!(text.contains(&format!(
+            "[材料](../assets/{})",
+            assets[0].file_name().to_string_lossy()
+        )));
+        assert_eq!(
+            fs::read(assets[0].path()).unwrap(),
+            fs::read(fixture("方向快照往返示例").join("assets/example.txt")).unwrap()
+        );
+        let bytes: u64 = walkdir::WalkDir::new(&moved)
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.metadata().unwrap().len())
+            .sum();
+        assert_eq!(preview["bytes"], bytes);
+    }
+    assert_eq!(workspace.info().unwrap().workspace_revision, revision);
+}
+
+#[test]
 fn html_report_keeps_scoped_content_and_attachment_links_safe_and_portable() {
     use std::fs;
 

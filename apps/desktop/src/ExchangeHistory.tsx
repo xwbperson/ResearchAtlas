@@ -29,7 +29,9 @@ interface ImportDetails {
 type Receipt = ImportReceipt | ExportReceipt;
 type Mode = "imports" | "exports";
 const INTENTS: Record<string,string> = {"portable-create":"普通新增","task-return":"调研任务回写",exchange:"快照或更新"};
-const FORMATS: Record<string,string> = {zip:"ZIP 数据包",directory:"目录数据包",markdown:"Markdown",html:"HTML",csv:"CSV",json:"JSON",bibtex:"BibTeX",ris:"RIS"};
+const FORMATS: Record<string,string> = {zip:"ZIP 数据包",directory:"目录数据包",markdown:"Markdown",
+  markdown_objects:"Markdown 目录（按对象）",markdown_sections:"Markdown 目录（按板块）",
+  html:"HTML",csv:"CSV",json:"JSON",bibtex:"BibTeX",ris:"RIS"};
 
 function loadPage(token: string, mode: Mode, before: string | null = null): Promise<List<Receipt>> {
   return mode === "imports"

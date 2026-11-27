@@ -37,6 +37,8 @@ $workspace = 'D:\科研工作区'
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 
+`export markdown-objects` 按对象输出 Markdown，将同一对象的板块合入一个文件。`export markdown-sections` 为板块单独生成页面。两种命令的 `--path` 均为尚未使用的目录，从输出中的 `index.md` 可以访问各页及附带资料。预览时在 JSON 请求中给 `export preview` 传入 `format: "markdown_objects"` 或 `"markdown_sections"`，可核对页面数、附件数和总字节数。
+
 常规 ZIP 或目录包支持 `scope.history: true` 和 `scope.specifications: true`。前者将所选对象的修订清单写入 `reports/history.json`，可用的旧正文写入 `reports/history/`。这些文件供核对，导入不会把它们登记为工作区历史。默认排除曾标为个人的历史正文，显式设置 `scope.personal: true` 可一并纳入。后者附带实际版本的 JSON Schema 和本命令说明。两项默认关闭。
 
 导出 AI 增量更新底稿时，在 `export preview` 或 `export package` 的 JSON 请求中设置 `scope.update_bodies: true`，并在 `scope.roots` 写入所选板块、科研资源或自定义提示词的 UUID。包支持 `zip` 和 `directory`。个人板块需要显式设置 `scope.personal: true`。预览返回 `update_targets`，包内 `README.md` 说明如何引用修改后的正文并导回原工作区。

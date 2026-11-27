@@ -608,13 +608,16 @@ async fn export_research(
         let session = app.state::<Session>();
         let ws = session.selected(token)?;
         let output = match format {
-            ExportFormat::Directory => {
-                let name = validate_name(directory_name.as_deref().unwrap_or("科研数据包"))?;
-                let Some(parent) = app
-                    .dialog()
-                    .file()
-                    .set_title("选择数据包目录的上级位置")
-                    .blocking_pick_folder()
+            ExportFormat::Directory
+            | ExportFormat::MarkdownObjects
+            | ExportFormat::MarkdownSections => {
+                let (default_name, title) = if format == ExportFormat::Directory {
+                    ("科研数据包", "选择数据包目录的上级位置")
+                } else {
+                    ("科研 Markdown 报告", "选择 Markdown 报告目录的上级位置")
+                };
+                let name = validate_name(directory_name.as_deref().unwrap_or(default_name))?;
+                let Some(parent) = app.dialog().file().set_title(title).blocking_pick_folder()
                 else {
                     return Ok(None);
                 };

@@ -123,12 +123,20 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                 .map(|value| decode(value.clone()))
                 .transpose()?
                 .unwrap_or_default();
-            workspace.preview_export(scope, limits)
+            if let Some(format) = payload.get("format") {
+                workspace.preview_export_format(decode(format.clone())?, scope, limits)
+            } else {
+                workspace.preview_export(scope, limits)
+            }
         }
-        ("export", "package" | "markdown" | "html" | "json" | "csv") => {
+        (
+            "export",
+            "package" | "markdown" | "markdown-objects" | "markdown-sections" | "html" | "json"
+            | "csv",
+        ) => {
             let mut payload = payload;
             if action != "package" {
-                payload["format"] = json!(action);
+                payload["format"] = json!(action.replace('-', "_"));
             }
             workspace.export_data(decode(payload)?)
         }

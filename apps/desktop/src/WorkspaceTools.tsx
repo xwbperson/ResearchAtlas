@@ -7,6 +7,7 @@ import { UpdateTargets } from "./UpdateTargets";
 
 const FORMATS: Array<[ExportFormat, string]> = [
   ["zip", "标准 ZIP 数据包"], ["directory", "标准目录包"], ["markdown", "Markdown 报告"],
+  ["markdown_objects", "Markdown 目录（按对象）"], ["markdown_sections", "Markdown 目录（按板块）"],
   ["html", "离线 HTML 报告"], ["json", "JSON 记录"], ["csv", "CSV 清单"],
 ];
 
@@ -42,6 +43,7 @@ const BUILT_IN_EXPORTS = [
 
 type ExportPreview = {records: number; entries: number; bytes: number; largest_file_bytes: number; omitted: unknown[];
   includes_personal_notes: boolean; default_limits_supported: boolean;
+  report_files?: number; attachment_files?: number;
   history?: {changes:number; body_versions:number; omitted:number};
   includes_specifications?: boolean;
   update_targets?: Array<{id:string;title:string;owner_title:string|null;expect_revision:number;expect_body_hash:string|null}>;
@@ -74,6 +76,8 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
   const [preview, setPreview] = useState<ExportPreview | null>(null);
   const [incremental, setIncremental] = useState(false);
   const exchange = format === "zip" || format === "directory";
+  const splitMarkdown = format === "markdown_objects" || format === "markdown_sections";
+  const directoryOutput = format === "directory" || splitMarkdown;
   const scope = incremental ? {roots,update_bodies:true,personal:flags.personal,archived:false}
     : {...flags,history:exchange&&flags.history===true,specifications:exchange&&flags.specifications===true,
       roots:range === "selected" && item ? [item.id] : range === "multiple" ? roots : []};
@@ -115,10 +119,10 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
     setBusy(true); setFailure("");
     try {
       if (write) {
-        const result = await exportResearch(token, format, scope, format === "directory" ? directory : null, limits);
+        const result = await exportResearch(token, format, scope, directoryOutput ? directory : null, limits);
         if (result) setOutput(result);
       } else {
-        setPreview(await request(token, "export preview", { scope, limits }));
+        setPreview(await request(token, "export preview", { scope, limits, ...(splitMarkdown ? {format} : {}) }));
       }
     } catch (error) {
       setFailure(errorText(error));
@@ -169,21 +173,29 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
     </fieldset>}
     </>}
     <label>格式<select value={format} disabled={busy} onChange={event => {
-      setFormat(event.target.value as ExportFormat); invalidate();
+      const next = event.target.value as ExportFormat;
+      if ((next === "markdown_objects" || next === "markdown_sections") && directory === "科研数据包") {
+        setDirectory("科研 Markdown 报告");
+      } else if (next === "directory" && directory === "科研 Markdown 报告") {
+        setDirectory("科研数据包");
+      }
+      setFormat(next); invalidate();
     }}>
       {FORMATS.filter(([value])=>!incremental||value==="zip"||value==="directory").map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label>
-    {format === "directory" && <label>新目录名称<input value={directory} onChange={event => setDirectory(event.target.value)}/></label>}
+    {directoryOutput && <label>新目录名称<input value={directory} disabled={busy} onChange={event => setDirectory(event.target.value)}/></label>}
     {!incremental&&<div className="export-options">{(exchange?[...EXPORT_FLAGS,...PACKAGE_EXTRAS]:EXPORT_FLAGS).map(([key, title]) => (
       <label className="check-field" key={key}><input type="checkbox" checked={flags[key]}
         disabled={busy || (key === "asset_bytes" && !flags.attachments)
           || (key === "evaluation_details" && (!flags.evaluations
-            || (format !== "markdown" && format !== "html" && format !== "csv")))}
+            || (!splitMarkdown && format !== "markdown" && format !== "html" && format !== "csv")))}
         onChange={event => { setFlags(previous => ({...previous, [key]:event.target.checked})); invalidate(); }}/>{title}</label>
     ))}</div>}
     {exchange && <PackageLimitFields limits={limits} disabled={busy} onChange={value => { setLimits(value); invalidate(); }}/>}
     {preview && <p className="quiet-note">
-      {preview.records.toLocaleString()} 条记录 · {preview.entries.toLocaleString()} 个包条目 · {(preview.bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB
+      {preview.records.toLocaleString()} 条记录 · {splitMarkdown
+        ? `${preview.report_files ?? 0} 份 Markdown · ${preview.attachment_files ?? 0} 份附件`
+        : `${preview.entries.toLocaleString()} 个包条目`} · {(preview.bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB
       {preview.omitted.length > 0 && " · " + preview.omitted.length.toLocaleString() + " 项省略记录"}
       {preview.includes_personal_notes && " · 包含个人笔记"}
       {exchange && ` · 最大单文件 ${(preview.largest_file_bytes / 1024 ** 2).toFixed(2)} MiB`}
@@ -200,12 +212,13 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
     </div>)}</div>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {output && <div className="output-result"><Status>已完成导出</Status><p>{output.path}</p>
+      {output.index_path && <p>目录索引 {output.index_path} · {output.report_files} 份 Markdown</p>}
       {output.attachment_directory && <p>随行附件 {output.attachment_files} 项 · {output.attachment_directory}</p>}</div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>{output ? "完成" : "关闭"}</Button>
       {!output && <>
         <Button onClick={() => void perform(false)} disabled={busy || !validRange}>预览范围</Button>
         <Button icon={Download} variant="primary" onClick={() => void perform(true)}
-          disabled={busy || !validRange || !preview || (format === "directory" && !directory.trim())}>选择位置并导出</Button>
+          disabled={busy || !validRange || !preview || (directoryOutput && !directory.trim())}>选择位置并导出</Button>
       </>}
     </div>
   </Modal>;

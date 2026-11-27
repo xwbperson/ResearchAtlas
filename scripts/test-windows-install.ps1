@@ -112,6 +112,21 @@ try {
         (Get-FileHash -LiteralPath $htmlAssets[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sourceAsset).Hash) {
         throw '离线 HTML 报告或随行附件校验失败。'
     }
+    $reportScope = @{roots=@($direction.record.id)}
+    foreach ($layout in @('objects', 'sections')) {
+        $splitPath = Join-Path $root "多文件报告-$layout"
+        $splitPreview = Invoke-ResearchCli @('export','preview') @{format="markdown_$layout";scope=$reportScope}
+        $split = Invoke-ResearchCli @('export',"markdown-$layout") @{path=$splitPath;scope=$reportScope}
+        $splitIndex = Get-Content -LiteralPath $split.data.index_path -Encoding UTF8 -Raw
+        $pages = @(Get-ChildItem -LiteralPath (Join-Path $splitPath 'pages') -Filter '*.md' -File)
+        $splitAssets = @(Get-ChildItem -LiteralPath $split.data.attachment_directory -File)
+        if ($split.data.report_files -ne $splitPreview.data.report_files -or
+            $split.data.bytes -ne $splitPreview.data.bytes -or $split.data.report_files -ne ($pages.Count + 1) -or
+            !$splitIndex.Contains('pages/') -or $splitAssets.Count -ne 1 -or
+            (Get-FileHash -LiteralPath $splitAssets[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sourceAsset).Hash) {
+            throw '安装版 Markdown 多文件报告校验失败。'
+        }
+    }
     $citationInput = Join-Path $root '合成验收文献.ris'
     Set-Content -LiteralPath $citationInput -Encoding utf8NoBOM -Value @(
         'TY  - JOUR', 'TI  - 合成验收文献', 'AU  - 张三', 'PY  - 991', 'DO  - 10.1234/researchatlas-smoke', 'ER  - '
@@ -248,6 +263,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     WorkspaceId = $created.workspace_id
     VerifiedScore = $evaluation.data.score
     HtmlReportVerified = $true
+    SplitMarkdownVerified = $true
     BibliographyVerified = $true
     EvaluationChartsVerified = $true
     TreeMoveVerified = $true

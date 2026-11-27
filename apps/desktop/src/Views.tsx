@@ -542,7 +542,7 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
     {exchangeHelp&&<Modal title="数据交换格式与命令行" onClose={()=>setExchangeHelp(false)}>
       <dl className="output-result">
         <dt>ZIP 或目录包</dt><dd>导入、回写调研或转移选中的科研记录及依赖。</dd>
-        <dt>Markdown 和 HTML</dt><dd>阅读报告，可连同附带资源目录一起移动。</dd>
+        <dt>Markdown 和 HTML</dt><dd>阅读报告，可连同附带资源目录一起移动。Markdown 多文件报告从 index.md 阅读。</dd>
         <dt>CSV 和 JSON</dt><dd>清单与元数据，便于表格处理或程序读取。</dd>
         <dt>BibTeX 和 RIS</dt><dd>在文献库交换文献题录。</dd>
       </dl>
