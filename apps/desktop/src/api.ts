@@ -21,6 +21,23 @@ export interface Item {
   source: string;
 }
 
+export interface TrashPurgePreview {
+  batch_id: string;
+  workspace_revision: number;
+  items: { id: string; title: string; kind: RecordKind; parent: string | null; deleted_at: string | null }[];
+  blockers: { reason: string; related_id: string }[];
+}
+
+export function previewTrashPurge(token: string, batch: string) {
+  return invoke<TrashPurgePreview>("preview_trash_purge", { token, batch });
+}
+
+export function applyTrashPurge(token: string, operation: string, preview: TrashPurgePreview, confirmation: string) {
+  return invoke<{ data: { purged_records: number } }>("apply_trash_purge", {
+    token, operation, batch: preview.batch_id, expectedRevision: preview.workspace_revision, confirmation,
+  });
+}
+
 export interface Info {
   workspace_id: string;
   workspace_revision: number;

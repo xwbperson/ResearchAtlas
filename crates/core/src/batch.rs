@@ -184,7 +184,8 @@ impl<'a> Editor<'a> {
         } = input;
         if record_by_id(self.db, id)?.is_some()
             || self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM template_versions WHERE id = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM template_versions WHERE id = ?1)
+                    OR EXISTS(SELECT 1 FROM workspace_settings WHERE key = 'retired_record:' || ?1)",
                 [id.to_string()],
                 |row| row.get::<_, bool>(0),
             )?

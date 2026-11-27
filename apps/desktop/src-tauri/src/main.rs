@@ -5,7 +5,7 @@ mod pdf_preview;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
     BibliographyFormat, Error, ExportFormat, ExportRequest, ExportScope, PackageLimits,
-    RepairOptions, RepairPlan, Result, Workspace, WorkspaceInfo, dispatch,
+    RepairOptions, RepairPlan, Result, TrashPurgePreview, Workspace, WorkspaceInfo, dispatch,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -489,6 +489,30 @@ async fn research_request(
         ));
     }
     worker(move || dispatch(&workspace, &command, payload)).await
+}
+
+#[tauri::command]
+async fn preview_trash_purge(
+    state: State<'_, Session>,
+    token: Uuid,
+    batch: Uuid,
+) -> Result<TrashPurgePreview> {
+    let workspace = state.selected(token)?;
+    worker(move || workspace.preview_trash_purge(batch)).await
+}
+
+#[tauri::command]
+async fn apply_trash_purge(
+    state: State<'_, Session>,
+    token: Uuid,
+    operation: Uuid,
+    batch: Uuid,
+    expected_revision: i64,
+    confirmation: String,
+) -> Result<Value> {
+    let workspace = state.selected(token)?;
+    worker(move || workspace.apply_trash_purge(operation, batch, expected_revision, &confirmation))
+        .await
 }
 
 fn choose_output(
@@ -1202,6 +1226,8 @@ fn main() {
             recent_workspaces,
             open_recent,
             research_request,
+            preview_trash_purge,
+            apply_trash_purge,
             save_rescue_markdown,
             save_map_image,
             choose_markdown,

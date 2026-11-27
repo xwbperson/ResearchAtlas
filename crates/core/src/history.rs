@@ -171,6 +171,17 @@ fn history_records(db: &Connection, id: Uuid) -> Result<Vec<HistoryEntry>> {
 }
 
 fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
+    if editor.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM committed_operations WHERE operation_id = ?1
+                                  AND json_extract(result_json, '$.data.purged_history') = 1)",
+        [batch.to_string()],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(Error::new(
+            "NO_UNDO_RECORDS",
+            "回收站永久清理后，此批次不可撤销",
+        ));
+    }
     let mut entries = history_records(editor.db, batch)?;
     if entries.is_empty() {
         return Err(Error::new(

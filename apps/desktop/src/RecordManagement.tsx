@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Archive, ArrowLeftRight, FolderTree, History, RotateCcw, Trash2 } from "lucide-react";
-import { errorText, itemType, label, request, type Item, type List, type TreeEntry } from "./api";
+import { applyTrashPurge, errorText, itemType, label, previewTrashPurge, request,
+  type Item, type List, type TrashPurgePreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
@@ -158,6 +159,9 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const [failure,setFailure]=useState("");
   const [busy,setBusy]=useState(false);
   const [version,setVersion]=useState(0);
+  const [purge,setPurge]=useState<{preview:TrashPurgePreview;operation:string}|null>(null);
+  const [confirmation,setConfirmation]=useState("");
+  const [notice,setNotice]=useState("");
   useEffect(()=>{
     let active=true;
     void request<List<Item>>(token,"record list",{deleted_only:true,include_archived:true,limit:300}).then(result=>{
@@ -167,31 +171,93 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   },[token,version]);
   async function more(){
     if(!cursor)return;
+    setBusy(true);
+    setFailure("");
     try{
       const result=await request<List<Item>>(token,"record list",{deleted_only:true,include_archived:true,limit:300,cursor});
       setRows(previous=>[...previous,...result.items]);setCursor(result.next_cursor);
-    }catch(error){setFailure(errorText(error));}
+    }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
   async function restore(){
     if(!selected)return;
     setBusy(true);setFailure("");
     try{
       await request(token,"batch apply",{operations:[{action:"restore",id:selected.id,expect_revision:selected.revision,descendants}]});
-      setSelected(null);setVersion(index=>index+1);onChanged();
+      setSelected(null);setVersion(index=>index+1);setNotice("已恢复所选项目");onChanged();
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
+  async function reviewPurge() {
+    if (!selected?.delete_batch_id) return;
+    setBusy(true);
+    setFailure("");
+    setConfirmation("");
+    try {
+      const preview = await previewTrashPurge(token, selected.delete_batch_id);
+      setPurge({preview, operation:crypto.randomUUID()});
+    } catch (error) { setFailure(errorText(error)); }
+    finally { setBusy(false); }
+  }
+  async function confirmPurge() {
+    if (!purge || purge.preview.blockers.length || confirmation !== "永久清理") return;
+    setBusy(true);
+    setFailure("");
+    try {
+      const result = await applyTrashPurge(token, purge.operation, purge.preview, confirmation);
+      setRows(previous => previous.filter(item => item.delete_batch_id !== purge.preview.batch_id));
+      setPurge(null);
+      setSelected(null);
+      setConfirmation("");
+      setVersion(index => index + 1);
+      setNotice(`已永久清理 ${result.data.purged_records} 个对象`);
+      onChanged();
+    } catch (error) { setFailure(errorText(error)); }
+    finally { setBusy(false); }
+  }
   const ordered=[...rows].sort((left,right)=>(right.deleted_at??"").localeCompare(left.deleted_at??""));
-  return <Modal title="工作区回收站" wide onClose={onClose}>
+  return <Modal title="工作区回收站" wide onClose={()=>{if (!busy) onClose();}}>
+    {notice&&<p role="status">{notice}</p>}
     <div className="task-list">{ordered.map(item=><button type="button" key={item.id}
-      className={"recent-row"+(selected?.id===item.id?" selected":"")} onClick={()=>{setSelected(item);setFailure("");}}>
+      className={"recent-row"+(selected?.id===item.id?" selected":"")} disabled={busy||!!purge}
+      onClick={()=>{setSelected(item);setFailure("");setNotice("");}}>
       <Trash2 size={16}/><span><strong>{label(item)}</strong><small>{itemType(item)} · {item.deleted_at?new Date(item.deleted_at).toLocaleString():""}</small></span>
     </button>)}</div>
     {!ordered.length&&<Empty icon={Trash2} title="回收站为空"/>}
-    {cursor&&<Button onClick={()=>void more()}>加载更多</Button>}
-    {selected&&<label className="check-field"><input type="checkbox" checked={descendants} onChange={event=>setDescendants(event.target.checked)}/>
+    {cursor&&<Button disabled={busy||!!purge} onClick={()=>void more()}>加载更多</Button>}
+    {selected&&!purge&&<label className="check-field"><input type="checkbox" checked={descendants} disabled={busy} onChange={event=>setDescendants(event.target.checked)}/>
       一并恢复同批下属项目</label>}
+    {purge&&<section aria-label="永久清理预览">
+      <h3>清理此批次的 {purge.preview.items.length} 个对象</h3>
+      <p className="muted">删除批次 {purge.preview.batch_id}
+        {purge.preview.items[0]?.deleted_at && <> · {new Date(purge.preview.items[0].deleted_at).toLocaleString()}</>}
+      </p>
+      <ul className="task-list">
+        {purge.preview.items.map(item=><li key={item.id}>
+          <strong>{item.title||item.id}</strong> <span className="muted">· 原位置 {item.parent??"工作区根目录"}</span>
+        </li>)}
+      </ul>
+      {purge.preview.blockers.length>0 ? <ul className="form-error">
+        {purge.preview.blockers.map(blocker=><li key={blocker.reason+blocker.related_id}>
+          {blocker.reason}（{blocker.related_id}）
+        </li>)}
+      </ul> : <>
+        <p>清理后无法从此工作区恢复这些对象及其历史正文。共享附件文件会保留。</p>
+        <label>输入“永久清理”确认
+          <input value={confirmation} onChange={event=>setConfirmation(event.target.value)} disabled={busy}/>
+        </label>
+      </>}
+    </section>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
-    <div className="modal-actions"><Button onClick={onClose}>关闭</Button>
-      <Button variant="primary" icon={RotateCcw} onClick={()=>void restore()} disabled={!selected||busy}>恢复所选项目</Button></div>
+    <div className="modal-actions">
+      {purge ? <>
+        <Button disabled={busy} onClick={()=>{setPurge(null);setConfirmation("");setFailure("");}}>返回</Button>
+        <Button disabled={busy} onClick={()=>void reviewPurge()}>重新预览</Button>
+        <Button variant="danger" icon={Trash2} onClick={()=>void confirmPurge()}
+          disabled={busy||purge.preview.blockers.length>0||confirmation!=="永久清理"}>确认永久清理</Button>
+      </> : <>
+        <Button onClick={onClose} disabled={busy}>关闭</Button>
+        <Button onClick={()=>void reviewPurge()} disabled={!selected?.delete_batch_id||busy}>预览永久清理</Button>
+        <Button variant="primary" icon={RotateCcw} onClick={()=>void restore()} disabled={!selected||busy}>恢复所选项目</Button>
+      </>}
+    </div>
   </Modal>;
 }

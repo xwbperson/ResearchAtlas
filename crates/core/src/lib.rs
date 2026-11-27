@@ -28,6 +28,7 @@ mod report_html;
 mod specifications;
 mod task;
 mod templates;
+mod trash;
 mod tree_edit;
 mod workspace;
 
@@ -50,4 +51,5 @@ pub use repair::{RepairOptions, RepairPlan};
 pub use specifications::public_schema;
 pub use task::{ResearchTask, TaskOptions};
 pub use templates::Template;
+pub use trash::TrashPurgePreview;
 pub use workspace::{Workspace, WorkspaceInfo};

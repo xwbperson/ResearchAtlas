@@ -163,6 +163,220 @@ fn soft_delete(workspace: &Workspace, id: Uuid) {
 }
 
 #[test]
+fn trash_purge_requires_confirmation_and_removes_only_the_reviewed_batch() {
+    let (_root, ws) = setup();
+    let parent = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let unrelated = Uuid::new_v4();
+    for (id, role, title, parent_id) in [
+        (parent, "branch", "上级", None),
+        (direction, "direction", "待清理方向", Some(parent)),
+        (unrelated, "branch", "其他分支", None),
+    ] {
+        ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+            {"action":"create","kind":"category","id":id,"fields":{"role":role,"title":title,"parent_id":parent_id}}
+        ]})).unwrap();
+    }
+    let sections = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let section = sections.first().unwrap().id;
+    let mut history = Uuid::nil();
+    for body in ["旧版待永久清理", "新版待永久清理"] {
+        let current = ws.record(section).unwrap();
+        history = Uuid::new_v4();
+        ws.apply_batch(
+            history,
+            json!({"operations":[
+                {"action":"update","id":section,"expect_revision":current.revision,
+                 "expect_body_hash":current.body_hash,"body":body}
+            ]}),
+        )
+        .unwrap();
+    }
+    let body_path = ws
+        .root()
+        .join(ws.record(section).unwrap().body_path.unwrap());
+    let snapshot = ws.root().join(format!("history/{history}/{section}.md"));
+    assert!(body_path.is_file() && snapshot.is_file());
+    soft_delete(&ws, direction);
+    let batch = ws.record(direction).unwrap().delete_batch_id.unwrap();
+    let preview = || serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
+    let plan = preview();
+    assert_eq!(plan["items"].as_array().unwrap().len(), sections.len() + 1);
+    let direction_plan = plan["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == json!(direction))
+        .unwrap();
+    assert_eq!(direction_plan["parent"], "上级");
+    assert_eq!(plan["blockers"], json!([]));
+    let rev = plan["workspace_revision"].as_i64().unwrap();
+    let operation = Uuid::new_v4();
+    assert_eq!(
+        ws.apply_trash_purge(operation, batch, rev, "")
+            .unwrap_err()
+            .code,
+        "CONFIRMATION_REQUIRED"
+    );
+    soft_delete(&ws, unrelated);
+    assert_eq!(
+        ws.apply_trash_purge(operation, batch, rev, "永久清理")
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    assert!(body_path.is_file() && snapshot.is_file());
+    let rev = preview()["workspace_revision"].as_i64().unwrap();
+    let result = ws
+        .apply_trash_purge(operation, batch, rev, "永久清理")
+        .unwrap();
+    assert_eq!(result["data"]["purged_records"], sections.len() + 1);
+    assert_eq!(
+        ws.apply_trash_purge(operation, batch, rev, "永久清理")
+            .unwrap(),
+        result
+    );
+    assert!(!body_path.exists() && !snapshot.exists());
+    assert!(ws.record(unrelated).unwrap().deleted_at.is_some());
+    assert_eq!(ws.record(parent).unwrap().title(), "上级");
+    assert_eq!(ws.record(direction).unwrap_err().code, "RECORD_NOT_FOUND");
+    assert_eq!(ws.preview_undo(batch).unwrap_err().code, "NO_UNDO_RECORDS");
+    assert_eq!(
+        ws.historical_body(history, section).unwrap_err().code,
+        "RECORD_NOT_FOUND"
+    );
+    assert_eq!(ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"重复创建"}}
+    ]})).unwrap_err().code, "DUPLICATE_ID");
+    assert!(ws.doctor().unwrap().healthy);
+    assert!(dispatch(&ws, "trash purge", json!({})).is_err());
+}
+
+#[test]
+fn trash_purge_preserves_drafts_and_targets_of_historical_relations() {
+    let (_root, ws) = setup();
+    let reference = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let create = |kind, id, fields| {
+        ws.apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"create","kind":kind,"id":id,"fields":fields}
+            ]}),
+        )
+        .unwrap();
+    };
+    create(
+        "reference",
+        reference,
+        json!({"title":"共享文献","type":"article"}),
+    );
+    create(
+        "category",
+        direction,
+        json!({"role":"direction","title":"引用方向"}),
+    );
+    let sections = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let section = &sections[0];
+    ws.save_draft(research_core::Draft {
+        id: section.id,
+        base_revision: section.revision,
+        base_hash: section.body_hash.clone(),
+        body: "待处理草稿".into(),
+        saved_at: String::new(),
+    })
+    .unwrap();
+    let relation = Uuid::new_v4();
+    create(
+        "relation",
+        relation,
+        json!({"relation_type":"reference_link","from_type":"category","from_id":direction,"to_type":"reference","to_id":reference}),
+    );
+    soft_delete(&ws, relation);
+    soft_delete(&ws, reference);
+    soft_delete(&ws, direction);
+    for (id, reason) in [(reference, "历史仍引用"), (direction, "未处置的草稿")] {
+        let batch = ws.record(id).unwrap().delete_batch_id.unwrap();
+        let plan = serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
+        assert!(plan["blockers"].to_string().contains(reason), "{plan}");
+        assert_eq!(
+            ws.apply_trash_purge(
+                Uuid::new_v4(),
+                batch,
+                plan["workspace_revision"].as_i64().unwrap(),
+                "永久清理"
+            )
+            .unwrap_err()
+            .code,
+            "TRASH_DEPENDENCY"
+        );
+        assert_eq!(ws.record(id).unwrap().delete_batch_id, Some(batch));
+    }
+    assert_eq!(ws.draft(section.id).unwrap().unwrap().body, "待处理草稿");
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
+fn trash_purge_retires_an_attachment_record_without_reclaiming_its_blob() {
+    let (root, ws) = setup();
+    let local = root.path().join("验收资料.txt");
+    std::fs::write(&local, "永久清理共用字节测试").unwrap();
+    let add = research_core::AttachmentAdd {
+        paths: vec![local],
+        owner_id: None,
+        expect_revision: None,
+        folder_id: None,
+    };
+    let add_operation = Uuid::new_v4();
+    ws.add_attachments(add_operation, add.clone()).unwrap();
+    let attachment = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let info = ws.attachment_info(attachment.id).unwrap();
+    let asset_path = ws.root().join(&info.relative_path);
+    soft_delete(&ws, attachment.id);
+    let batch = ws.record(attachment.id).unwrap().delete_batch_id.unwrap();
+    let plan = serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
+    assert_eq!(plan["blockers"], json!([]));
+    ws.apply_trash_purge(
+        Uuid::new_v4(),
+        batch,
+        plan["workspace_revision"].as_i64().unwrap(),
+        "永久清理",
+    )
+    .unwrap();
+    assert!(ws.record(attachment.id).is_err());
+    assert_eq!(
+        ws.add_attachments(add_operation, add).unwrap_err().code,
+        "OPERATION_PURGED"
+    );
+    assert_eq!(
+        std::fs::read_to_string(asset_path).unwrap(),
+        "永久清理共用字节测试"
+    );
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn archived_and_recycled_branches_leave_shared_references_and_assets_available() {
     let (temp, ws) = setup();
     let branch = Uuid::new_v4();

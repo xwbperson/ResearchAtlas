@@ -496,7 +496,14 @@ impl Workspace {
                     "该操作 ID 已用于不同请求",
                 ));
             }
-            return workspace_operation_result(&result, manifest.workspace_id);
+            let result = workspace_operation_result(&result, manifest.workspace_id)?;
+            if result["data"]["purged_history"] == true {
+                return Err(Error::new(
+                    "OPERATION_PURGED",
+                    "此操作的对象已从回收站永久清理",
+                ));
+            }
+            return Ok(result);
         }
         if !repairing {
             crate::repair::check_after_recovery(self, &connection, manifest.workspace_id)?;
