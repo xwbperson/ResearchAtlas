@@ -101,6 +101,33 @@ try {
             throw '安装版文献往返校验失败。'
         }
     }
+    $activeEvaluation = Invoke-ResearchCli @('evaluation','get','--id',$direction.record.fields.current_evaluation_id)
+    $scoreSnapshot = $activeEvaluation.data.fields.template_snapshot
+    $otherDirection = [guid]::NewGuid().ToString()
+    $null = Invoke-ResearchCli @('category','create','--id',$otherDirection,'--role','direction','--title','合成比较方向')
+    foreach ($score in @(4, 8)) {
+        $comparisonEvaluation = [guid]::NewGuid().ToString()
+        $null = Invoke-ResearchCli @('batch','apply') @{operations=@(@{
+            action='create';kind='evaluation';id=$comparisonEvaluation;
+            fields=@{owner_id=$otherDirection;owner_type='category';owner_role_at_evaluation='direction';
+                template_snapshot=$scoreSnapshot;scores=@(@{dimension_key=$scoreSnapshot.dimensions[0].key;value=$score})}
+        })}
+        $other = Invoke-ResearchCli @('category','get','--id',$otherDirection)
+        $null = Invoke-ResearchCli @('evaluation','set-current') @{
+            owner_id=$otherDirection;evaluation_id=$comparisonEvaluation;expect_revision=$other.data.revision
+        }
+    }
+    $comparisonIds = @($direction.record.id, $otherDirection)
+    $comparison = Invoke-ResearchCli @('evaluation','compare') @{ids=$comparisonIds}
+    $ranks = Invoke-ResearchCli @('evaluation','rank-changes') @{
+        ids=$comparisonIds;expect_workspace_revision=$comparison.data.workspace_revision
+    }
+    $otherRank = $ranks.data.rows | Where-Object owner_id -eq $otherDirection
+    $chartPoint = $comparison.data.items[1].chart_dimensions.PSObject.Properties[$scoreSnapshot.dimensions[0].key].Value
+    if (!$comparison.data.comparable -or $chartPoint.normalized -ne 8 -or $ranks.data.cohort_size -ne 2 -or
+        $otherRank.before_rank -ne 2 -or $otherRank.current_rank -ne 1) {
+        throw '安装版评估图表或历史排名校验失败。'
+    }
 
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
@@ -150,6 +177,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     VerifiedScore = $evaluation.data.score
     HtmlReportVerified = $true
     BibliographyVerified = $true
+    EvaluationChartsVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

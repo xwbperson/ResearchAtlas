@@ -23,6 +23,12 @@
   --focus: #167e78;
   --warning: #8b4a2b;
   --warning-wash: #fff2e8;
+  --chart-series-1: #138078;
+  --chart-series-2: #2869ad;
+  --chart-series-3: #ab5d24;
+  --chart-series-4: #8656a4;
+  --chart-series-5: #54862a;
+  --chart-series-6: #b64b70;
   --shadow: 0 14px 42px #1c334322;
   color: var(--ink);
   background: var(--background);
@@ -45,6 +51,12 @@
   --focus: #8bdcd4;
   --warning: #f5b68b;
   --warning-wash: #453224;
+  --chart-series-1: #62cbbf;
+  --chart-series-2: #80bdff;
+  --chart-series-3: #f6ad70;
+  --chart-series-4: #cfa5f2;
+  --chart-series-5: #b2d779;
+  --chart-series-6: #f18eae;
   --shadow: 0 14px 42px #0006;
 }
 
@@ -65,6 +77,12 @@
     --focus: #8bdcd4;
     --warning: #f5b68b;
     --warning-wash: #453224;
+    --chart-series-1: #62cbbf;
+    --chart-series-2: #80bdff;
+    --chart-series-3: #f6ad70;
+    --chart-series-4: #cfa5f2;
+    --chart-series-5: #b2d779;
+    --chart-series-6: #f18eae;
     --shadow: 0 14px 42px #0006;
   }
 }
@@ -400,6 +418,21 @@ kbd {
 .compare-table { overflow-x:auto; }
 .compare-table td small { display:block; margin-top:4px; max-width:28ch; overflow-wrap:anywhere; }
 .compare-table th { min-width:105px; }
+.comparison-views { margin:8px 0 12px; }
+.comparison-chart { margin:4px 0 15px; }
+.chart-bars { display:grid; gap:8px; margin:12px 0; }
+.chart-bar-row { display:grid; grid-template-columns:minmax(7.5rem, 26%) minmax(0,1fr) minmax(6.5rem,auto); gap:10px; align-items:center; }
+.chart-bar-name,.chart-bar-score { overflow-wrap:anywhere; }
+.chart-bar-track { height:10px; background:var(--layer); border-radius:6px; overflow:hidden; }
+.chart-bar-track span { display:block; height:100%; border-radius:6px; }
+.chart-bar-empty { grid-column:2 / -1; color:var(--muted); font-size:.88rem; }
+.chart-bar-score,.chart-ranks td { font-variant-numeric:tabular-nums; }
+.chart-ranks th[scope="row"] { min-width:10rem; overflow-wrap:anywhere; }
+.radar-legend { display:flex; flex-wrap:wrap; gap:2px 12px; max-height:8rem; overflow:auto; }
+.modal .radar-legend label { margin:2px 0; }
+.radar-swatch { display:inline-block; width:13px; height:0; border-width:2px 0 0; }
+.radar-canvas { display:block; width:100%; height:315px; margin:auto; }
+.radar-axes { columns:2; overflow-wrap:anywhere; }
 .evaluation-comparison th:first-child { position:sticky; left:0; z-index:1; background:var(--paper); }
 .evaluation-comparison td, .evaluation-comparison th:not(:first-child) { min-width:180px; max-width:300px; overflow-wrap:anywhere; }
 .comparison-excerpt { white-space:pre-wrap; }

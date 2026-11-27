@@ -11,7 +11,7 @@
 | 正文 | section list、section get、section set-content |
 | 文献和科研资源 | reference add、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
-| 评分 | evaluation add、evaluation set-current、evaluation overview --role direction、evaluation compare |
+| 评分 | evaluation add、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
 | 调研提示词和任务 | prompt render、task create、task export、task list |
 | 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace restore |
 | 历史与维修 | history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
@@ -33,6 +33,8 @@ $workspace = 'D:\科研工作区'
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
+
+`evaluation rank-changes` 使用 JSON 中的 `ids` 指定同层级研究对象。可用 `baseline` 选择返回的评分变更批次修订号，默认比较最近一次变更前与当前的名次。若需与比较页面保持同一数据状态，用 `expect_workspace_revision` 传入 `evaluation compare` 返回的工作区修订号。
 
 用 `reference bibliography-preview --path 文献.bib` 或 `--path 文献.ris` 预览。提交时给 `reference bibliography-import --input` 传入含 `path` 和预览返回的 `plan` 的 JSON，可加 `operation_id` 用于重试。`reference bibliography-export --path 文献.ris` 按扩展名选择格式，默认导出活动文献。也可用 JSON 的 `ids` 指定文献 UUID，或使用 `--include-archived` 纳入归档文献。
 

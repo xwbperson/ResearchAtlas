@@ -228,6 +228,18 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             let ids: Vec<Uuid> = decode(payload.get("ids").cloned().unwrap_or(Value::Null))?;
             workspace.compare_evaluations(&ids)
         }
+        ("evaluation", "rank-changes") => {
+            let ids: Vec<Uuid> = decode(payload.get("ids").cloned().unwrap_or(Value::Null))?;
+            let baseline: Option<i64> =
+                decode(payload.get("baseline").cloned().unwrap_or(Value::Null))?;
+            let expect_revision: Option<i64> = decode(
+                payload
+                    .get("expect_workspace_revision")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )?;
+            workspace.evaluation_rank_changes(&ids, baseline, expect_revision)
+        }
         ("evaluation", "template-default") => {
             let role = payload
                 .get("role")

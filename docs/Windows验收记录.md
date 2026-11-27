@@ -15,9 +15,9 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
-构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 59 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
+构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 60 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
-已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,921,170 字节（291.75 MiB）。SHA-256 为 `D31CE7AA59D4D403755618EBCB74EC9544FE24D0D92468ACF98F230D6AB78633`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、Markdown 和 HTML 报告导出、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,951,420 字节（291.78 MiB）。SHA-256 为 `0B2223BB476C37458B0933B8044D99AE3D988372065EAE050FF8EC0E95BEF67D`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、评分归一和历史排名、Markdown 和 HTML 报告导出、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -158,4 +158,4 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 
 文献库支持批量预览、导入和导出 BibTeX/RIS。生产前端联动 CLI 实测两个格式导入，核对重复 DOI 复用已核验记录、重新导入的提示、勾选范围及跨工作区往返。核心还验证了 BibTeX 缩写及父书目、RIS 摘要续行、三位数出版年份、原文件修改使计划失效，以及归档范围。另用 300 条合成 RIS 记录实际导入，新增 250 条、复用 50 条，导出的 250 条 BibTeX 均匹配已导入的记录。
 
-评估比较目前使用表格，雷达图、条形图和排名变化仍待实现。
+评估比较提供条形图、雷达图和历史排名。生产前端通过无窗口 Chromium 联动 CLI，核对反向维度的原始分和归一值、缺失维度留空、雷达图切换对象后的重绘、三对象同组排名及并列、历史基线切换，以及不同模板版本限制。历史名次使用实际选择过的当前评估，只排名两期均有完整同模板评分的同一组对象。另在发行版 CLI 实测同时比较 50 个方向和最近 20 个基线，核对第 50 名升至第 1 名及切换基线后的同组人数。

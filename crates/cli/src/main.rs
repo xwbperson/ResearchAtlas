@@ -113,6 +113,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "score",
             "overview",
             "compare",
+            "rank-changes",
             "template-default",
             "set-current",
         ],

@@ -2,14 +2,16 @@ import { useEffect, useState } from "react";
 import { Check, Download, GitCompareArrows, Plus, Target } from "lucide-react";
 import { errorText, exportResearch, field, label, request, type BatchResult, type Item, type List, type SearchHit, type Template } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
+import { ComparisonBars, ComparisonRadar, RankChanges } from "./EvaluationCharts";
 
 interface Summary { score: number | null; partial_score: number | null; coverage: number; missing_dimensions: string[] }
-interface Dimension { key: string; title: string; min: number; max: number; weight: number; direction: string; anchors: Record<string,string> }
-interface ComparisonRow {
+export interface Dimension { key: string; title: string; min: number; max: number; weight: number; direction: string; anchors: Record<string,string> }
+export interface ComparisonRow {
   owner: Item; evaluation: Item | null; summary: Summary | null; path: string[];
+  chart_dimensions: Record<string, {raw: number; normalized: number}>;
   evidence_references: Record<string, string>; sections: {id: string; key: string; excerpt: string}[];
 }
-interface Comparison { comparable: boolean; items: ComparisonRow[] }
+interface Comparison { comparable: boolean; workspace_revision: number; items: ComparisonRow[] }
 export interface EvaluationOverview { id: string; summary: Summary; template_key: string; template_title: string; template_version: number; verification_status: string }
 
 export function displayScore(summary: Summary | null | undefined) {
@@ -176,6 +178,7 @@ export function ComparisonDialog({token,ids,onSelect,onClose}: {token:string;ids
   const [failure,setFailure] = useState("");
   const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState("");
+  const [view,setView] = useState<"details" | "bars" | "radar" | "ranks">("details");
   useEffect(() => {
     let active = true;
     void request<Comparison>(token,"evaluation compare",{ids}).then(result => {if (active) setComparison(result);})
@@ -185,6 +188,7 @@ export function ComparisonDialog({token,ids,onSelect,onClose}: {token:string;ids
   const dimensionTitles = new Map(comparison?.items.flatMap(item =>
     dimensionsOf(item.evaluation?.fields.template_snapshot).map(dimension => [dimension.key,dimension.title] as const),
   ));
+  const dimensions = dimensionsOf(comparison?.items.find(item => item.evaluation)?.evaluation?.fields.template_snapshot);
   function dimensionScore(item: ComparisonRow, key: string) {
     const values = item.evaluation?.fields.scores;
     const score = Array.isArray(values) ? values.find(value => value?.dimension_key === key) : undefined;
@@ -206,8 +210,12 @@ export function ComparisonDialog({token,ids,onSelect,onClose}: {token:string;ids
   return <Modal title="并列比较当前评估" wide onClose={onClose}>
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {comparison ? <>
-      {!comparison.comparable && <p className="inline-alert">评分模板版本不同。采用同一模板重新评分后即可比较综合分。</p>}
-      <div className="compare-table evaluation-comparison"><table className="data-table">
+      {!comparison.comparable && <p className="inline-alert">评分模板版本不同。采用同一版本重新评分后可查看综合分、图表和排名变化。</p>}
+      <div className="segmented comparison-views" role="group" aria-label="比较视图">
+        {([["details","并列表格"],["bars","条形图"],["radar","雷达图"],["ranks","排名变化"]] as const).map(([key,title]) =>
+          <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}>{title}</button>)}
+      </div>
+      {view === "details" && <div className="compare-table evaluation-comparison"><table className="data-table">
         <thead><tr><th scope="col">评估维度</th>{comparison.items.map(item => <th key={item.owner.id} scope="col">
           <button type="button" onClick={() => onSelect(item.owner)}>{label(item.owner)}</button></th>)}</tr></thead>
         <tbody>
@@ -229,7 +237,12 @@ export function ComparisonDialog({token,ids,onSelect,onClose}: {token:string;ids
             {(item.evaluation && field(item.evaluation, "research_as_of")) || field(item.owner, "research_as_of", "—")}</td>)}</tr>
           <tr><th scope="row">综合结论</th>{comparison.items.map(item => <td key={item.owner.id}>{item.evaluation ? field(item.evaluation,"conclusion","—") : "—"}</td>)}</tr>
         </tbody>
-      </table></div>
+      </table></div>}
+      {comparison.comparable && <>
+        {view === "bars" && <ComparisonBars items={comparison.items} dimensions={dimensions}/>}
+        {view === "radar" && <ComparisonRadar items={comparison.items} dimensions={dimensions}/>}
+        {view === "ranks" && <RankChanges token={token} ids={ids} items={comparison.items} revision={comparison.workspace_revision}/>}
+      </>}
     </> : !failure && <Empty icon={GitCompareArrows} title="正在读取评分和模板"/>}
     {notice && <p className="muted" role="status">{notice}</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={exporting}>关闭</Button>
