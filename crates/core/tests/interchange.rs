@@ -1,6 +1,6 @@
 use research_core::{
-    AttachmentAdd, ExportFormat, ExportRequest, ExportScope, ImportRequest, Kind, PackageLimits,
-    RecordQuery, Workspace,
+    AttachmentAdd, ExportFormat, ExportHistory, ExportRequest, ExportScope, ImportHistoryQuery,
+    ImportRequest, Kind, PackageLimits, RecordQuery, Workspace,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -506,8 +506,96 @@ fn imports_the_supplied_direction_example_under_a_chosen_parent_and_replays_it()
             .starts_with("# 方向概述")
     );
     assert_eq!(workspace.info().unwrap().topic_count, 1);
-    assert_eq!(apply(&workspace, request)["changed"], false);
+    let repeated = apply(&workspace, request);
+    assert_eq!(repeated["changed"], false);
     assert_eq!(workspace.info().unwrap().topic_count, 1);
+    let reopened = Workspace::open(&root).unwrap();
+    let first_page = reopened
+        .import_history(ImportHistoryQuery {
+            limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        first_page["items"][0]["operation_id"],
+        repeated["operation_id"]
+    );
+    let next = Uuid::parse_str(first_page["next_cursor"].as_str().unwrap()).unwrap();
+    let receipt = reopened
+        .import_history(ImportHistoryQuery {
+            before_operation: Some(next),
+            limit: Some(1),
+        })
+        .unwrap();
+    assert_eq!(receipt["next_cursor"], Value::Null);
+    assert_eq!(receipt["items"][0]["operation_id"], json!(operation));
+    assert_eq!(receipt["items"][0]["source_name"], "最小方向包示例");
+    assert_eq!(receipt["items"][0]["target_parent_id"], json!(parent));
+    let details = reopened.import_history_details(operation, 0).unwrap();
+    assert_eq!(details["items"], result["data"]["report"]["records"]);
+    assert_eq!(details["total"], 3);
+    assert_eq!(details["changed"], true);
+}
+
+#[test]
+fn local_export_history_survives_reopening_and_preserves_source_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(root.path().join("工作区"), "导出收据").unwrap();
+    let other = Workspace::create(root.path().join("工作区乙"), "另一个工作区").unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"create","kind":"category","fields":{"title":"测试分类","role":"branch"}}
+            ]}),
+        )
+        .unwrap();
+    let identity = workspace.info().unwrap();
+    let db = workspace.root().join("data/workspace.sqlite");
+    let unchanged = std::fs::read(&db).unwrap();
+    let history_file = root.path().join("应用配置/export-history.sqlite");
+    let history = ExportHistory::new(history_file.clone());
+    assert_eq!(
+        history.list(identity.workspace_id, None, None).unwrap()["items"],
+        json!([])
+    );
+    assert!(!history_file.exists());
+    let result = |path, format| {
+        workspace
+            .export_data(ExportRequest {
+                path: root.path().join(path),
+                format,
+                scope: Default::default(),
+                limits: Default::default(),
+            })
+            .unwrap()
+    };
+    let json_report = result("清单.json", ExportFormat::Json);
+    history.record(identity.workspace_id, &json_report).unwrap();
+    let zip = result("科研包.zip", ExportFormat::Zip);
+    history.record(identity.workspace_id, &zip).unwrap();
+    let other_id = other.info().unwrap().workspace_id;
+    history
+        .record(
+            other_id,
+            &json!({"path":"other.ris","format":"ris","records":2}),
+        )
+        .unwrap();
+    let history = ExportHistory::new(history_file);
+    let first = history.list(identity.workspace_id, None, Some(1)).unwrap();
+    let cursor = Uuid::parse_str(first["next_cursor"].as_str().unwrap()).unwrap();
+    let second = history
+        .list(identity.workspace_id, Some(cursor), Some(1))
+        .unwrap();
+    assert_eq!(first["items"][0]["package_id"], zip["package_id"]);
+    assert_eq!(second["items"][0]["path"], json_report["path"]);
+    assert_eq!(second["next_cursor"], Value::Null);
+    assert_eq!(
+        history.list(other_id, None, None).unwrap()["items"][0]["path"],
+        "other.ris"
+    );
+    assert_eq!(std::fs::read(db).unwrap(), unchanged);
+    assert_eq!(workspace.info().unwrap(), identity);
 }
 
 #[test]

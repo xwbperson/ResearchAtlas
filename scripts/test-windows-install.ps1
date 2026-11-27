@@ -61,6 +61,14 @@ try {
     $options.plan = $preview.data.plan
     $imported = Invoke-ResearchCli @('import','apply') $options
     if (!$imported.data.changed) { throw '样例未写入工作区。' }
+    $importHistory = Invoke-ResearchCli @('history','import-list')
+    $importReceipt = $importHistory.data.items[0]
+    $importDetails = Invoke-ResearchCli @('history','import-detail','--operation-id',$importReceipt.operation_id)
+    if ($importReceipt.operation_id -ne $imported.data.operation_id -or
+        $importReceipt.package_id -ne $imported.data.data.package_id -or
+        $importDetails.data.total -ne $imported.data.data.report.records.Count -or !$importDetails.data.changed) {
+        throw '安装版导入历史与提交结果不符。'
+    }
     $directions = Invoke-ResearchCli @('category','tree')
     $direction = $directions.data | Where-Object {$_.record.fields.role -eq 'direction'} | Select-Object -First 1
     $evaluation = Invoke-ResearchCli @('evaluation','score','--id',$direction.record.fields.current_evaluation_id)
@@ -204,6 +212,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     EvaluationChartsVerified = $true
     TreeMoveVerified = $true
     SearchFiltersVerified = $true
+    ImportHistoryVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

@@ -5,7 +5,7 @@ import { applyTrashPurge, errorText, itemType, label, previewTrashPurge, request
 import { Button, Empty, Modal } from "./components";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
-interface BatchPreview { workspace_revision:number; changes:Change[] }
+export interface BatchPreview { workspace_revision:number; changes:Change[] }
 interface HistorySummary { operation_id:string; committed_at:string; records_changed:number }
 interface HistoryEntry { before:Item|null; after:Item; before_body_path:string|null }
 type Mode="move"|"convert"|"archive"|"delete";
@@ -84,7 +84,7 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
   </Modal>;
 }
 
-function Changes({items}:{items:Change[]}) {
+export function Changes({items}:{items:Change[]}) {
   return <section className="changes">
     <h3>影响 {items.length.toLocaleString()} 项</h3>
     {items.slice(0,150).map(item=><div className="diagnostic-row" key={item.id}>

@@ -317,6 +317,11 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             }),
         ),
         ("history", "list") => workspace.history(decode(payload)?),
+        ("history", "import-list") => workspace.import_history(decode(payload)?),
+        ("history", "import-detail") => workspace.import_history_details(
+            id(&payload, "operation_id")?,
+            decode(payload.get("offset").cloned().unwrap_or(json!(0)))?,
+        ),
         ("history", "get") => workspace.history_entry(id(&payload, "operation_id")?),
         ("history", "body") => {
             workspace.historical_body(id(&payload, "operation_id")?, id(&payload, "record_id")?)

@@ -17,7 +17,7 @@ type PackageDetails = {
 type ImportOutcome = {record_key: string; kind: string; action: string; differences: string[]; selectable_fields: string[]};
 type Preview = { plan: string; report: {intent: string; records: ImportOutcome[]; omitted: unknown[]; asset_changes: string[]; inferred_links: unknown[]; additional_changes: unknown[]} };
 type TemplateMapping = {id: string; version: number};
-const OUTCOMES: Record<string, string> = {
+export const OUTCOMES: Record<string, string> = {
   create: "新增", reuse: "保留并复用本地记录", update: "更新", merge: "快照合并", already_applied: "已导入", skip: "跳过",
 };
 

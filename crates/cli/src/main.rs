@@ -152,7 +152,15 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "history",
         "操作历史及撤销",
-        &["list", "get", "body", "preview-undo", "undo"],
+        &[
+            "list",
+            "get",
+            "body",
+            "preview-undo",
+            "undo",
+            "import-list",
+            "import-detail",
+        ],
     ),
     ("schema", "接口版本及 JSON Schema", &["version", "export"]),
     (

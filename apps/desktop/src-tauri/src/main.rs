@@ -4,8 +4,9 @@ mod pdf_preview;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
-    BibliographyFormat, Error, ExportFormat, ExportRequest, ExportScope, PackageLimits,
-    RepairOptions, RepairPlan, Result, TrashPurgePreview, Workspace, WorkspaceInfo, dispatch,
+    BibliographyFormat, Error, ExportFormat, ExportHistory, ExportRequest, ExportScope,
+    PackageLimits, RepairOptions, RepairPlan, Result, TrashPurgePreview, Workspace, WorkspaceInfo,
+    dispatch,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -534,6 +535,34 @@ fn choose_output(
         .transpose()
 }
 
+fn export_history(app: &AppHandle) -> Result<ExportHistory> {
+    let path = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| Error::new("APP_CONFIG", error.to_string()))?;
+    Ok(ExportHistory::new(path.join("export-history.sqlite")))
+}
+
+fn remember_export(app: &AppHandle, workspace: &Workspace, token: Uuid, result: &Value) {
+    let saved = (|| export_history(app)?.record(workspace.inspect_info()?.workspace_id, result))();
+    if let Err(error) = saved {
+        let _ = app.emit(
+            "researchatlas-export-history-warning",
+            serde_json::json!({
+                "token": token,
+                "message": format!("文件已导出，导出历史登记失败：{}", error.message),
+            }),
+        );
+    }
+}
+
+#[tauri::command]
+async fn list_export_history(app: AppHandle, token: Uuid, before: Option<Uuid>) -> Result<Value> {
+    let workspace = app.state::<Session>().selected(token)?;
+    worker(move || export_history(&app)?.list(workspace.inspect_info()?.workspace_id, before, None))
+        .await
+}
+
 #[tauri::command]
 async fn export_bibliography(
     app: AppHandle,
@@ -559,9 +588,9 @@ async fn export_bibliography(
                 format!("请使用 .{extension} 扩展名"),
             ));
         }
-        workspace
-            .bibliography_export(&path, format, ids, include_archived)
-            .map(Some)
+        let result = workspace.bibliography_export(&path, format, ids, include_archived)?;
+        remember_export(&app, &workspace, token, &result);
+        Ok(Some(result))
     })
     .await
 }
@@ -610,13 +639,14 @@ async fn export_research(
             return Ok(None);
         };
         session.selected(token)?;
-        ws.export_data(ExportRequest {
+        let result = ws.export_data(ExportRequest {
             path,
             format,
             scope,
             limits,
-        })
-        .map(Some)
+        })?;
+        remember_export(&app, &ws, token, &result);
+        Ok(Some(result))
     })
     .await
 }
@@ -1234,6 +1264,7 @@ fn main() {
             choose_import,
             choose_bibliography,
             export_bibliography,
+            list_export_history,
             choose_attachments,
             save_attachment,
             export_research,

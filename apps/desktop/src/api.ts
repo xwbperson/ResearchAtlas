@@ -61,6 +61,18 @@ export interface GraphEdge { id: string; from: string; to: string; kind: string;
 export interface ResearchGraph { nodes: TreeEntry[]; edges: GraphEdge[]; hidden: number }
 export interface SearchHit { record: Item; path: string[]; excerpt: string | null; archived: boolean }
 export interface List<T> { items: T[]; next_cursor: string | null }
+export interface ExportReceipt {
+  id: string;
+  exported_at: string;
+  format: string;
+  path: string;
+  records: number | null;
+  package_id: string | null;
+}
+
+export function listExportHistory(token: string, before: string | null = null) {
+  return invoke<List<ExportReceipt>>("list_export_history", { token, before });
+}
 export interface BatchResult<T = Item> { data: { results: T[] }; workspace_revision: number }
 export interface Markdown {
   record: Item;

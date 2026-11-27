@@ -105,6 +105,15 @@ export function App() {
     }).then(unlisten=>{if(active)stop=unlisten;else unlisten();}).catch(report);
     return()=>{active=false;stop?.();};
   },[changed,report,token]);
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    void listen<{token:string;message:string}>("researchatlas-export-history-warning", event => {
+      if (active && event.payload.token === token) setError(event.payload.message);
+    }).then(unlisten => { if (active) stop = unlisten; else unlisten(); }).catch(report);
+    return () => { active = false; stop?.(); };
+  }, [report, token]);
 
   useEffect(() => {
     if (!token || recoveryRequired) { setSynchronizing(false); return; }
@@ -256,7 +265,8 @@ export function App() {
           tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
         {screen === "map" && <ResearchMap token={workspace.token} workspaceId={workspace.info.workspace_id} tree={tree} onSelect={item => void openItem(item)} />}
         {screen === "settings" && <Settings workspace={workspace} theme={theme} onTheme={setTheme}
-          onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)} onChanged={changed} onError={report}/>}
+          onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)}
+          onImport={() => setImporting(true)} onExport={() => setExporting(true)} onChanged={changed} onError={report}/>}
       </div>}
     <footer className="statusbar">
       <Status state={opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
@@ -271,7 +281,7 @@ export function App() {
       onSelect={hit => void openItem(hit.record,hit.archived)} />}
     {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)} onChanged={changed} />}
     {exporting && workspace && <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
-      tree={tree} item={selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
+      tree={tree} item={screen!=="settings"&&selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
       onClose={() => setExporting(false)} />}
     {workspace && material?.kind === "attachment" && <AttachmentPreview token={workspace.token} item={material} onClose={() => setMaterial(null)}/>}
     {workspace && material?.kind === "resource" && <ResourceForm token={workspace.token} item={material} guard={guard} onClose={() => setMaterial(null)} onChanged={changed}/>}

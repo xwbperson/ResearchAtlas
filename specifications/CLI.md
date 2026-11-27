@@ -15,7 +15,7 @@
 | 评分 | evaluation add、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
 | 调研提示词和任务 | prompt render、task create、task export、task list |
 | 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace restore |
-| 历史与维修 | history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
+| 历史与维修 | history import-list、history import-detail、history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
 | 接口规范 | schema version、schema export --name records |
 
 在 PowerShell 中用 --input 传入 UTF-8 JSON 文件。--input - 从标准输入读取 JSON。批处理命令使用对象 ID 和修订号。首次登记资源说明需要显式传入空散列。
@@ -32,6 +32,8 @@ $workspace = 'D:\科研工作区'
 ```
 
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
+
+`history import-list` 列出已提交导入。可用 `--limit` 控制页长，并在 JSON 中将返回的 `next_cursor` 作为 `before_operation` 请求下一页。`history import-detail --operation-id <UUID>` 返回对应批次的处理结果及本地映射，下一页用 JSON 参数 `offset` 接收返回的 `next_offset`。确认撤销前先执行 `history preview-undo`。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 

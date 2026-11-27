@@ -12,6 +12,7 @@ import { TrashDialog } from "./RecordManagement";
 import { EditTemplateVersion } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
+import { ExchangeHistory } from "./ExchangeHistory";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 
@@ -467,15 +468,18 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
   </main>;
 }
 
-export function Settings({workspace, theme, onTheme, onOpen, onRestore, onClone, onChanged, onError}: {
+export function Settings({workspace, theme, onTheme, onOpen, onRestore, onClone, onImport, onExport, onChanged, onError}: {
   workspace: ActiveWorkspace; theme: string; onTheme: (value: string) => void; onOpen: () => void;
-  onRestore: () => void; onClone: () => void; onChanged: () => void; onError: (error: unknown) => void;
+  onRestore: () => void; onClone: () => void; onImport: () => void; onExport: () => void;
+  onChanged: () => void; onError: (error: unknown) => void;
 }) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [rebuilding, setRebuilding] = useState(false);
   const [status, setStatus] = useState("");
   const [details, setDetails] = useState<Template | null>(null);
   const [trash,setTrash]=useState(false);
+  const [exchangeHistory,setExchangeHistory]=useState(false);
+  const [exchangeHelp,setExchangeHelp]=useState(false);
   const [editingTemplate,setEditingTemplate]=useState<Template|null>(null);
   const [templateEpoch,setTemplateEpoch]=useState(0);
   useEffect(() => {
@@ -514,6 +518,13 @@ export function Settings({workspace, theme, onTheme, onOpen, onRestore, onClone,
           <small>{template.kind === "content" ? "内容模板" : "评分模板"} · 版本 {template.version}</small></span><ArrowRight size={15}/></button>)}</div>
     </section>
     <section className="surface settings-section">
+      <div className="section-title"><h2><ArrowRight size={18}/> 数据交换</h2></div>
+      <Button onClick={onImport} disabled={workspace.recovery_required}>导入数据包</Button>
+      <Button onClick={onExport} disabled={workspace.recovery_required}>导出资料</Button>
+      <Button icon={History} onClick={()=>setExchangeHistory(true)} disabled={workspace.recovery_required}>查看交换历史</Button>
+      <Button onClick={()=>setExchangeHelp(true)}>格式与 CLI 帮助</Button>
+    </section>
+    <section className="surface settings-section">
       <div className="section-title"><h2>界面</h2></div>
       <label className="toolbar-label">主题<select value={theme} onChange={event => onTheme(event.target.value)}>
         <option value="light">浅色</option><option value="dark">深色</option><option value="system">跟随系统</option>
@@ -529,5 +540,17 @@ export function Settings({workspace, theme, onTheme, onOpen, onRestore, onClone,
       nextVersion={Math.max(editingTemplate.version,...templates.filter(template=>template.id===editingTemplate.id).map(template=>template.version))+1}
       onClose={()=>setEditingTemplate(null)} onSaved={()=>{setEditingTemplate(null);setTemplateEpoch(value=>value+1);onChanged();}}/>}
     {trash&&<TrashDialog token={workspace.token} onClose={()=>setTrash(false)} onChanged={onChanged}/>}
+    {exchangeHistory&&<ExchangeHistory key={workspace.token} token={workspace.token} onClose={()=>setExchangeHistory(false)} onChanged={onChanged}/>}
+    {exchangeHelp&&<Modal title="数据交换格式与命令行" onClose={()=>setExchangeHelp(false)}>
+      <dl className="output-result">
+        <dt>ZIP 或目录包</dt><dd>导入、回写调研或转移选中的科研记录及依赖。</dd>
+        <dt>Markdown 和 HTML</dt><dd>阅读报告，可连同附带资源目录一起移动。</dd>
+        <dt>CSV 和 JSON</dt><dd>清单与元数据，便于表格处理或程序读取。</dd>
+        <dt>BibTeX 和 RIS</dt><dd>在文献库交换文献题录。</dd>
+      </dl>
+      <p>在安装目录运行 <code>research-cli.exe --help</code>。查询导入批次时指定工作区。</p>
+      <pre className="output-result">research-cli.exe --workspace "工作区目录" --json history import-list</pre>
+      <div className="modal-actions"><Button onClick={()=>setExchangeHelp(false)}>关闭</Button></div>
+    </Modal>}
   </main>;
 }

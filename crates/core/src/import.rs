@@ -186,7 +186,14 @@ impl Workspace {
             )?;
             Ok((
                 changed,
-                json!({"package_id": package.manifest.package_id, "report": report}),
+                json!({
+                    "package_id": package.manifest.package_id,
+                    "package_title": package.manifest.title,
+                    "source_name": request.path.file_name().and_then(|name| name.to_str()),
+                    "target_parent_id": request.target_parent_id,
+                    "mounted_at_root": request.mount_at_root,
+                    "report": report,
+                }),
             ))
         })
     }
