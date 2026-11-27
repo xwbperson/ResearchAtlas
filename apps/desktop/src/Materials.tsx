@@ -10,6 +10,9 @@ const RESOURCE_TYPES=[
   ["dataset","数据集"],["repository","开源仓库"],["software","软件工具"],["course","课程"],
   ["website","网站"],["benchmark","基准"],["lab","研究团队"],["other","其他"],
 ] as const;
+export function resourceType(item:Item){
+  return RESOURCE_TYPES.find(([value])=>value===field(item,"type"))?.[1]??"其他";
+}
 interface Preview {format:"image"|"text"|"pdf"|"pending"|"fault"|"other";data_url?:string;text?:string;size_bytes?:number;system_open?:boolean}
 
 export function AssetImage({token,id,alt}:{token:string;id:string;alt:string}){
@@ -27,14 +30,16 @@ export function AssetImage({token,id,alt}:{token:string;id:string;alt:string}){
   return source?<img src={source} alt={alt} loading="lazy"/>:<span className="unloaded-image">{alt|| (failure?"图片暂不可用":"正在读取图片")}</span>;
 }
 
-export function AttachmentPreview({token,item,link,folders,onClose,onChanged}: {
-  token:string;item:Item;link?:Item;folders?:Item[];onClose:()=>void;onChanged?:()=>void;
+export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath,onClose,onChanged}: {
+  token:string;item:Item;link?:Item;folders?:Item[];folderOwner?:string;ownerPath?:string[];
+  onClose:()=>void;onChanged?:()=>void;
 }){
   const [preview,setPreview]=useState<Preview|null>(null);
   const [name,setName]=useState(link?field(link,"display_name_override"):"");
   const [purpose,setPurpose]=useState(link?field(link,"purpose"):"");
   const [note,setNote]=useState(link?field(link,"note"):"");
   const [folder,setFolder]=useState(link?field(link,"folder_id"):"");
+  const [ownerFolders,setOwnerFolders]=useState<Item[]|undefined>();
   const [notice,setNotice]=useState("");
   const [failure,setFailure]=useState("");
   const [unlink,setUnlink]=useState(false);
@@ -44,19 +49,29 @@ export function AttachmentPreview({token,item,link,folders,onClose,onChanged}: {
       .catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
   },[item.id,token]);
+  useEffect(()=>{
+    if(!folderOwner)return;
+    let active=true;
+    void request<Item[]>(token,"attachment folders",{owner_id:folderOwner})
+      .then(items=>{if(active)setOwnerFolders(items);})
+      .catch(error=>{if(active)setFailure(errorText(error));});
+    return()=>{active=false;};
+  },[folderOwner,token]);
+  const folderChoices=folders??ownerFolders;
   async function update(){
     if(!link)return;
     setFailure("");
     try{
       await request(token,"relation update",{id:link.id,expect_revision:link.revision,fields:{
         display_name_override:name.trim()||null,purpose:purpose.trim()||null,note:note.trim()||null,
-        ...(folders ? {folder_id:folder||null} : {}),
+        ...(folderChoices ? {folder_id:folder||null} : {}),
       }});
       onChanged?.();onClose();
     }catch(error){setFailure(errorText(error));}
   }
   const available=preview&&!["pending","fault"].includes(preview.format);
   return <Modal title={name.trim()||label(item)} wide onClose={onClose}>
+    {ownerPath&&<p className="muted">所属对象 · {ownerPath.join(" / ")}</p>}
     {preview?.format==="image"&&preview.data_url&&<img className="attachment-image" alt={label(item)} src={preview.data_url}/>}
     {preview?.format==="text"&&<pre className="attachment-text">{preview.text}</pre>}
     {preview?.format==="pdf"&&<PdfReader key={token+item.id} token={token} id={item.id}/>}
@@ -68,7 +83,7 @@ export function AttachmentPreview({token,item,link,folders,onClose,onChanged}: {
     {link&&<div className="form-columns">
       <label>此处附件名称<input placeholder={label(item)} value={name} onChange={event=>setName(event.target.value)}/></label>
       <label>此处用途<input value={purpose} onChange={event=>setPurpose(event.target.value)}/></label>
-      {folders&&<AttachmentFolderSelect folders={folders} value={folder} onChange={setFolder} labelText="此处文件夹"/>}
+      {folderChoices&&<AttachmentFolderSelect folders={folderChoices} value={folder} onChange={setFolder} labelText="此处文件夹"/>}
       <label>此处备注<input value={note} onChange={event=>setNote(event.target.value)}/></label>
     </div>}
     {notice&&<p className="muted" role="status">{notice}</p>}
@@ -81,7 +96,8 @@ export function AttachmentPreview({token,item,link,folders,onClose,onChanged}: {
       {available&&<Button icon={Download} variant="primary" onClick={()=>void saveAttachment(token,item.id)
         .then(done=>{if(done)setNotice("附件已另存");}).catch(error=>setFailure(errorText(error)))}>另存</Button>}
     </div>
-    {unlink&&link&&<UnlinkDialog token={token} link={link} onClose={()=>setUnlink(false)} onChanged={()=>{onChanged?.();onClose();}}/>}
+    {unlink&&link&&<UnlinkDialog token={token} link={link} ownerPath={ownerPath}
+      onClose={()=>setUnlink(false)} onChanged={()=>{onChanged?.();onClose();}}/>}
   </Modal>;
 }
 
@@ -130,12 +146,13 @@ function PdfReader({token,id}: {token:string; id:string}) {
   </section>;
 }
 
-export function ReferenceView({token,item,link,onClose,onChanged}:{
-  token:string;item:Item;link?:Item;onClose:()=>void;onChanged?:()=>void;
+export function ReferenceView({token,item,link,ownerPath,onClose,onChanged}:{
+  token:string;item:Item;link?:Item;ownerPath?:string[];onClose:()=>void;onChanged?:()=>void;
 }){
   const [failure,setFailure]=useState("");
   const [unlink,setUnlink]=useState(false);
   return <Modal title={label(item)} wide onClose={onClose}>
+    {ownerPath&&<p className="muted">所属对象 · {ownerPath.join(" / ")}</p>}
     <p className="muted">{field(item,"doi")? "DOI "+field(item,"doi") : field(item,"type")}</p>
     {field(item,"abstract")&&<p className="quiet-note">{field(item,"abstract")}</p>}
     {field(item,"url")&&<Button icon={ArrowUpRight} onClick={()=>void openResearchLink(field(item,"url")).catch(error=>setFailure(errorText(error)))}>打开来源网页</Button>}
@@ -144,7 +161,8 @@ export function ReferenceView({token,item,link,onClose,onChanged}:{
     <div className="modal-actions"><Button onClick={onClose}>关闭</Button>
       {link&&<Button icon={Link2Off} onClick={()=>setUnlink(true)}>解除此处关联</Button>}
     </div>
-    {unlink&&link&&<UnlinkDialog token={token} link={link} onClose={()=>setUnlink(false)} onChanged={()=>{onChanged?.();onClose();}}/>}
+    {unlink&&link&&<UnlinkDialog token={token} link={link} ownerPath={ownerPath}
+      onClose={()=>setUnlink(false)} onChanged={()=>{onChanged?.();onClose();}}/>}
   </Modal>;
 }
 
@@ -207,8 +225,8 @@ function EvidenceForm({token,linkId,record,onClose,onChanged}:{
   </Modal>;
 }
 
-export function UnlinkDialog({token,link,onClose,onChanged}:{
-  token:string;link:Item;onClose:()=>void;onChanged:()=>void;
+export function UnlinkDialog({token,link,ownerPath,onClose,onChanged}:{
+  token:string;link:Item;ownerPath?:string[];onClose:()=>void;onChanged:()=>void;
 }){
   const [failure,setFailure]=useState("");
   const [busy,setBusy]=useState(false);
@@ -223,6 +241,7 @@ export function UnlinkDialog({token,link,onClose,onChanged}:{
   }
   return <Modal title={link.kind==="reference_evidence"?"移除证据":"解除关联"} onClose={onClose}>
     <p className="muted">{link.kind==="reference_evidence"?"移除选中的一条独立证据。":"解除当前对象对这条资料的引用。"}</p>
+    {ownerPath&&<p>所属对象 · {ownerPath.join(" / ")}</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
       <Button variant="danger" onClick={()=>void remove()} disabled={busy}>确认</Button></div>

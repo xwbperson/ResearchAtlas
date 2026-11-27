@@ -861,6 +861,142 @@ fn removing_an_attachment_folder_can_move_or_unlink_items_without_removing_share
     }
 }
 
+#[test]
+fn material_summary_keeps_per_owner_links_and_excludes_unrelated_or_archived_topics() {
+    use research_core::{AttachmentAdd, Kind, RecordQuery, dispatch};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "材料汇总").unwrap();
+    let [
+        direction,
+        other,
+        topic,
+        cross,
+        archived,
+        folder,
+        reference,
+        resource,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"本方向","role":"direction"}},
+        {"action":"create","id":other,"kind":"category","fields":{"title":"其他方向","role":"direction"}},
+        {"action":"create","id":topic,"kind":"topic","fields":{"title":"直属选题","direction_id":direction}},
+        {"action":"create","id":cross,"kind":"topic","fields":{"title":"交叉选题","direction_id":other}},
+        {"action":"create","id":archived,"kind":"topic","fields":{"title":"旧选题","direction_id":direction}},
+        {"action":"create","id":folder,"kind":"attachment_folder","fields":{"title":"选题附件","owner_id":topic,"owner_type":"topic"}},
+        {"action":"create","kind":"relation","fields":{"from_id":cross,"from_type":"topic",
+         "to_id":direction,"to_type":"category","relation_type":"secondary_direction"}},
+        {"action":"create","id":reference,"kind":"reference","fields":{"title":"汇总文献","type":"article"}},
+        {"action":"create","id":resource,"kind":"resource","fields":{"title":"汇总数据集","type":"dataset"}}
+    ]})).unwrap();
+    let section = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let input = temp.path().join("共享文件.txt");
+    fs::write(&input, b"same data for all owners").unwrap();
+    ws.add_attachments(
+        Uuid::new_v4(),
+        AttachmentAdd {
+            paths: vec![input],
+            owner_id: Some(direction),
+            expect_revision: None,
+            folder_id: None,
+        },
+    )
+    .unwrap();
+    let direct = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let asset: Uuid = serde_json::from_value(direct.fields["to_id"].clone()).unwrap();
+    let owners = [
+        (topic, "topic", Some(folder), "选题材料"),
+        (section.id, "section", None, "板块证据"),
+        (cross, "topic", None, "交叉方向材料"),
+        (archived, "topic", None, "旧材料"),
+    ];
+    let mut changes: Vec<_> = owners.into_iter().map(|(owner, kind, folder_id, name)| json!({
+        "action":"create","kind":"relation","fields":{"from_id":owner,"from_type":kind,"to_id":asset,
+        "to_type":"attachment","relation_type":"attachment_link","folder_id":folder_id,"display_name_override":name}
+    })).collect();
+    changes.extend([
+        json!({"action":"create","kind":"relation","fields":{"from_id":topic,"from_type":"topic",
+          "to_id":reference,"to_type":"reference","relation_type":"reference_link"}}),
+        json!({"action":"create","kind":"relation","fields":{"from_id":section.id,"from_type":"section",
+          "to_id":resource,"to_type":"resource","relation_type":"resource_link"}}),
+        json!({"action":"archive","id":archived,"archived":true,"expect_revision":ws.record(archived).unwrap().revision}),
+    ]);
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":changes}))
+        .unwrap();
+    let start = ws.info().unwrap();
+    let summary = |args| dispatch(&ws, "relation materials", args).unwrap();
+    let mut request = json!({"owner_id":direction,"to_types":["attachment"],"limit":1});
+    let mut rows = Vec::new();
+    loop {
+        let page = summary(request.clone());
+        rows.extend(page["items"].as_array().unwrap().iter().cloned());
+        if page["next_cursor"].is_null() {
+            break;
+        }
+        request["cursor"] = page["next_cursor"].clone();
+    }
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .all(|row| row["to"]["id"] == json!(asset) && row["availability"] == "available")
+    );
+    let by_owner = |id| {
+        rows.iter()
+            .find(|row| row["owner"]["id"] == json!(id))
+            .unwrap()
+    };
+    assert_eq!(
+        by_owner(topic)["link"]["fields"]["display_name_override"],
+        "选题材料"
+    );
+    assert_eq!(
+        by_owner(topic)["link"]["fields"]["folder_id"],
+        json!(folder)
+    );
+    assert_eq!(
+        by_owner(section.id)["owner_path"],
+        json!(["本方向", "直属选题", section.title()])
+    );
+    assert_eq!(by_owner(direction)["link"]["id"], json!(direct.id));
+    let archived_summary =
+        summary(json!({"owner_id":direction,"to_types":["attachment"],"include_archived":true}));
+    let all = archived_summary["items"].as_array().unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(all.iter().any(|row| row["owner"]["id"] == json!(archived)));
+    assert!(!all.iter().any(|row| row["owner"]["id"] == json!(cross)));
+    let resources = summary(json!({"owner_id":direction,"to_types":["reference","resource"]}));
+    let items = resources["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(
+        items
+            .iter()
+            .any(|row| row["owner"]["id"] == json!(topic) && row["to"]["id"] == json!(reference))
+    );
+    assert!(
+        items.iter().any(
+            |row| row["owner"]["id"] == json!(section.id) && row["to"]["id"] == json!(resource)
+        )
+    );
+    assert_eq!(ws.info().unwrap(), start);
+}
+
 #[cfg(windows)]
 #[test]
 fn fails_cleanly_when_both_the_markdown_and_workspace_draft_cannot_be_written() {

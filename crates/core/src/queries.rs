@@ -1,10 +1,10 @@
 use crate::journal::FileChanges;
-use crate::records::{active_children, normalize, record_by_id, require_record};
+use crate::records::{active_children, normalize, record_by_id, require_record, required_string};
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -45,6 +45,32 @@ pub struct SearchHit {
 pub struct SearchResult {
     pub items: Vec<SearchHit>,
     pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MaterialLinksQuery {
+    owner_id: Uuid,
+    to_types: Option<Vec<Kind>>,
+    cursor: Option<Uuid>,
+    limit: Option<u32>,
+    #[serde(default)]
+    include_archived: bool,
+}
+
+#[derive(Serialize)]
+struct MaterialLink {
+    link: Record,
+    to: Record,
+    owner: Record,
+    owner_path: Vec<String>,
+    availability: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct MaterialLinksPage {
+    items: Vec<MaterialLink>,
+    next_cursor: Option<Uuid>,
 }
 
 impl Workspace {
@@ -110,6 +136,84 @@ impl Workspace {
         self.read(|db, _| {
             let record = require_record(db, id)?;
             path_titles(db, &record)
+        })
+    }
+
+    pub(crate) fn material_links(&self, query: MaterialLinksQuery) -> Result<MaterialLinksPage> {
+        let supported = [Kind::Attachment, Kind::Reference, Kind::Resource];
+        let types = query.to_types.as_deref().unwrap_or(&supported);
+        if types.is_empty() || types.iter().any(|kind| !supported.contains(kind)) {
+            return Err(Error::new("INVALID_INPUT", "请选择附件、文献或科研资源"));
+        }
+        self.read(|db, _| {
+            let root = require_record(db, query.owner_id)?;
+            let direction = root.kind == Kind::Category && root.role() == "direction";
+            if !(root.kind == Kind::Topic || direction) || root.deleted_at.is_some() {
+                return Err(Error::new("INVALID_PARENT", "请选择活动方向或选题"));
+            }
+            let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
+            let mut select = db.prepare_cached(
+                "WITH research(id) AS (
+                    SELECT ?1
+                    UNION ALL
+                    SELECT id FROM records WHERE kind='topic' AND scope_id=?1 AND deleted_at IS NULL
+                    AND (?2 OR archived_at IS NULL)
+                 ), owners(id) AS (
+                    SELECT id FROM research
+                    UNION ALL
+                    SELECT section.id FROM records section JOIN research ON section.scope_id=research.id
+                    WHERE section.kind='section' AND section.deleted_at IS NULL AND (?2 OR section.archived_at IS NULL)
+                 )
+                 SELECT link.id, link.scope_id, target.id
+                 FROM owners JOIN records link ON link.scope_id=owners.id AND link.kind='relation'
+                 JOIN records target ON target.id=json_extract(link.fields,'$.to_id') AND target.deleted_at IS NULL
+                 LEFT JOIN records folder ON folder.id=json_extract(link.fields,'$.folder_id')
+                     AND folder.kind='attachment_folder' AND json_extract(folder.fields,'$.owner_id')=owners.id
+                 WHERE link.deleted_at IS NULL AND (?2 OR (link.archived_at IS NULL AND target.archived_at IS NULL))
+                 AND ((?3 AND target.kind='attachment' AND json_extract(link.fields,'$.relation_type')='attachment_link'
+                       AND (json_extract(link.fields,'$.folder_id') IS NULL OR (folder.id IS NOT NULL AND folder.deleted_at IS NULL)))
+                   OR (?4 AND target.kind='reference' AND json_extract(link.fields,'$.relation_type')='reference_link')
+                   OR (?5 AND target.kind='resource' AND json_extract(link.fields,'$.relation_type')='resource_link'))
+                 AND link.id > ?6 ORDER BY link.id LIMIT ?7",
+            )?;
+            let rows = select.query_map(
+                params![root.id.to_string(), query.include_archived, types.contains(&Kind::Attachment),
+                    types.contains(&Kind::Reference), types.contains(&Kind::Resource),
+                    query.cursor.map(|id| id.to_string()).unwrap_or_default(), limit as i64 + 1],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+            )?.collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut items = Vec::with_capacity(rows.len().min(limit));
+            let mut assets = HashMap::<String, String>::new();
+            for (link, owner, target) in rows.iter().take(limit) {
+                let load = |id: &str| require_record(db, crate::diagnostics::parse_id(id)?);
+                let link = load(link)?;
+                let owner = load(owner)?;
+                let to = load(target)?;
+                let mut owner_path = vec![root.title().to_owned()];
+                if owner.kind == Kind::Section && owner.scope_id != Some(root.id) {
+                    if let Some(parent) = owner.scope_id {
+                        owner_path.push(require_record(db, parent)?.title().to_owned());
+                    }
+                }
+                if owner.id != root.id {
+                    owner_path.push(owner.title().to_owned());
+                }
+                let availability = if to.kind == Kind::Attachment {
+                    let hash = required_string(&to.fields, "sha256")?;
+                    if let Some(availability) = assets.get(hash) {
+                        Some(availability.clone())
+                    } else {
+                        let asset = crate::assets::info_for_attachment(self, db, &to)?;
+                        assets.insert(asset.sha256, asset.availability.clone());
+                        Some(asset.availability)
+                    }
+                } else {
+                    None
+                };
+                items.push(MaterialLink {link, to, owner, owner_path, availability});
+            }
+            let next_cursor = if rows.len() > limit { items.last().map(|item| item.link.id) } else { None };
+            Ok(MaterialLinksPage {items, next_cursor})
         })
     }
 

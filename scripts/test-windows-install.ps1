@@ -261,6 +261,23 @@ try {
         }
     }
 
+    $summaryTopic = [guid]::NewGuid().ToString()
+    $summaryLink = [guid]::NewGuid().ToString()
+    $null = Invoke-ResearchCli @('batch','apply') @{operations=@(
+        @{action='create';id=$summaryTopic;kind='topic';fields=@{title='汇总验收选题';direction_id=$otherDirection}},
+        @{action='create';id=$summaryLink;kind='relation';fields=@{
+            from_id=$summaryTopic;from_type='topic';to_id=$savedLinks[0].fields.to_id;to_type='attachment';
+            relation_type='attachment_link';display_name_override='选题内的共享附件'
+        }}
+    )}
+    $aggregate = (Invoke-ResearchCli @('relation','materials') @{owner_id=$otherDirection;to_types=@('attachment')}).data
+    $topicAttachment = $aggregate.items | Where-Object { $_.link.id -eq $summaryLink }
+    if ($aggregate.items.Count -ne 3 -or $topicAttachment.owner.id -ne $summaryTopic -or
+        $topicAttachment.owner_path[-1] -ne '汇总验收选题' -or $topicAttachment.availability -ne 'available' -or
+        $topicAttachment.link.fields.display_name_override -ne '选题内的共享附件') {
+        throw '安装版材料汇总的实际所有者、显示名称或共享附件校验失败。'
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -319,6 +336,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     RestoreLocationVerified = $true
     AttachmentBatchVerified = $true
     FolderDispositionVerified = $true
+    MaterialSummaryVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

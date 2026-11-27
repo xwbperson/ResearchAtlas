@@ -7,7 +7,7 @@ import type { NavigationGuard } from "./Editor";
 import { PromptPreview, TaskDialog } from "./ResearchActions";
 import { EvaluationHistory } from "./Evaluation";
 import { RecordHistory, RecordManagement } from "./RecordManagement";
-import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog } from "./Materials";
+import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog, resourceType } from "./Materials";
 import { AttachmentDirectoryExportDialog, AttachmentFolderDialog } from "./AttachmentTools";
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
 import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
@@ -58,7 +58,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       {...separator}/>
     <section className="work-area">
       {active ? <Detail key={active.id} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
-        guard={guard} onSelect={onSelect} onChanged={onChanged} onError={onError}
+        guard={guard} archived={archived} onSelect={onSelect} onChanged={onChanged} onError={onError}
         onCreate={(kind) => setCreate({ kind, parent: active })} />
         : <Empty icon={Compass} title="选择一个分类、方向或选题"
           action={<Button variant="primary" icon={Plus} onClick={() => setCreate({ kind: "branch", parent: null })}>新建分类</Button>}>
@@ -77,8 +77,8 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   </div>;
 }
 
-function Detail({ token, item, tree, sectionId, epoch, guard, onSelect, onChanged, onError, onCreate }: {
-  token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard;
+function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect, onChanged, onError, onCreate }: {
+  token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard; archived:boolean;
   onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
   onCreate: (kind: CreateKind) => void;
 }) {
@@ -174,9 +174,9 @@ function Detail({ token, item, tree, sectionId, epoch, guard, onSelect, onChange
           : <Empty icon={List} title={branch ? "还没有子分类" : "还没有具体选题"} />}
       </div>}
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
-        guard={guard} onChanged={onChanged} onError={onError} />}
+        guard={guard} includeArchived={archived} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}
-        guard={guard} onChanged={onChanged} onError={onError} />}
+        guard={guard} includeArchived={archived} onChanged={onChanged} onError={onError} />}
       {tab === "evaluation" && <EvaluationHistory token={token} owner={item} epoch={epoch} onChanged={onChanged} />}
     </div>
     {edit && <EditItem token={token} item={item} onCancel={() => setEdit(false)} onSaved={() => { setEdit(false); onChanged(); }} />}
@@ -463,23 +463,27 @@ function EditItem({ token, item, onCancel, onSaved }: {
   </Modal>;
 }
 
-interface LinkRow {link:Item;to:Item;availability?:string}
+interface LinkRow {link:Item;to:Item;availability?:string|null;owner?:Item;owner_path?:string[]}
 
 function attachmentName({link,to}:LinkRow) {
   return field(link,"display_name_override") || label(to);
 }
 
-export function Links({ token, owner, types, epoch, guard, onChanged, onError }: {
+export function Links({ token, owner, types, epoch, guard, includeArchived=false, onChanged, onError }: {
   token: string; owner: Item; types: ("reference" | "resource" | "attachment")[]; epoch: number;
-  guard: NavigationGuard; onChanged: () => void; onError: (error: unknown) => void;
+  guard: NavigationGuard; includeArchived?:boolean; onChanged: () => void; onError: (error: unknown) => void;
 }) {
-  const [rows, setRows] = useState<LinkRow[] | null>(null);
+  const [summary,setSummary]=useState(false);
+  const [loaded,setLoaded]=useState<{summary:boolean;rows:LinkRow[]}|null>(null);
+  const [loadFailure,setLoadFailure]=useState("");
+  const [loadAttempt,setLoadAttempt]=useState(0);
+  const rows=loaded?.summary===summary ? loaded.rows : null;
   const [choices, setChoices] = useState<Item[] | null>(null);
   const [choice, setChoice] = useState("");
   const [failure, setFailure] = useState("");
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState("");
-  const [activeItem,setActiveItem]=useState<{link:Item;to:Item}|null>(null);
+  const [activeItem,setActiveItem]=useState<LinkRow|null>(null);
   const [resourceForm,setResourceForm]=useState(false);
   const [folders, setFolders] = useState<Item[]>([]);
   const [currentFolder, setCurrentFolder] = useState("");
@@ -489,6 +493,7 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
   const [checkedLinks,setCheckedLinks]=useState<string[]>([]);
   const [batchSave,setBatchSave]=useState<string[]|null>(null);
   const attachments = types.includes("attachment");
+  const supportsSummary=owner.kind==="topic"||owner.kind==="category"&&owner.fields.role==="direction";
   const groupKey = types.join(",");
   const folder = folders.find(item => item.id === currentFolder);
   const folderId = folder?.id ?? "";
@@ -503,7 +508,7 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
     return () => { active = false; };
   }, [attachments, epoch, onError, owner.id, token]);
   useEffect(()=>{
-    if(!attachments)return;
+    if(!attachments||summary)return;
     let active=true;
     let end:(()=>void)|undefined;
     void setAttachmentDropTarget(token,owner.id,folderId || null).catch(onError);
@@ -513,13 +518,22 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
       setNotice("已添加 "+(event.payload.count??0)+" 个附件");onChanged();
     }).then(stop=>{if(active)end=stop;else stop();}).catch(onError);
     return()=>{active=false;end?.();void setAttachmentDropTarget(token,null).catch(()=>{});};
-  },[attachments,folderId,onChanged,onError,owner.id,token]);
+  },[attachments,folderId,onChanged,onError,owner.id,summary,token]);
   useEffect(() => {
     let active = true;
+    setLoadFailure("");
     async function load() {
       const all:LinkRow[]=[];
       let cursor:string|null=null;
       do {
+        if (summary) {
+          const result:Page<LinkRow>=await request(token,"relation materials",{
+            owner_id:owner.id,to_types:groupKey.split(","),include_archived:includeArchived,limit:100,cursor,
+          });
+          cursor=result.next_cursor;
+          all.push(...result.items);
+          continue;
+        }
         const links:Page<Item>=await request(token,"relation list",{scope_id:owner.id,limit:100,cursor});
         if (!active) return;
         cursor=links.next_cursor;
@@ -533,11 +547,11 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
           }));
         all.push(...page.filter(({to})=>to.deleted_at===null));
       } while (active&&cursor);
-      if (active) setRows(all);
+      if (active) setLoaded({summary,rows:all});
     }
-    void load().catch(error=>{if(active)onError(error);});
+    void load().catch(error=>{if(active)setLoadFailure(errorText(error));});
     return () => { active = false; };
-  }, [epoch, groupKey, onError, owner.id, token]);
+  }, [epoch, groupKey, includeArchived, loadAttempt, owner.id, summary, token]);
   async function pick() {
     try {
       const pages = await Promise.all(types.map(kind => request<Page<Item>>(token, kind + " list", { limit: 500 })));
@@ -591,22 +605,44 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
   function openFolder(id:string) {
     setCurrentFolder(id);setAttachmentQuery("");
   }
-  const subfolders=folders.filter(item=>search ? matches(label(item)) : field(item,"parent_folder_id")===folderId);
+  const subfolders=summary ? [] : folders.filter(item=>search ? matches(label(item)) : field(item,"parent_folder_id")===folderId);
   const visibleRows=attachments ? rows?.filter(row=>{
     const entryFolder=field(row.link,"folder_id");
-    if (!inActiveFolder(row.link)) return false;
-    if (!search) return entryFolder===folderId;
+    if (!summary&&!inActiveFolder(row.link)) return false;
+    if (!search) return summary||entryFolder===folderId;
     return [attachmentName(row),label(row.to),field(row.to,"original_name"),field(row.to,"description"),
-      field(row.link,"purpose"),field(row.link,"note"),...words(row.to,"tags")].some(matches);
+      field(row.link,"purpose"),field(row.link,"note"),...words(row.to,"tags"),...(row.owner_path??[])].some(matches);
   }).sort((left,right)=>{
     const byName=attachmentName(left).localeCompare(attachmentName(right),"zh-CN");
     if (attachmentOrder==="size") return Number(right.to.fields.size_bytes??0)-Number(left.to.fields.size_bytes??0)||byName;
     if (attachmentOrder==="updated") return right.to.updated_at.localeCompare(left.to.updated_at)||byName;
     return byName;
   }) : rows;
+  const referenceGroups=new Map<string,LinkRow[]>();
+  const materialGroups=new Map<string,LinkRow[]>();
+  for(const row of visibleRows??[]){
+    if(summary&&row.to.kind==="reference"){
+      const group=referenceGroups.get(row.to.id)??[];
+      group.push(row);referenceGroups.set(row.to.id,group);
+    }else{
+      const key=attachments?"":row.to.kind==="reference"?"参考文献":resourceType(row.to);
+      const group=materialGroups.get(key)??[];
+      group.push(row);materialGroups.set(key,group);
+    }
+  }
+  function changeScope(next:boolean) {
+    if(next===summary)return;
+    setSummary(next);setNotice("");setLoadFailure("");setCheckedLinks([]);setActiveItem(null);
+  }
   return <section>
     <div className="section-title"><h2>{attachments ? "附件" : "关联资料"}</h2>
-      <div className="page-actions">
+      {supportsSummary&&<div className="segmented" role="group" aria-label={attachments?"附件范围":"科研资源范围"}>
+        <button type="button" aria-pressed={!summary} onClick={()=>changeScope(false)}>直接关联</button>
+        <button type="button" aria-pressed={summary} onClick={()=>changeScope(true)}>
+          {attachments||owner.kind==="topic"?"汇总":"含下属选题"}
+        </button>
+      </div>}
+      {!summary&&<div className="page-actions">
         {attachments && <>
           <Button icon={FolderPlus} onClick={()=>setFolderDialog({folder:null})} disabled={working}>新建文件夹</Button>
           <Button icon={FolderOpen} onClick={() => void add(true)} disabled={working}>添加目录</Button>
@@ -614,22 +650,25 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
         </>}
         {!attachments&&<Button icon={Plus} onClick={()=>setResourceForm(true)}>新建科研资源</Button>}
         <Button icon={Link2} onClick={() => void pick()}>关联已有{attachments ? "附件" : "资料"}</Button>
-      </div>
+      </div>}
     </div>
     {notice && <p className="muted" role="status">{notice}</p>}
+    {loadFailure&&<div className="attachment-controls"><p className="form-error" role="alert">{loadFailure}</p>
+      <Button onClick={()=>setLoadAttempt(value=>value+1)}>重试读取</Button></div>}
     {attachments&&<div className="attachment-controls">
-      <input type="search" aria-label="搜索附件和文件夹" placeholder="搜索附件和文件夹" value={attachmentQuery}
+      <input type="search" aria-label={summary?"搜索附件或所属对象":"搜索附件和文件夹"}
+        placeholder={summary?"搜索附件或所属对象":"搜索附件和文件夹"} value={attachmentQuery}
         onChange={event=>setAttachmentQuery(event.target.value)}/>
       <label className="toolbar-label">排序<select value={attachmentOrder}
         onChange={event=>setAttachmentOrder(event.target.value as typeof attachmentOrder)}>
         <option value="name">名称</option><option value="size">大小</option><option value="updated">更新时间</option>
       </select></label>
-      <Button icon={Download} disabled={!selectedLinks.length} onClick={()=>setBatchSave(selectedLinks)}>
+      {!summary&&<Button icon={Download} disabled={!selectedLinks.length} onClick={()=>setBatchSave(selectedLinks)}>
         批量另存{selectedLinks.length>0&&`（${selectedLinks.length}）`}
-      </Button>
+      </Button>}
       {selectedLinks.length>0&&<Button variant="ghost" onClick={()=>setCheckedLinks([])}>清除选择</Button>}
     </div>}
-    {attachments && folders.length > 0 && <nav className="breadcrumbs" aria-label="附件目录">
+    {attachments && !summary && folders.length > 0 && <nav className="breadcrumbs" aria-label="附件目录">
       <button type="button" onClick={() => openFolder("")}>附件根目录</button>
       {path.map(item => <span key={item.id}><ChevronRight size={12}/><button type="button" onClick={() => openFolder(item.id)}>{label(item)}</button></span>)}
     </nav>}
@@ -637,21 +676,47 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
       <Folder size={18}/><button type="button" className="record-detail-button" onClick={()=>openFolder(item.id)}>{label(item)}</button>
       <Button icon={Ellipsis} aria-label={`管理文件夹 ${label(item)}`} onClick={()=>setFolderDialog({folder:item})}/>
     </div>)}</div>}
-    {visibleRows?.length ? <div className="record-list">{visibleRows.map(({link, to, availability}) => <div className="record-row static" key={link.id}>
-      {attachments&&<input type="checkbox" aria-label={`选择 ${attachmentName({link,to})}`} checked={checked.has(link.id)}
+    {referenceGroups.size>0&&<section className="material-group">
+      <h3>参考文献</h3>
+      <div className="record-list">{[...referenceGroups].map(([id,group])=>{
+        const reference=group[0]?.to;
+        if(!reference)return null;
+        return <details className="reference-group" key={id}>
+          <summary>{label(reference)}<small className="muted">{group.length} 处关联</small></summary>
+          {group.map(row=><div className="record-row static" key={row.link.id}>
+            <button type="button" className="record-detail-button" onClick={()=>setActiveItem(row)}>
+              {row.owner_path?.join(" / ")}
+            </button>
+            {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
+            <Button onClick={()=>setActiveItem(row)}>查看文献证据</Button>
+          </div>)}
+        </details>;
+      })}</div>
+    </section>}
+    {[...materialGroups].map(([key,group])=><section key={key} className={key?"material-group":undefined}>
+      {key&&<h3>{key}</h3>}
+      <div className="record-list">{group.map(row => {
+      const {link,to,availability,owner_path}=row;
+      const purpose=field(link,"purpose")||field(link,"note");
+      return <div className="record-row static" key={link.id}>
+      {attachments&&!summary&&<input type="checkbox" aria-label={`选择 ${attachmentName(row)}`} checked={checked.has(link.id)}
         disabled={availability!=="available"}
         onChange={event=>{
           const selected=event.currentTarget.checked;
           setCheckedLinks(current=>selected?[...current,link.id]:current.filter(id=>id!==link.id));
         }}/>}
-      <Icon size={18}/><button type="button" className="record-detail-button" onClick={()=>setActiveItem({link,to})}>
-        {attachmentName({link,to})}
+      <Icon size={18}/><button type="button" className="record-detail-button" onClick={()=>setActiveItem(row)}>
+        {attachmentName(row)}
+        {owner_path&&<small className="material-owner" title={owner_path.join(" / ")}>{owner_path.join(" / ")}</small>}
       </button>
-      <small>{field(link, "purpose") || (availability === "pending" ? "待补齐" : availability === "fault" ? "故障"
-        : availability==="available"&&typeof to.fields.size_bytes==="number" ? `${to.fields.size_bytes.toLocaleString()} 字节` : itemType(to))}</small>
+      {purpose&&<small>{purpose}</small>}
+      {availability&&<small>{availability === "pending" ? "待补齐" : availability === "fault" ? "故障"
+        : availability==="available"&&typeof to.fields.size_bytes==="number" ? `${to.fields.size_bytes.toLocaleString()} 字节` : itemType(to)}</small>}
       {availability === "available" && <Button icon={Download} onClick={() => void save(to)}>另存</Button>}
-    </div>)}</div> : subfolders.length === 0 && <Empty icon={Icon} title={rows ? (search?"未找到匹配的附件或文件夹":"暂无关联记录") : "正在读取关联记录"}>
-      {attachments&&!search&&"可将文件或文件夹拖到附件页。"}
+      </div>})}</div>
+    </section>)}
+    {!visibleRows?.length&&subfolders.length===0&&!loadFailure&&<Empty icon={Icon} title={rows ? (search?(summary?"未找到匹配的附件":"未找到匹配的附件或文件夹"):"暂无关联记录") : "正在读取关联记录"}>
+      {attachments&&!summary&&!search&&"可将文件或文件夹拖到附件页。"}
     </Empty>}
     {choices && <Modal title="关联已有记录" onClose={() => setChoices(null)}>
       <label>选择记录<select value={choice} onChange={event => setChoice(event.target.value)}>
@@ -662,11 +727,12 @@ export function Links({ token, owner, types, epoch, guard, onChanged, onError }:
       <div className="modal-actions"><Button onClick={() => setChoices(null)}>取消</Button>
         <Button variant="primary" disabled={!choice} onClick={() => void link()}>关联</Button></div>
     </Modal>}
-    {activeItem?.to.kind==="attachment"&&<AttachmentPreview token={token} item={activeItem.to} link={activeItem.link} folders={folders}
+    {activeItem?.to.kind==="attachment"&&<AttachmentPreview token={token} item={activeItem.to} link={activeItem.link}
+      folders={summary?undefined:folders} folderOwner={activeItem.owner?.id} ownerPath={activeItem.owner_path}
       onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
     {activeItem?.to.kind==="reference"&&<ReferenceView token={token} item={activeItem.to} link={activeItem.link}
-      onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
-    {activeItem?.to.kind==="resource"&&<ResourceForm token={token} owner={owner} item={activeItem.to} guard={guard}
+      ownerPath={activeItem.owner_path} onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
+    {activeItem?.to.kind==="resource"&&<ResourceForm token={token} owner={activeItem.owner??owner} item={activeItem.to} guard={guard}
       onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
     {resourceForm&&<ResourceForm token={token} owner={owner} guard={guard} onClose={()=>setResourceForm(false)} onChanged={onChanged}/>}
     {folderDialog&&<AttachmentFolderDialog token={token} owner={owner} folders={folders} folder={folderDialog.folder}

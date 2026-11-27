@@ -115,7 +115,16 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "relation",
         "对象关联",
-        &["list", "get", "add", "update", "delete", "remove", "graph"],
+        &[
+            "list",
+            "get",
+            "add",
+            "update",
+            "delete",
+            "remove",
+            "graph",
+            "materials",
+        ],
     ),
     (
         "reference_evidence",
