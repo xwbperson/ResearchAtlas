@@ -59,6 +59,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 使用 `attachment references --id <附件ID>` 查看结构化关联、当前 Markdown 正文、持久草稿中的引用及扫描警告。`attachment delete` 或 `batch apply` 中的附件删除操作需要 `confirmed: true`、附件的 `expect_revision`、预览的 `attachment_usage_token`，以及同一预览的 `workspace_revision` 作为 `expect_workspace_revision`。提交前会重新核对引用。回收站中的附件可用 `attachment restore --id <附件ID>` 及当前 `expect_revision` 恢复，已有引用可再次访问原件。
 
+`history trash-purge-preview --batch-id <删除批次ID>` 预览永久清理记录。`history trash-purge-apply` 需要该批次、`expect_workspace_revision` 和 `confirmation: "永久清理"`。随后可通过 `attachment reclaim-preview` 查看无记录或历史依赖且散列校验通过的附件文件。`attachment reclaim-apply` 接受预览的 `plan`、从清单中选择的 SHA-256 数组 `selected`、确认文字 `confirmation: "释放空间"` 以及可选幂等 `operation_id`。提交会再次核对工作区、依赖和实际字节。结果记录释放的字节数和原资产审计记录，恢复副本在事务完成后清理。
+
 使用 `relation materials` 读取方向或选题的材料汇总。`owner_id` 指向当前方向或选题。返回范围包括该对象、直属选题和这些对象的调研板块。`to_types` 可选 `attachment`、`reference` 或 `resource` 的数组。响应 `items` 中的每项包含 `link`、`to`、实际 `owner`、从查询对象起算的 `owner_path` 和附件的 `availability`。同一个共享对象可能对应多条关联。默认隐藏归档的下属选题、板块、关联和目标，可用 `include_archived: true` 查看。翻页将 `next_cursor` 传给 `cursor`。
 
 `search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。

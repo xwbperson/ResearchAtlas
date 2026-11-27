@@ -352,6 +352,36 @@ try {
     $restoredLocation = (Invoke-ResearchCli @('attachment','location','--id',$storedId)).data.path
     if ($restoredLocation -ne $storedPath) { throw '恢复后的附件未回到原有受管文件。' }
 
+    $retireInput = Join-Path $root '空间清理验收.txt'
+    Set-Content -LiteralPath $retireInput -Value '独立的清理验收附件' -Encoding utf8NoBOM
+    $retireAsset = (Invoke-ResearchCli @('attachment','add') @{paths=@($retireInput)}).data.data.results[0]
+    $retirePath = (Invoke-ResearchCli @('attachment','location','--id',$retireAsset.id)).data.path
+    $retireUsage = (Invoke-ResearchCli @('attachment','references','--id',$retireAsset.id)).data
+    $retireDelete = (Invoke-ResearchCli @('attachment','delete','--id',$retireAsset.id) @{
+        expect_revision=$retireAsset.revision;confirmed=$true;expect_workspace_revision=$retireUsage.workspace_revision;
+        attachment_usage_token=$retireUsage.attachment_usage_token
+    }).data.data.results[0].deleted_records[0]
+    $protectedPreview = (Invoke-ResearchCli @('attachment','reclaim-preview')).data
+    if ($protectedPreview.plan.files | Where-Object sha256 -eq $retireAsset.fields.sha256) {
+        throw '空间清理错误地列出了回收站里的可恢复附件。'
+    }
+    $purgeAsset = (Invoke-ResearchCli @('history','trash-purge-preview','--batch-id',$retireDelete.delete_batch_id)).data
+    $null = Invoke-ResearchCli @('history','trash-purge-apply','--batch-id',$retireDelete.delete_batch_id) @{
+        expect_workspace_revision=$purgeAsset.workspace_revision;confirmation='永久清理'
+    }
+    $reclaimPreview = (Invoke-ResearchCli @('attachment','reclaim-preview')).data
+    $reclaimCandidate = $reclaimPreview.plan.files | Where-Object sha256 -eq $retireAsset.fields.sha256
+    if (!$reclaimCandidate -or $reclaimCandidate.size_bytes -ne (Get-Item -LiteralPath $retireInput).Length) {
+        throw '无引用附件未被正确列入空间清理预览。'
+    }
+    $reclaimed = (Invoke-ResearchCli @('attachment','reclaim-apply') @{
+        plan=$reclaimPreview.plan;selected=@($reclaimCandidate.sha256);confirmation='释放空间'
+    }).data.data
+    if ($reclaimed.reclaimed_files -ne 1 -or $reclaimed.reclaimed_bytes -ne $reclaimCandidate.size_bytes -or
+        [IO.File]::Exists($retirePath) -or ![IO.File]::Exists($storedPath)) {
+        throw '安装版附件空间清理结果与预览或共享保护不符。'
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -414,6 +444,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     AttachmentMetadataAndLocationVerified = $true
     ResourceDetailsVerified = $true
     AttachmentUsageVerified = $true
+    AssetReclamationVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

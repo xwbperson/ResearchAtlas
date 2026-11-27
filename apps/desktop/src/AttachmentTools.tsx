@@ -26,6 +26,85 @@ type AttachmentUsagePreview = {
   };
 };
 
+type ReclaimPreview = {
+  plan:{workspace_id:string;workspace_revision:number;files:{sha256:string;path:string;size_bytes:number;revision:number}[]};
+  reclaimable_bytes:number;
+  retained_assets:number;
+  issues:{sha256:string;path:string;message:string}[];
+};
+
+export function AttachmentReclaimDialog({token,onClose,onChanged}: {
+  token:string;onClose:()=>void;onChanged:()=>void;
+}) {
+  const [preview,setPreview]=useState<ReclaimPreview|null>(null);
+  const [selection,setSelection]=useState<string[]>([]);
+  const [confirmation,setConfirmation]=useState("");
+  const [refresh,setRefresh]=useState(0);
+  const [operationId,setOperationId]=useState(()=>crypto.randomUUID());
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState("");
+  const [notice,setNotice]=useState("");
+  useEffect(()=>{
+    let active=true;
+    setPreview(null);setFailure("");setConfirmation("");setNotice("");setSelection([]);
+    setOperationId(crypto.randomUUID());
+    void request<ReclaimPreview>(token,"attachment reclaim-preview")
+      .then(result=>{if(active)setPreview(result);}).catch(error=>{if(active)setFailure(errorText(error));});
+    return()=>{active=false;};
+  },[refresh,token]);
+
+  const chosen=new Set(selection);
+  const files=preview?.plan.files??[];
+  const bytes=files.reduce((total,file)=>total+(chosen.has(file.sha256)?file.size_bytes:0),0);
+  function select(next:string[]){setSelection(next);setOperationId(crypto.randomUUID());}
+  const close=()=>{if(!busy)onClose();};
+  async function reclaim(){
+    if(!preview||!selection.length||confirmation!=="释放空间"||busy)return;
+    setBusy(true);setFailure("");
+    try{
+      const result=await request<{data:{reclaimed_files:number;reclaimed_bytes:number}}>(token,"attachment reclaim-apply",{
+        plan:preview.plan,selected:selection,confirmation,operation_id:operationId,
+      });
+      setNotice(`已清理 ${result.data.reclaimed_files} 个文件，释放 ${result.data.reclaimed_bytes.toLocaleString()} 字节。`);
+      setPreview(null);setSelection([]);setConfirmation("");onChanged();
+    }catch(error){
+      if(["PLAN_STALE","FILE_CHANGED","BODY_CONFLICT"].includes(errorCode(error)))setPreview(null);
+      setFailure(errorText(error));
+    }finally{setBusy(false);}
+  }
+
+  return <Modal title="清理未引用的附件文件" wide onClose={close}>
+    {preview&&<>
+      <p role="status">{files.length?`可清理 ${files.length} 个文件，合计 ${preview.reclaimable_bytes.toLocaleString()} 字节。`:"没有可清理的文件。"}
+        {preview.retained_assets>0&&` ${preview.retained_assets} 个文件仍有记录或历史依赖。`}</p>
+      {files.length>0&&<>
+        <div className="page-actions"><Button disabled={busy} onClick={()=>select(files.map(file=>file.sha256))}>全选</Button>
+          <Button disabled={busy||!selection.length} onClick={()=>select([])}>清除选择</Button></div>
+        <ul className="task-list">{files.map(file=><li key={file.sha256}>
+          <label className="check-field"><input type="checkbox" checked={chosen.has(file.sha256)} disabled={busy}
+            onChange={event=>select(event.target.checked?[...selection,file.sha256]:selection.filter(hash=>hash!==file.sha256))}/>
+            <span title={file.path}>SHA-256 {file.sha256.slice(0,16)}… · {file.size_bytes.toLocaleString()} 字节</span>
+          </label>
+        </li>)}</ul>
+        <p>已选 {selection.length} 个文件，共 {bytes.toLocaleString()} 字节。清理需要暂存等量的恢复副本。</p>
+        <label>输入“释放空间”确认<input value={confirmation} onChange={event=>setConfirmation(event.target.value)} disabled={busy}/></label>
+      </>}
+      {preview.issues.length>0&&<details>
+        <summary>{preview.issues.length} 个文件需先诊断</summary>
+        <ul className="task-list">{preview.issues.map(issue=><li key={issue.sha256}>{issue.path} · {issue.message}</li>)}</ul>
+      </details>}
+    </>}
+    {!preview&&!notice&&!failure&&<p className="muted" role="status">正在检查依赖并核对文件散列</p>}
+    {notice&&<p role="status">{notice}</p>}
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    <div className="modal-actions"><Button onClick={close} disabled={busy}>关闭</Button>
+      {(!preview&&(notice||failure)||preview&&files.length===0)&&<Button onClick={()=>setRefresh(value=>value+1)}>重新扫描</Button>}
+      {files.length>0&&<Button icon={Trash2} variant="danger" onClick={()=>void reclaim()}
+        disabled={busy||!selection.length||confirmation!=="释放空间"}>确认释放空间</Button>}
+    </div>
+  </Modal>;
+}
+
 function usageLabel(owner:UsageOwner){
   return owner.path.join(" / ")+(owner.in_trash?"（在回收站）":owner.archived?"（已归档）":"");
 }

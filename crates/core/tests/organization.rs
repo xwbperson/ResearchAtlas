@@ -592,6 +592,121 @@ fn attachment_removal_reviews_live_markdown_and_keeps_shared_uses_recoverable() 
 }
 
 #[test]
+fn asset_reclamation_only_releases_reviewed_orphans_and_keeps_backups_independent() {
+    use research_core::AttachmentAdd;
+    use std::fs;
+
+    let (root, ws) = setup();
+    let add = |path: std::path::PathBuf| -> Uuid {
+        let result = ws
+            .add_attachments(
+                Uuid::new_v4(),
+                AttachmentAdd {
+                    paths: vec![path],
+                    owner_id: None,
+                    expect_revision: None,
+                    folder_id: None,
+                },
+            )
+            .unwrap();
+        serde_json::from_value(result["data"]["results"][0]["id"].clone()).unwrap()
+    };
+    let retire = |id| {
+        soft_delete(&ws, id);
+        let batch = ws.record(id).unwrap().delete_batch_id.unwrap();
+        ws.apply_trash_purge(
+            Uuid::new_v4(),
+            batch,
+            ws.info().unwrap().workspace_revision,
+            "永久清理",
+        )
+        .unwrap();
+    };
+    let inputs: [_; 3] = ["独占文件", "待验证文件", "共享文件"].map(|text| {
+        let input = root.path().join(format!("{text}.txt"));
+        fs::write(&input, text).unwrap();
+        input
+    });
+    let removable = add(inputs[0].clone());
+    let changed = add(inputs[1].clone());
+    let kept = add(inputs[2].clone());
+    let recoverable = add(inputs[2].clone());
+    let removable_path = ws.verified_attachment_location(removable).unwrap();
+    let changed_path = ws.verified_attachment_location(changed).unwrap();
+    let kept_path = ws.verified_attachment_location(kept).unwrap();
+    assert_eq!(
+        ws.verified_attachment_location(recoverable).unwrap(),
+        kept_path
+    );
+    soft_delete(&ws, recoverable);
+    let preview = || dispatch(&ws, "attachment reclaim-preview", json!({})).unwrap();
+    assert!(preview()["plan"]["files"].as_array().unwrap().is_empty());
+    retire(removable);
+    retire(changed);
+    let backup = root.path().join("独立备份.zip");
+    ws.backup(&backup).unwrap();
+    let first = preview();
+    let files = first["plan"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(first["retained_assets"], 1);
+    let changed_hash = changed_path.file_name().unwrap().to_str().unwrap();
+    let removable_hash = removable_path.file_name().unwrap().to_str().unwrap();
+    let mut request = json!({"plan":first["plan"],"selected":[changed_hash],"confirmation":"", "operation_id":Uuid::new_v4()});
+    assert_eq!(
+        dispatch(&ws, "attachment reclaim-apply", request.clone())
+            .unwrap_err()
+            .code,
+        "CONFIRMATION_REQUIRED"
+    );
+    request["confirmation"] = json!("释放空间");
+    fs::write(&changed_path, b"unexpected external bytes").unwrap();
+    assert_eq!(
+        dispatch(&ws, "attachment reclaim-apply", request.clone())
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    assert_eq!(
+        fs::read(&changed_path).unwrap(),
+        b"unexpected external bytes"
+    );
+    assert!(removable_path.is_file());
+    let fresh = preview();
+    assert_eq!(fresh["issues"][0]["sha256"], changed_hash);
+    request["plan"] = fresh["plan"].clone();
+    request["selected"] = json!([removable_hash]);
+    let released = dispatch(&ws, "attachment reclaim-apply", request.clone()).unwrap();
+    assert_eq!(released["data"]["reclaimed_files"], 1);
+    assert_eq!(
+        released["data"]["reclaimed_bytes"],
+        fs::metadata(&inputs[0]).unwrap().len()
+    );
+    assert_eq!(
+        dispatch(&ws, "attachment reclaim-apply", request).unwrap(),
+        released
+    );
+    assert!(!removable_path.exists());
+    assert!(kept_path.is_file());
+    assert!(ws.record(recoverable).unwrap().deleted_at.is_some());
+
+    let restored = Workspace::restore_backup(&backup, &root.path().join("备份恢复")).unwrap();
+    let relative = removable_path.strip_prefix(ws.root()).unwrap();
+    assert_eq!(
+        fs::read(restored.root().join(relative)).unwrap(),
+        fs::read(&inputs[0]).unwrap()
+    );
+    let again = add(inputs[0].clone());
+    assert_eq!(
+        ws.verified_attachment_location(again).unwrap(),
+        removable_path
+    );
+    assert_eq!(
+        fs::read(&removable_path).unwrap(),
+        fs::read(&inputs[0]).unwrap()
+    );
+}
+
+#[test]
 fn trash_purge_retires_an_attachment_record_without_reclaiming_its_blob() {
     let (root, ws) = setup();
     let local = root.path().join("验收资料.txt");

@@ -173,6 +173,8 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             "path": workspace.verified_attachment_location(id(&payload,"id")?)?,
         })),
         ("attachment", "references") => workspace.attachment_references(id(&payload, "id")?),
+        ("attachment", "reclaim-preview") => workspace.preview_asset_reclaim(),
+        ("attachment", "reclaim-apply") => workspace.reclaim_assets(decode(payload)?),
         ("attachment", "folders") => Ok(json!(
             workspace.attachment_folders(id(&payload, "owner_id")?)?
         )),
@@ -352,6 +354,26 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             workspace.historical_body(id(&payload, "operation_id")?, id(&payload, "record_id")?)
         }
         ("history", "preview-undo") => workspace.preview_undo(id(&payload, "batch_id")?),
+        ("history", "trash-purge-preview") => Ok(json!(
+            workspace.preview_trash_purge(id(&payload, "batch_id")?)?
+        )),
+        ("history", "trash-purge-apply") => {
+            let revision = payload
+                .get("expect_workspace_revision")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| {
+                    Error::new("CONFIRMATION_REQUIRED", "请提供永久清理预览的工作区版本")
+                })?;
+            workspace.apply_trash_purge(
+                optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4),
+                id(&payload, "batch_id")?,
+                revision,
+                payload
+                    .get("confirmation")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )
+        }
         ("history", "undo") => {
             let batch = id(&payload, "batch_id")?;
             let revision = payload

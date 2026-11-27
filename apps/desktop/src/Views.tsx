@@ -9,6 +9,7 @@ import { PromptPreview, TaskHistory } from "./ResearchActions";
 import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations, type EvaluationFilters } from "./evaluationFilters";
 import { TrashDialog } from "./RecordManagement";
+import { AttachmentReclaimDialog } from "./AttachmentTools";
 import { EditTemplateVersion } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
@@ -480,6 +481,7 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
   const [status, setStatus] = useState("");
   const [details, setDetails] = useState<Template | null>(null);
   const [trash,setTrash]=useState(false);
+  const [reclaim,setReclaim]=useState(false);
   const [exchangeHistory,setExchangeHistory]=useState(false);
   const [exchangeHelp,setExchangeHelp]=useState(false);
   const [editingTemplate,setEditingTemplate]=useState<Template|null>(null);
@@ -509,6 +511,7 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
         <div className="path-field"><dt>本地位置</dt><dd>{workspace.path.replace(/^\\\\\?\\/, "")}</dd></div></dl>
       <Button icon={RefreshCw} onClick={() => void rebuild()} disabled={rebuilding || workspace.recovery_required}>{rebuilding ? "正在重建" : "重建搜索索引"}</Button>
       <Button disabled={workspace.recovery_required} onClick={()=>setTrash(true)}>打开回收站</Button>
+      <Button disabled={workspace.recovery_required} onClick={()=>setReclaim(true)}>清理附件空间</Button>
       {status && <span className="muted settings-result" role="status">{status}</span>}
     </section>
     <WorkspaceMaintenance workspace={workspace} onRestore={onRestore} onClone={onClone} onChanged={onChanged} />
@@ -538,6 +541,7 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
       nextVersion={Math.max(editingTemplate.version,...templates.filter(template=>template.id===editingTemplate.id).map(template=>template.version))+1}
       onClose={()=>setEditingTemplate(null)} onSaved={()=>{setEditingTemplate(null);setTemplateEpoch(value=>value+1);onChanged();}}/>}
     {trash&&<TrashDialog token={workspace.token} onClose={()=>setTrash(false)} onChanged={onChanged}/>}
+    {reclaim&&<AttachmentReclaimDialog token={workspace.token} onClose={()=>setReclaim(false)} onChanged={onChanged}/>}
     {exchangeHistory&&<ExchangeHistory key={workspace.token} token={workspace.token} onClose={()=>setExchangeHistory(false)} onChanged={onChanged}/>}
     {exchangeHelp&&<Modal title="数据交换格式与命令行" onClose={()=>setExchangeHelp(false)}>
       <dl className="output-result">

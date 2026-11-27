@@ -1,6 +1,7 @@
 //! Shared workspace services for the desktop app, CLI, and data exchange.
 
 mod archive;
+mod asset_reclaim;
 mod assets;
 mod attachment_usage;
 mod backup;

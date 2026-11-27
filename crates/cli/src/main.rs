@@ -114,6 +114,8 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "references",
             "delete",
             "restore",
+            "reclaim-preview",
+            "reclaim-apply",
         ],
     ),
     (
@@ -189,6 +191,8 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "body",
             "preview-undo",
             "undo",
+            "trash-purge-preview",
+            "trash-purge-apply",
             "import-list",
             "import-detail",
         ],
