@@ -347,6 +347,11 @@ kbd {
 .editor-heading, .editor-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .editor-heading { margin: 0 0 11px; }
 .editor-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 11px; }
+.markdown-find { display: flex; flex-wrap: wrap; align-items: end; gap: 7px 10px; border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; margin-bottom: 9px; background: var(--layer); }
+.markdown-find label { display: flex; flex: 1 1 10rem; flex-direction: column; gap: 4px; min-width: 0; }
+.markdown-find input { width: 100%; min-height: 32px; background: var(--paper); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; }
+.markdown-find-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.markdown-find p { width: 100%; }
 .editor-heading h2 { font-size: 1.3rem; margin-bottom: 3px; }
 .editor-meta { color: var(--muted); font-size: .8rem; }
 .editor-footer { border-top: 1px solid var(--line); padding: 10px 0; margin-top: 12px; flex-wrap: wrap; }
@@ -363,6 +368,11 @@ kbd {
 .prose p, .prose pre, .prose blockquote, .prose ul, .prose ol { margin: .6em 0; }
 .prose code, .version-conflict pre { font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace; }
 .prose pre { background: var(--layer); border-radius: 6px; padding: 8px 10px; overflow: auto; }
+.prose .hljs-keyword, .prose .hljs-selector-tag, .prose .hljs-meta { color: var(--chart-series-4); font-weight: 650; }
+.prose .hljs-string, .prose .hljs-regexp { color: var(--accent); }
+.prose .hljs-number, .prose .hljs-literal { color: var(--warning); }
+.prose .hljs-title, .prose .hljs-built_in, .prose .hljs-type, .prose .hljs-attr { color: var(--chart-series-2); }
+.prose .hljs-comment, .prose .hljs-quote { color: var(--muted); font-style: italic; }
 .prose table, .data-table { width: 100%; border-collapse: collapse; text-align: left; }
 .prose td, .prose th, .data-table td, .data-table th { border: 1px solid var(--line); padding: 6px 8px; }
 .prose th, .data-table th { background: var(--layer); }

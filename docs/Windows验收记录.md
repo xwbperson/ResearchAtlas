@@ -19,7 +19,7 @@ cargo test --offline --locked --workspace
 
 构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 67 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
-当前安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 306,069,281 字节（291.89 MiB）。SHA-256 为 `B8DF00A84341BA0687E519F0D5B9530C085935D3150B36F8BE5E050BCC459E70`。该包通过 Windows 安装回归，覆盖导入及历史查询、中文搜索和归档分支筛选、6 分评分恢复、评分归一和历史排名、分类树批量移动、Markdown 和 HTML 报告导出、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+当前安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 306,113,492 字节（291.93 MiB）。SHA-256 为 `BBAE41C3BD94F7607A3ECD39C187D38F7D566230A5BBF8EA83AD7ECE34C7918E`。该包通过 Windows 安装回归，覆盖导入及历史查询、中文搜索和归档分支筛选、6 分评分恢复、评分归一和历史排名、分类树批量移动、Markdown 和 HTML 报告导出、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -44,7 +44,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | A11 | 通过 | Windows 已打开方向详情和导入最小样例。生产前端逐个点击六个标签页，核对 17 个默认板块、文献、选题、附件和当前分，编辑方向简介和正文后从 CLI 复读。修复编辑区内容较长时标签栏被压缩的问题。 |
 | A12 | 通过 | 生产前端逐个点击五个选题标签页，通过真实 CLI 写入并复读选题属性及板块正文，核对默认 15 个板块、文献、7 分评估和附件。核心另测选题重开及增量更新。 |
 | A13 | 通过 | 模板语义键不可重复，旧绑定保持，删除跟踪板块不虚增完整度，确认后新绑定生效并保留正文。 |
-| A14 | 通过 | Windows 阅读页实测 Markdown、中文表格、公式和章节链接。生产前端和真实 CLI 联动另测编辑保存、重载页面、重开同一工作区后的正文一致，并复核表格、KaTeX、代码块、内嵌图片尺寸、目录和章节链接。 |
+| A14 | 通过 | Windows 阅读页实测 Markdown、中文表格、公式和章节链接。生产前端和真实 CLI 联动另测编辑保存、重载页面、重开同一工作区后的正文一致，并复核表格、KaTeX、代码块高亮、内嵌图片尺寸、目录、章节链接、查找替换及撤销重做。 |
 | A15 | 通过 | Windows 桌面打开时直接修改测试 Markdown，文件监听更新正文及修订，搜索立即检索新增文本。关闭期间再修改，重开同一工作区后正文和修订再次更新。 |
 | A16 | 通过 | 保留编辑区草稿时从外部写入真实 Markdown 文件，生产前端通过 CLI 保存收到冲突并显示磁盘版，编辑区全文和保存草稿请求中的旧基线均保留。核心另测已落盘草稿与外部版本重开后同时存在。 |
 | A17 | 通过 | 归档树筛选、删除整枝、保留共享文献与资产、撤销恢复父子关系通过。原位置同名或选到非法父级时恢复被拒绝，重选合法父级后原 ID 和下属关系完整恢复。 |
@@ -123,6 +123,8 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | biblatex | 0.12.0 | MIT OR Apache-2.0 |
 | React，React DOM，Vite | 19.2.7，19.2.7，7.3.2 | MIT |
 | react-markdown，KaTeX | 10.1.0，0.16.45 | MIT |
+| rehype-highlight，lowlight | 7.0.2，3.3.0 | MIT |
+| highlight.js | 11.11.2 | BSD-3-Clause |
 | lucide-react | 0.577.0 | ISC |
 
 ## 大工作区测量
@@ -172,3 +174,5 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 设置中的数据交换历史联动发行版 CLI 实测新旧导入批次、来源文件、历史详情及撤销。撤销后复读工作区，确认移除了原批次新增的选题。前端以测试桥接验证导出收据展示。核心使用实际 ZIP 和 JSON 导出结果测试本机导出历史的重开、分页和工作区隔离，源数据库字节与工作区修订保持一致。
 
 界面与编辑设置支持字号、分类树和数据表格密度、正文默认视图、自动换行及编辑时自动保存。生产前端实测旧主题迁移、重开后保留偏好、关闭自动保存后仍可用 Ctrl+S 写入正文。模拟正文与草稿写入失败并另存后，再添加的文字仍受离开保护。关于页显示软件版本、工作区数据版本、开源依赖许可证和诊断入口。测试桥接提供软件版本和另存接口。
+
+正文查找替换通过生产前端联动发行版 CLI 实测。含 CRLF 的长文可按中文查找、循环定位并滚动显示选区。逐处替换、全部替换和替换为空均能进入编辑器的撤销、重做记录。替换保持字面文本，按 Ctrl+S 后用 CLI 复读保存结果。标明 Python 的代码块显示语法高亮，代码中的 HTML 保留为文字，未知语言保持可读。

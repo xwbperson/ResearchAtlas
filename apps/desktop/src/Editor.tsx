@@ -1,14 +1,16 @@
-import { useCallback, useDeferredValue, useEffect, useId, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
-import { Clipboard, Columns2, FileDown, FilePenLine, FileText, FileUp, Save, Settings2, Undo2 } from "lucide-react";
+import { Clipboard, Columns2, FileDown, FilePenLine, FileText, FileUp, Save, Search, Settings2, Undo2 } from "lucide-react";
 import { chooseMarkdown, errorCode, errorText, exportResearch, field, label, openResearchLink, request, saveRescue, type BatchResult, type Draft, type Item, type Markdown } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { AssetImage, AttachmentPreview, ReferenceView } from "./Materials";
 import { useInterfacePreferences, type EditorMode } from "./InterfacePreferences";
+import { MarkdownFindReplace } from "./MarkdownFindReplace";
 import "katex/dist/katex.min.css";
 
 export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
@@ -61,7 +63,7 @@ function MarkdownView({ text, token }: { text: string; token: string }) {
       </li>)}</ul></details>}
     <div ref={content}>
     {text.trim() ? <ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkMath]}
-      rehypePlugins={[[rehypeKatex, { trust: false, strict: "warn" }]]}
+      rehypePlugins={[[rehypeKatex, { trust: false, strict: "warn" }], rehypeHighlight]}
       urlTransform={(url, key) => (
         key === "src" && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(url)
           ? url
@@ -102,12 +104,14 @@ export function Editor({ token, item, guard, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [properties, setProperties] = useState(false);
   const [fileBusy, setFileBusy] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const active = useRef(true);
   const latestText = useRef("");
   const rescuedText = useRef<string | null>(null);
   const savedPromise = useRef<Promise<boolean> | null>(null);
   const generation = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const shown = useDeferredValue(text);
   const group = item.kind === "resource" || item.kind === "prompt" ? item.kind : "section";
   const id = item.id;
@@ -317,11 +321,38 @@ export function Editor({ token, item, guard, onSaved }: {
     finally { if (active.current) setFileBusy(false); }
   }
 
+  function openFindReplace() {
+    if (!canEdit) return;
+    if (currentMode === "read") setMode("edit");
+    setFindOpen(true);
+    searchField.current?.focus();
+  }
+
+  function closeFindReplace() {
+    setFindOpen(false);
+    input.current?.focus();
+  }
+
+  function findShortcut(event: ReactKeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape" && findOpen) {
+      event.preventDefault();
+      closeFindReplace();
+      return;
+    }
+    if (!canEdit || (!findOpen && event.target !== input.current) || !(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === "f" || key === "h") {
+      event.preventDefault();
+      openFindReplace();
+    }
+  }
+
   if (!loaded) return <Empty icon={FileText} title={failure || "正在读取正文"}>
     {failure && <Button onClick={() => void load().catch(error => setFailure(errorText(error)))}>重新读取</Button>}
   </Empty>;
 
-  return <section className="editor">
+  return <section className="editor" onKeyDown={findShortcut}>
     <div className="editor-heading">
       <div>
         <h2>{label(loaded.record)}</h2>
@@ -330,15 +361,18 @@ export function Editor({ token, item, guard, onSaved }: {
       <div className="segmented" aria-label="正文视图">
         {([["read", "阅读", FileText], ["edit", "编辑", FilePenLine], ["split", "分栏", Columns2]] as const)
           .map(([value, title, Icon]) => <button type="button" key={value} aria-pressed={currentMode === value} disabled={!canEdit && value !== "read"}
-            onClick={() => setMode(value)} title={title}><Icon size={15}/>{title}</button>)}
+            onClick={() => {if (value === "read") setFindOpen(false); setMode(value);}} title={title}><Icon size={15}/>{title}</button>)}
       </div>
     </div>
-    {group === "section" && <div className="editor-tools">
-      <Button icon={Settings2} disabled={!canEdit || saving} onClick={() => { void (async () => {
-        if (!dirty || await save(true)) setProperties(true);
-      })(); }}>板块属性</Button>
-      <Button icon={FileUp} disabled={!canEdit || fileBusy || saving} onClick={() => void importBody()}>导入 Markdown</Button>
-      <Button icon={FileDown} disabled={!bodyAvailable || fileBusy || saving} onClick={() => void exportBody()}>导出板块</Button>
+    {(group === "section" || canEdit) && <div className="editor-tools">
+      {group === "section" && <>
+        <Button icon={Settings2} disabled={!canEdit || saving} onClick={() => { void (async () => {
+          if (!dirty || await save(true)) setProperties(true);
+        })(); }}>板块属性</Button>
+        <Button icon={FileUp} disabled={!canEdit || fileBusy || saving} onClick={() => void importBody()}>导入 Markdown</Button>
+        <Button icon={FileDown} disabled={!bodyAvailable || fileBusy || saving} onClick={() => void exportBody()}>导出板块</Button>
+      </>}
+      {canEdit && <Button icon={Search} aria-expanded={findOpen} onClick={openFindReplace}>查找替换</Button>}
     </div>}
     {failure && <div className="inline-alert" role="alert">
       <div><strong>{failure}</strong>{note && <p>{note}</p>}</div>
@@ -359,6 +393,7 @@ export function Editor({ token, item, guard, onSaved }: {
     {!bodyAvailable && <div className="inline-alert">
       {loaded.state === "missing" ? "正文文件缺失，需从工作区诊断处理。" : "正文当前无法作为 UTF-8 Markdown 使用。"}
     </div>}
+    {findOpen && currentMode !== "read" && <MarkdownFindReplace text={text} editor={input} searchField={searchField} onClose={closeFindReplace}/>}
     <div className={"writing-area view-" + currentMode}>
       {currentMode !== "read" && <textarea ref={input} className="markdown-input" aria-label="Markdown 正文" value={text}
         spellCheck={false} wrap={preferences.wrapMarkdown ? "soft" : "off"} onChange={event => {
