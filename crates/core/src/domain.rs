@@ -527,11 +527,8 @@ fn ensure_relation(connection: &Connection, fields: &mut Fields) -> Result<()> {
         fields.insert("to_type".into(), json!(from.kind));
     }
     if relation == "attachment_link" {
-        if let Some(folder) = field_id(fields, "folder_id")? {
-            let folder = active_kind(connection, folder, Kind::AttachmentFolder)?;
-            if folder.identifier("owner_id")? != Some(from.id) {
-                return Err(invalid_parent("附件文件夹不属于当前对象"));
-            }
+        if let Some(folder_id) = field_id(fields, "folder_id")? {
+            attachment_link_folder(connection, from.id, folder_id)?;
         }
         for key in ["display_name_override", "purpose"] {
             fields.entry(key).or_insert(Value::Null);
@@ -546,4 +543,16 @@ fn ensure_relation(connection: &Connection, fields: &mut Fields) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub(crate) fn attachment_link_folder(
+    connection: &Connection,
+    owner: Uuid,
+    folder_id: Uuid,
+) -> Result<Record> {
+    let folder = active_kind(connection, folder_id, Kind::AttachmentFolder)?;
+    if folder.identifier("owner_id")? != Some(owner) {
+        return Err(invalid_parent("附件文件夹不属于当前对象"));
+    }
+    Ok(folder)
 }

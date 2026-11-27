@@ -463,10 +463,16 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                     "action": "archive", "id": record.id, "expect_revision": expected,
                     "archived": payload.get("archived").and_then(Value::as_bool).unwrap_or(true),
                 }),
-                "delete" => json!({
-                    "action": "delete", "id": record.id, "expect_revision": expected,
-                    "confirmed": payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false),
-                }),
+                "delete" => {
+                    let mut mutation = json!({
+                        "action": "delete", "id": record.id, "expect_revision": expected,
+                        "confirmed": payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false),
+                    });
+                    if let Some(disposition) = payload.get("attachment_disposition") {
+                        mutation["attachment_disposition"] = disposition.clone();
+                    }
+                    mutation
+                }
                 _ => json!({
                     "action": "restore", "id": record.id, "expect_revision": expected,
                     "descendants": payload.get("descendants").and_then(Value::as_bool).unwrap_or(false),

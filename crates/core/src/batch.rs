@@ -10,7 +10,7 @@ use crate::templates::{Template, default_template, template_by_version};
 use crate::workspace::now;
 use crate::{Error, Fields, Kind, Markdown, Record, Result, Workspace};
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -35,6 +35,13 @@ struct Batch {
     #[serde(default)]
     expect_workspace_revision: Option<i64>,
     operations: Vec<Mutation>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AttachmentDisposition {
+    MoveToParent,
+    Unlink,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +99,8 @@ enum Mutation {
         expect_revision: i64,
         #[serde(default)]
         confirmed: bool,
+        #[serde(default)]
+        attachment_disposition: Option<AttachmentDisposition>,
     },
     Restore {
         id: Uuid,
@@ -481,6 +490,68 @@ impl<'a> Editor<'a> {
         Ok(results)
     }
 
+    fn delete_attachment_folder(
+        &mut self,
+        folder: Record,
+        disposition: AttachmentDisposition,
+    ) -> Result<Value> {
+        if folder.kind != Kind::AttachmentFolder {
+            return Err(Error::new(
+                "INVALID_INPUT",
+                "只能为附件文件夹指定附件处置方式",
+            ));
+        }
+        let owner_id = required_id(&folder.fields, "owner_id")?;
+        ensure_active(&require_record(self.db, owner_id)?)?;
+        let parent = match (disposition, folder.scope_id) {
+            (AttachmentDisposition::MoveToParent, Some(id)) => Some(
+                crate::domain::attachment_link_folder(self.db, owner_id, id)?,
+            ),
+            _ => None,
+        };
+        let removed = self.soft_delete(folder)?;
+        let folder_ids: HashSet<_> = removed.iter().map(|folder| folder.id).collect();
+        let mut attachments = Vec::new();
+        for mut link in active_children(self.db, Kind::Relation, owner_id)? {
+            if link.fields.get("relation_type").and_then(Value::as_str) != Some("attachment_link") {
+                continue;
+            }
+            let current_folder = link.identifier("folder_id")?;
+            if !current_folder.is_some_and(|id| folder_ids.contains(&id)) {
+                continue;
+            }
+            let attachment = require_record(self.db, required_id(&link.fields, "to_id")?)?;
+            let title = link
+                .fields
+                .get("display_name_override")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| attachment.title());
+            attachments.push(json!({
+                "link_id":link.id, "id":attachment.id,"title":title,"folder_id":current_folder,
+                "attachment_in_trash":attachment.deleted_at.is_some(),
+            }));
+            match disposition {
+                AttachmentDisposition::MoveToParent => {
+                    // The destination was validated above. Keep existing links to recoverable
+                    // attachments, even when the attachment itself is currently in the trash.
+                    link.fields.insert(
+                        "folder_id".into(),
+                        json!(parent.as_ref().map(|folder| folder.id)),
+                    );
+                    let saved = self.save(link, false)?;
+                    self.touch_owner(&saved)?;
+                }
+                AttachmentDisposition::Unlink => {
+                    self.soft_delete(link)?;
+                }
+            }
+        }
+        Ok(json!({
+            "attachment_disposition":disposition, "folder_count":removed.len(),
+            "attachments":attachments,"destination":parent.map(|folder| json!({"id":folder.id,"title":folder.title()})),
+        }))
+    }
+
     fn restore(
         &mut self,
         mut first: Record,
@@ -529,6 +600,29 @@ impl<'a> Editor<'a> {
                         Uuid::parse_str(&id)
                             .map_err(|_| Error::new("WORKSPACE_CORRUPT", "回收站记录的 ID 无效"))?,
                     )?);
+                }
+                if record.kind == Kind::AttachmentFolder {
+                    let mut links = self.db.prepare_cached(
+                        "SELECT id FROM records WHERE kind='relation' AND scope_id=?1
+                           AND delete_batch_id=?2 AND json_extract(fields,'$.relation_type')='attachment_link'
+                           AND json_extract(fields,'$.folder_id')=?3 ORDER BY id",
+                    )?;
+                    let ids = links
+                        .query_map(
+                            params![
+                                required_id(&record.fields, "owner_id")?.to_string(),
+                                delete_batch.to_string(),
+                                record.id.to_string()
+                            ],
+                            |row| row.get::<_, String>(0),
+                        )?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    for id in ids {
+                        queue.push_back(require_record(
+                            self.db,
+                            crate::diagnostics::parse_id(&id)?,
+                        )?);
+                    }
                 }
             }
             if !descendants && is_content_owner(record.kind) {
@@ -807,6 +901,7 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     id,
                     expect_revision,
                     confirmed,
+                    attachment_disposition,
                 } => {
                     if !preview && (!confirmed || batch.expect_workspace_revision.is_none()) {
                         return Err(Error::new(
@@ -815,7 +910,11 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                         ));
                     }
                     let record = editor.check_baseline(id, expect_revision)?;
-                    json!(editor.soft_delete(record)?)
+                    if let Some(disposition) = attachment_disposition {
+                        editor.delete_attachment_folder(record, disposition)?
+                    } else {
+                        json!(editor.soft_delete(record)?)
+                    }
                 }
                 Mutation::Restore {
                     id,

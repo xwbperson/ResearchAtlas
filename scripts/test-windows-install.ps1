@@ -240,6 +240,27 @@ try {
         }
     }
 
+    $folder = (Invoke-ResearchCli @('attachment','folders') @{owner_id=$otherDirection}).data |
+        Where-Object id -eq $folderId
+    $removeFolder = @{operations=@(@{
+        action='delete';id=$folderId;expect_revision=$folder.revision;attachment_disposition='move_to_parent'
+    })}
+    $folderPreview = (Invoke-ResearchCli @('batch','preview') $removeFolder).data
+    if ($folderPreview.results[0].folder_count -ne 1 -or $folderPreview.results[0].attachments.Count -ne 2) {
+        throw '附件文件夹删除预览的影响范围不符。'
+    }
+    $removeFolder.operations[0].confirmed = $true
+    $removeFolder.expect_workspace_revision = $folderPreview.workspace_revision
+    $null = Invoke-ResearchCli @('batch','apply') $removeFolder
+    $remainingFolders = (Invoke-ResearchCli @('attachment','folders') @{owner_id=$otherDirection}).data
+    if ($remainingFolders | Where-Object id -eq $folderId) { throw '已回收文件夹仍显示在附件列表中。' }
+    foreach ($savedLink in $savedLinks) {
+        $relocated = (Invoke-ResearchCli @('relation','get','--id',$savedLink.id)).data
+        if ($relocated.deleted_at -or $relocated.fields.folder_id -or $relocated.fields.to_id -ne $savedLink.fields.to_id) {
+            throw '附件文件夹回收后，关联未正确移动到附件根目录。'
+        }
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -297,6 +318,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     HistoryExportVerified = $true
     RestoreLocationVerified = $true
     AttachmentBatchVerified = $true
+    FolderDispositionVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

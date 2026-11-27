@@ -738,6 +738,129 @@ fn managed_attachment_folders_and_batch_save_keep_owner_scope_and_file_bytes() {
     assert!(!invalid.exists());
 }
 
+#[test]
+fn removing_an_attachment_folder_can_move_or_unlink_items_without_removing_shared_assets() {
+    use research_core::{AttachmentAdd, Kind, RecordQuery};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "附件文件夹回收").unwrap();
+    let [owner, other, parent, folder, nested, shared_link] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":owner,"kind":"category","fields":{"title":"方向甲","role":"direction"}},
+        {"action":"create","id":other,"kind":"category","fields":{"title":"方向乙","role":"direction"}},
+        {"action":"create","id":parent,"kind":"attachment_folder","fields":{"title":"上级","owner_id":owner,"owner_type":"category"}},
+        {"action":"create","id":folder,"kind":"attachment_folder","fields":{"title":"待移除","owner_id":owner,"owner_type":"category","parent_folder_id":parent}},
+        {"action":"create","id":nested,"kind":"attachment_folder","fields":{"title":"子文件夹","owner_id":owner,"owner_type":"category","parent_folder_id":folder}}
+    ]})).unwrap();
+    let input = temp.path().join("原文件.txt");
+    let contents = b"shared file contents";
+    fs::write(&input, contents).unwrap();
+    ws.add_attachments(
+        Uuid::new_v4(),
+        AttachmentAdd {
+            paths: vec![input],
+            owner_id: Some(owner),
+            expect_revision: None,
+            folder_id: Some(nested),
+        },
+    )
+    .unwrap();
+    let link = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(owner),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let attachment: Uuid = serde_json::from_value(link.fields["to_id"].clone()).unwrap();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":link.id,"expect_revision":link.revision,"fields":{"display_name_override":"本处名称"}},
+        {"action":"create","id":shared_link,"kind":"relation","fields":{"from_id":other,"from_type":"category",
+         "to_id":attachment,"to_type":"attachment","relation_type":"attachment_link"}}
+    ]})).unwrap();
+    let blob = ws
+        .root()
+        .join(ws.attachment_info(attachment).unwrap().relative_path);
+    let shared_before = ws.record(shared_link).unwrap();
+
+    for disposition in ["move_to_parent", "unlink"] {
+        let mut request = json!({"operations":[{"action":"delete","id":folder,
+            "expect_revision":ws.record(folder).unwrap().revision,"attachment_disposition":disposition
+        }]});
+        let preview = ws.preview_batch(request.clone()).unwrap();
+        let summary = &preview["results"][0];
+        assert_eq!(summary["folder_count"], 2);
+        assert_eq!(summary["attachments"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["attachments"][0]["link_id"], json!(link.id));
+        assert_eq!(summary["attachments"][0]["title"], "本处名称");
+        assert_eq!(
+            ws.record(link.id).unwrap().fields["folder_id"],
+            json!(nested)
+        );
+        assert!(ws.record(folder).unwrap().deleted_at.is_none());
+        assert_eq!(
+            ws.apply_batch(Uuid::new_v4(), request.clone())
+                .unwrap_err()
+                .code,
+            "CONFIRMATION_REQUIRED"
+        );
+
+        request["operations"][0]["confirmed"] = json!(true);
+        request["expect_workspace_revision"] = preview["workspace_revision"].clone();
+        let operation = Uuid::new_v4();
+        ws.apply_batch(operation, request.clone()).unwrap();
+        assert_eq!(ws.record(folder).unwrap().delete_batch_id, Some(operation));
+        assert_eq!(ws.record(nested).unwrap().delete_batch_id, Some(operation));
+        let updated = ws.record(link.id).unwrap();
+        assert_eq!(
+            ws.record(shared_link).unwrap().revision,
+            shared_before.revision
+        );
+        assert!(ws.record(attachment).unwrap().deleted_at.is_none());
+        assert_eq!(fs::read(&blob).unwrap(), contents);
+
+        if disposition == "move_to_parent" {
+            assert_eq!(summary["destination"]["id"], json!(parent));
+            assert!(updated.deleted_at.is_none());
+            assert_eq!(updated.fields["folder_id"], json!(parent));
+            let undo = ws.preview_undo(operation).unwrap();
+            ws.apply_undo(
+                Uuid::new_v4(),
+                operation,
+                undo["workspace_revision"].as_i64().unwrap(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                ws.apply_batch(Uuid::new_v4(), request).unwrap_err().code,
+                "PLAN_STALE"
+            );
+        } else {
+            assert_eq!(updated.delete_batch_id, Some(operation));
+            let restore = json!({"operations":[{"action":"restore","id":folder,"descendants":true,
+                "expect_revision":ws.record(folder).unwrap().revision} ]});
+            let preview = ws.preview_batch(restore.clone()).unwrap();
+            assert!(
+                preview["results"][0]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|record| record["id"] == json!(link.id))
+            );
+            ws.apply_batch(Uuid::new_v4(), restore).unwrap();
+        }
+        assert!(ws.record(folder).unwrap().deleted_at.is_none());
+        assert!(ws.record(nested).unwrap().deleted_at.is_none());
+        let restored = ws.record(link.id).unwrap();
+        assert!(restored.deleted_at.is_none());
+        assert_eq!(restored.fields["folder_id"], json!(nested));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn fails_cleanly_when_both_the_markdown_and_workspace_draft_cannot_be_written() {
