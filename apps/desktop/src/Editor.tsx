@@ -8,10 +8,10 @@ import { Clipboard, Columns2, FileDown, FilePenLine, FileText, FileUp, Save, Set
 import { chooseMarkdown, errorCode, errorText, exportResearch, field, label, openResearchLink, request, saveRescue, type BatchResult, type Draft, type Item, type Markdown } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { AssetImage, AttachmentPreview, ReferenceView } from "./Materials";
+import { useInterfacePreferences, type EditorMode } from "./InterfacePreferences";
 import "katex/dist/katex.min.css";
 
 export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
-type Mode = "read" | "edit" | "split";
 
 const LOGICAL_URL=/^(attachment|ref):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
@@ -91,9 +91,10 @@ export function Editor({ token, item, guard, onSaved }: {
   guard: NavigationGuard;
   onSaved: () => void;
 }) {
+  const {preferences} = useInterfacePreferences();
   const [loaded, setLoaded] = useState<Markdown | null>(null);
   const [text, setText] = useState("");
-  const [mode, setMode] = useState<Mode>("read");
+  const [mode, setMode] = useState<EditorMode>(preferences.editorMode);
   const [note, setNote] = useState("");
   const [failure, setFailure] = useState("");
   const [draftStored, setDraftStored] = useState(false);
@@ -103,6 +104,7 @@ export function Editor({ token, item, guard, onSaved }: {
   const [fileBusy, setFileBusy] = useState(false);
   const active = useRef(true);
   const latestText = useRef("");
+  const rescuedText = useRef<string | null>(null);
   const savedPromise = useRef<Promise<boolean> | null>(null);
   const generation = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -112,8 +114,10 @@ export function Editor({ token, item, guard, onSaved }: {
   const dirty = loaded !== null && text !== (loaded.body ?? "");
   const bodyAvailable = loaded?.state === "available" || loaded?.state === "unregistered";
   const canEdit = bodyAvailable && item.source !== "builtin" && !loaded?.record.deleted_at;
+  const currentMode = canEdit ? mode : "read";
 
   const setDraftText = useCallback((value: string) => {
+    if (value !== latestText.current) rescuedText.current = null;
     latestText.current = value;
     setText(value);
   }, []);
@@ -178,16 +182,18 @@ export function Editor({ token, item, guard, onSaved }: {
       } catch (error) {
         if (!active.current) return false;
         setFailure(errorText(error));
-        let stored = false;
+        const draftBody = latestText.current;
+        let persisted = false;
         try {
           await request<Draft>(token, "section draft-save", {
-            id, body: latestText.current, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
+            id, body: draftBody, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
           });
-          stored = true;
+          persisted = true;
         } catch {
-          stored = false;
+          persisted = false;
         }
         if (active.current) {
+          const stored = persisted && latestText.current === draftBody;
           setDraftStored(stored);
           setNote(stored ? "草稿已保存在工作区" : "仅在内存，尚未持久化");
         }
@@ -206,14 +212,14 @@ export function Editor({ token, item, guard, onSaved }: {
   }, [canEdit, conflict, dirty, group, id, loaded, onSaved, token]);
 
   useEffect(() => {
-    if (!dirty || failure || !canEdit) return;
+    if (!preferences.autoSave || !dirty || failure || !canEdit) return;
     const timer = window.setTimeout(() => { void save(); }, 1500);
     return () => window.clearTimeout(timer);
-  }, [canEdit, dirty, failure, save, text]);
+  }, [canEdit, dirty, failure, preferences.autoSave, save, text]);
 
   useEffect(() => {
     const prevent = async () => {
-      if (!dirty) return true;
+      if (!dirty || rescuedText.current === latestText.current) return true;
       if (await save(true)) return true;
       input.current?.focus();
       return false;
@@ -234,11 +240,16 @@ export function Editor({ token, item, guard, onSaved }: {
       void request<Markdown>(token, group + " get", { id }).then(current => {
         if (!active.current || current.record.revision === loaded.record.revision) return;
         if (latestText.current !== (loaded.body ?? "")) {
+          const draftBody = latestText.current;
           setConflict(current);
           setFailure("编辑期间检测到磁盘正文变化。");
           void request<Draft>(token,"section draft-save",{
-            id,body:latestText.current,base_revision:loaded.record.revision,base_hash:loaded.record.body_hash,
-          }).then(()=>{if(active.current){setDraftStored(true);setNote("草稿已保存在工作区");}})
+            id,body:draftBody,base_revision:loaded.record.revision,base_hash:loaded.record.body_hash,
+          }).then(()=>{if(active.current){
+            const stored = latestText.current === draftBody;
+            setDraftStored(stored);
+            setNote(stored ? "草稿已保存在工作区" : "仅在内存，尚未持久化");
+          }})
             .catch(()=>{if(active.current)setNote("仅在内存，尚未持久化");});
           return;
         }
@@ -262,11 +273,13 @@ export function Editor({ token, item, guard, onSaved }: {
   }, [dirty, group, id, loaded, save, saving, setDraftText, token]);
 
   async function rescue(copy: boolean) {
+    const body = latestText.current;
     try {
-      if (copy) await navigator.clipboard.writeText(latestText.current);
-      else if (!await saveRescue(latestText.current)) return;
+      if (copy) await navigator.clipboard.writeText(body);
+      else if (!await saveRescue(body)) return;
+      if (!active.current || latestText.current !== body) return;
+      rescuedText.current = body;
       setNote(copy ? "已复制全文" : "已另存草稿全文");
-      guard.current = async () => true;
     } catch (error) {
       setFailure(errorText(error));
     }
@@ -316,7 +329,7 @@ export function Editor({ token, item, guard, onSaved }: {
       </div>
       <div className="segmented" aria-label="正文视图">
         {([["read", "阅读", FileText], ["edit", "编辑", FilePenLine], ["split", "分栏", Columns2]] as const)
-          .map(([value, title, Icon]) => <button type="button" key={value} aria-pressed={mode === value} disabled={!canEdit && value !== "read"}
+          .map(([value, title, Icon]) => <button type="button" key={value} aria-pressed={currentMode === value} disabled={!canEdit && value !== "read"}
             onClick={() => setMode(value)} title={title}><Icon size={15}/>{title}</button>)}
       </div>
     </div>
@@ -346,14 +359,14 @@ export function Editor({ token, item, guard, onSaved }: {
     {!bodyAvailable && <div className="inline-alert">
       {loaded.state === "missing" ? "正文文件缺失，需从工作区诊断处理。" : "正文当前无法作为 UTF-8 Markdown 使用。"}
     </div>}
-    <div className={"writing-area view-" + mode}>
-      {mode !== "read" && <textarea ref={input} className="markdown-input" aria-label="Markdown 正文" value={text}
-        spellCheck={false} readOnly={!canEdit} onChange={event => {
+    <div className={"writing-area view-" + currentMode}>
+      {currentMode !== "read" && <textarea ref={input} className="markdown-input" aria-label="Markdown 正文" value={text}
+        spellCheck={false} wrap={preferences.wrapMarkdown ? "soft" : "off"} onChange={event => {
           setDraftText(event.target.value);
           setDraftStored(false);
           if (!conflict) setFailure("");
         }} />}
-      {mode !== "edit" && <MarkdownView text={shown} token={token} />}
+      {currentMode !== "edit" && <MarkdownView text={shown} token={token} />}
     </div>
     <footer className="editor-footer">
       <Status state={failure ? "warning" : dirty ? "pending" : ""}>

@@ -41,7 +41,6 @@ export function App() {
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [material, setMaterial] = useState<Item | null>(null);
-  const [theme, setTheme] = useState(() => localStorage.getItem("researchatlas.theme.v1") ?? "light");
   const guard: NavigationGuard = useRef(null);
   const token = workspace?.token;
   const recoveryRequired = workspace?.recovery_required;
@@ -79,11 +78,6 @@ export function App() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [epoch, includeArchived, report, token]);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem("researchatlas.theme.v1", theme);
-  }, [theme]);
 
   useEffect(() => {
     if (!token) return;
@@ -264,7 +258,7 @@ export function App() {
         {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
         {screen === "map" && <ResearchMap token={workspace.token} workspaceId={workspace.info.workspace_id} tree={tree} onSelect={item => void openItem(item)} />}
-        {screen === "settings" && <Settings workspace={workspace} theme={theme} onTheme={setTheme}
+        {screen === "settings" && <Settings workspace={workspace}
           onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)}
           onImport={() => setImporting(true)} onExport={() => setExporting(true)} onChanged={changed} onError={report}/>}
       </div>}

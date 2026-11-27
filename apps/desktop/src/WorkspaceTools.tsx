@@ -247,7 +247,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
   }
 
   const journalBlocked = workspace.recovery_required || Boolean(report?.active_journals.length);
-  return <section className="surface settings-section">
+  return <section id="workspace-diagnostics" className="surface settings-section">
     <div className="section-title"><h2><HardDrive size={18}/>备份与诊断</h2></div>
     <div className="maintenance-actions">
       <Button icon={ScanLine} onClick={() => void diagnose()} disabled={Boolean(busy)}>诊断工作区</Button>

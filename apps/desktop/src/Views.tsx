@@ -13,6 +13,8 @@ import { EditTemplateVersion } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 import { ExchangeHistory } from "./ExchangeHistory";
+import { InterfaceSettings } from "./InterfacePreferences";
+import { About } from "./About";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 
@@ -468,8 +470,8 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
   </main>;
 }
 
-export function Settings({workspace, theme, onTheme, onOpen, onRestore, onClone, onImport, onExport, onChanged, onError}: {
-  workspace: ActiveWorkspace; theme: string; onTheme: (value: string) => void; onOpen: () => void;
+export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExport, onChanged, onError}: {
+  workspace: ActiveWorkspace; onOpen: () => void;
   onRestore: () => void; onClone: () => void; onImport: () => void; onExport: () => void;
   onChanged: () => void; onError: (error: unknown) => void;
 }) {
@@ -524,12 +526,8 @@ export function Settings({workspace, theme, onTheme, onOpen, onRestore, onClone,
       <Button icon={History} onClick={()=>setExchangeHistory(true)} disabled={workspace.recovery_required}>查看交换历史</Button>
       <Button onClick={()=>setExchangeHelp(true)}>格式与 CLI 帮助</Button>
     </section>
-    <section className="surface settings-section">
-      <div className="section-title"><h2>界面</h2></div>
-      <label className="toolbar-label">主题<select value={theme} onChange={event => onTheme(event.target.value)}>
-        <option value="light">浅色</option><option value="dark">深色</option><option value="system">跟随系统</option>
-      </select></label>
-    </section>
+    <InterfaceSettings/>
+    <About workspace={workspace}/>
     {details && <Modal title={details.title} wide onClose={() => setDetails(null)}>
       <pre className="template-json">{JSON.stringify(details.definition, null, 2)}</pre>
       <div className="modal-actions"><Button icon={Clipboard} onClick={() => void navigator.clipboard.writeText(JSON.stringify(details.definition, null, 2)).catch(onError)}>复制定义</Button>
