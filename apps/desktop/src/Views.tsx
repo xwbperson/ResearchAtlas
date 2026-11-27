@@ -11,6 +11,7 @@ import { filterEvaluations, type EvaluationFilters } from "./evaluationFilters";
 import { TrashDialog } from "./RecordManagement";
 import { EditTemplateVersion } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
+import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 
@@ -97,6 +98,7 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(false);
   const [attachments, setAttachments] = useState(false);
+  const [bibliography, setBibliography] = useState<"import" | "export" | null>(null);
   const Icon = group === "reference" ? BookOpen : Sparkles;
   const name = group === "reference" ? "参考文献" : "提示词";
   useEffect(() => { if (sectionId) setAttachments(false); }, [sectionId]);
@@ -139,10 +141,18 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
     } catch (error) { onError(error); }
   }
 
+  async function openBibliography(mode: "import" | "export") {
+    if (!guard.current || await guard.current()) setBibliography(mode);
+  }
+
   return <main className="general-page catalogue">
     <header className="page-header"><div><h1>{name}库</h1></div>
       <div className="page-actions">
         {group === "prompt" && <Button icon={History} onClick={() => setHistory(true)}>调研任务历史</Button>}
+        {group === "reference" && <>
+          <Button onClick={() => void openBibliography("import")}>批量导入文献</Button>
+          <Button onClick={() => void openBibliography("export")}>导出文献</Button>
+        </>}
         <Button icon={Plus} variant="primary" onClick={() => setAdding(true)}>新建{name}</Button>
       </div>
     </header>
@@ -194,6 +204,8 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
       onClose={() => setEditing(false)} onSave={item => {setActive(item);setEditing(false);onChanged();}}/>}
     {previewing && active && group === "prompt" && <PromptPreview token={token} prompt={active} onClose={() => setPreviewing(false)}/>}
     {history && <TaskHistory token={token} tree={tree} onClose={() => setHistory(false)} onChanged={onChanged}/>}
+    {bibliography === "import" && <BibliographyImport token={token} onClose={() => setBibliography(null)} onChanged={onChanged}/>}
+    {bibliography === "export" && <BibliographyExport token={token} rows={records ?? []} active={active} onClose={() => setBibliography(null)}/>}
   </main>;
 }
 

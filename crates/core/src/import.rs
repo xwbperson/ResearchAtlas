@@ -29,7 +29,7 @@ pub enum ImportIntent {
     Exchange,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub path: PathBuf,
@@ -114,6 +114,14 @@ impl Workspace {
 
     pub fn preview_import(&self, request: ImportRequest) -> Result<Value> {
         let package = Package::load(self, &request.path, &request.limits)?;
+        self.preview_loaded_import(package, request)
+    }
+
+    pub(crate) fn preview_loaded_import(
+        &self,
+        package: Package,
+        request: ImportRequest,
+    ) -> Result<Value> {
         self.read(|db, manifest| {
             let intent = import_intent(&package, &request, manifest.workspace_id)?;
             let revision = revision(db)?;
@@ -146,6 +154,16 @@ impl Workspace {
         confirmed_plan: String,
     ) -> Result<Value> {
         let package = Package::load(self, &request.path, &request.limits)?;
+        self.apply_loaded_import(operation, package, request, confirmed_plan)
+    }
+
+    pub(crate) fn apply_loaded_import(
+        &self,
+        operation: Uuid,
+        package: Package,
+        request: ImportRequest,
+        confirmed_plan: String,
+    ) -> Result<Value> {
         let request_hash = json!({"import": request, "plan": confirmed_plan, "package_fingerprint": package.fingerprint});
         self.write_transaction(operation, &request_hash, |db, files| {
             let identity: String = db.query_row(

@@ -9,7 +9,7 @@
 | 创建、查看或检查工作区 | workspace create、workspace info、workspace doctor |
 | 普通分类、方向和具体选题 | category tree、category create、category convert、topic list、topic create |
 | 正文 | section list、section get、section set-content |
-| 文献和科研资源 | reference add、reference link、reference_evidence add、resource add |
+| 文献和科研资源 | reference add、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
 | 评分 | evaluation add、evaluation set-current、evaluation overview --role direction、evaluation compare |
 | 调研提示词和任务 | prompt render、task create、task export、task list |
@@ -33,6 +33,8 @@ $workspace = 'D:\科研工作区'
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
+
+用 `reference bibliography-preview --path 文献.bib` 或 `--path 文献.ris` 预览。提交时给 `reference bibliography-import --input` 传入含 `path` 和预览返回的 `plan` 的 JSON，可加 `operation_id` 用于重试。`reference bibliography-export --path 文献.ris` 按扩展名选择格式，默认导出活动文献。也可用 JSON 的 `ids` 指定文献 UUID，或使用 `--include-archived` 纳入归档文献。
 
 工作区完整备份保留身份和调研任务。恢复完整备份时指定新位置。选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
 

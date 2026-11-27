@@ -106,6 +106,13 @@ export function chooseMarkdown(token: string) { return invoke<string | null>("ch
 export function chooseImport(token: string, directory: boolean) {
   return invoke<{ ticket: string; name: string } | null>("choose_import", { token, directory });
 }
+export type BibliographyFormat = "bibtex" | "ris";
+export function chooseBibliography(token: string) {
+  return invoke<{ticket: string; name: string} | null>("choose_bibliography", {token});
+}
+export function exportBibliography(token: string, format: BibliographyFormat, ids: string[] | null, includeArchived: boolean) {
+  return invoke<{path: string; records: number} | null>("export_bibliography", {token, format, ids, includeArchived});
+}
 export function chooseAttachments(token: string, owner: string, directory: boolean, folderId: string | null = null) {
   return invoke<BatchResult | null>("choose_attachments", { token, owner, directory, folderId });
 }

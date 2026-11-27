@@ -4,6 +4,7 @@ mod archive;
 mod assets;
 mod backup;
 mod batch;
+mod bibliography;
 mod commands;
 mod diagnostics;
 mod domain;
@@ -30,6 +31,7 @@ mod templates;
 mod workspace;
 
 pub use assets::{AssetInfo, AttachmentAdd};
+pub use bibliography::BibliographyFormat;
 pub use commands::dispatch;
 pub use diagnostics::{Diagnostic, DoctorReport};
 pub use drafts::Draft;

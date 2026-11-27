@@ -15,9 +15,9 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
-构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 56 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
+构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 59 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
-已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,725,967 字节（291.56 MiB）。SHA-256 为 `1434CC40F3811052B0E46BD1519017327691894B0D44FFD9759FDE6C8F1C5C5D`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、Markdown 和 HTML 报告导出、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+已验安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 305,921,170 字节（291.75 MiB）。SHA-256 为 `D31CE7AA59D4D403755618EBCB74EC9544FE24D0D92468ACF98F230D6AB78633`。该包通过 Windows 安装脚本的导入、中文搜索、6 分评分恢复、Markdown 和 HTML 报告导出、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -115,6 +115,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | notify | 8.2.1 | CC0-1.0 |
 | windows | 0.62.2 | MIT OR Apache-2.0 |
 | pulldown-cmark | 0.13.6 | MIT |
+| biblatex | 0.12.0 | MIT OR Apache-2.0 |
 | React，React DOM，Vite | 19.2.7，19.2.7，7.3.2 | MIT |
 | react-markdown，KaTeX | 10.1.0，0.16.45 | MIT |
 | lucide-react | 0.577.0 | ISC |
@@ -155,4 +156,6 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 
 从生产前端选择单个方向并调用 CLI 实际导出离线 HTML。将中文文件名的报告与附件目录一并移到新位置，在关闭网络请求的 Chromium 中通过 `file:` 打开，核对目录跳转、Markdown 表格、6 分评分、本地图像、附件链接及文件散列，读取报告时未发起 HTTP 请求。核心另测私有笔记省略、危险链接转换为文本、HTML 附件保留字节和输出冲突保护。
 
-P1 中仍待实现 BibTeX/RIS 文献交换。评估比较目前使用表格，雷达图、条形图和排名变化仍待实现。
+文献库支持批量预览、导入和导出 BibTeX/RIS。生产前端联动 CLI 实测两个格式导入，核对重复 DOI 复用已核验记录、重新导入的提示、勾选范围及跨工作区往返。核心还验证了 BibTeX 缩写及父书目、RIS 摘要续行、三位数出版年份、原文件修改使计划失效，以及归档范围。另用 300 条合成 RIS 记录实际导入，新增 250 条、复用 50 条，导出的 250 条 BibTeX 均匹配已导入的记录。
+
+评估比较目前使用表格，雷达图、条形图和排名变化仍待实现。

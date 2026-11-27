@@ -172,6 +172,67 @@ pub(crate) struct Package {
 }
 
 impl Package {
+    pub(crate) fn from_bibliography(
+        format: &str,
+        fingerprint: String,
+        bytes: u64,
+        fields: Vec<Fields>,
+    ) -> Result<Self> {
+        let records: Vec<_> = fields
+            .into_iter()
+            .enumerate()
+            .map(|(index, fields)| ExchangeRecord {
+                record_key: format!("reference_{}", index + 1),
+                kind: "reference".into(),
+                op: Operation::Create,
+                id: None,
+                expect_revision: None,
+                expect_body_hash: BodyBaseline::default(),
+                fields,
+                _provenance: None,
+            })
+            .collect();
+        let manifest = ExchangeManifest {
+            format: "research-topic-package".into(),
+            schema_version: "1.0".into(),
+            package_id: crate::journal::derived_uuid(&[
+                b"bibliography",
+                format.as_bytes(),
+                fingerprint.as_bytes(),
+            ]),
+            package_type: PackageType::Selection,
+            title: "文献元数据".into(),
+            created_at: crate::workspace::now(),
+            source: ExchangeSource {
+                kind: format.into(),
+                note: None,
+                task_id: None,
+            },
+            source_workspace_id: None,
+            roots: records
+                .iter()
+                .map(|row| WireRef::Local {
+                    local: row.record_key.clone(),
+                })
+                .collect(),
+            target_hint: None,
+            records_file: "records.json".into(),
+            files: None,
+            omitted: Vec::new(),
+        };
+        validate_records(&manifest, &records, &PackageLimits::default())?;
+        Ok(Self {
+            manifest,
+            records,
+            fingerprint,
+            total_bytes: bytes,
+            entries: 1,
+            entries_by_name: BTreeMap::new(),
+            root: PathBuf::new(),
+            _stage: None,
+        })
+    }
+
     pub(crate) fn contains_file(&self, name: &str) -> bool {
         self.entries_by_name.contains_key(name)
     }

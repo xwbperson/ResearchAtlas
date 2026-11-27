@@ -4,8 +4,8 @@ mod pdf_preview;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
-    Error, ExportFormat, ExportRequest, ExportScope, PackageLimits, RepairOptions, RepairPlan,
-    Result, Workspace, WorkspaceInfo, dispatch,
+    BibliographyFormat, Error, ExportFormat, ExportRequest, ExportScope, PackageLimits,
+    RepairOptions, RepairPlan, Result, Workspace, WorkspaceInfo, dispatch,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -443,19 +443,24 @@ async fn research_request(
     let workspace = state.selected(token)?;
     if matches!(
         command.as_str(),
-        "import inspect" | "import validate" | "import preview" | "import apply"
+        "import inspect"
+            | "import validate"
+            | "import preview"
+            | "import apply"
+            | "reference bibliography-preview"
+            | "reference bibliography-import"
     ) {
         let ticket = payload
             .get("ticket")
             .and_then(Value::as_str)
             .and_then(|id| Uuid::parse_str(id).ok())
-            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "请先选择数据包"))?;
+            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "请先选择导入来源"))?;
         let grants = state.imports.lock().map_err(|_| session_error())?;
         let path = grants
             .get(&ticket)
             .filter(|(session, _)| *session == token)
             .map(|(_, path)| path)
-            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "数据包选择已失效"))?;
+            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "导入来源选择已失效"))?;
         payload
             .as_object_mut()
             .expect("identified payload")
@@ -476,6 +481,7 @@ async fn research_request(
             | "export html"
             | "export json"
             | "export csv"
+            | "reference bibliography-export"
     ) {
         return Err(Error::new(
             "INPUT_SELECTION_REQUIRED",
@@ -502,6 +508,38 @@ fn choose_output(
                 .map_err(|_| Error::new("INVALID_OUTPUT_PATH", "请使用本地输出位置"))
         })
         .transpose()
+}
+
+#[tauri::command]
+async fn export_bibliography(
+    app: AppHandle,
+    token: Uuid,
+    format: BibliographyFormat,
+    ids: Option<Vec<Uuid>>,
+    include_archived: bool,
+) -> Result<Option<Value>> {
+    worker(move || {
+        let state = app.state::<Session>();
+        let workspace = state.selected(token)?;
+        let (name, extension) = match format {
+            BibliographyFormat::Bibtex => ("科研文献.bib", "bib"),
+            BibliographyFormat::Ris => ("科研文献.ris", "ris"),
+        };
+        let Some(path) = choose_output(&app, "导出文献清单", name, &[extension])? else {
+            return Ok(None);
+        };
+        state.selected(token)?;
+        if BibliographyFormat::for_path(&path)? != format {
+            return Err(Error::new(
+                "INVALID_OUTPUT_PATH",
+                format!("请使用 .{extension} 扩展名"),
+            ));
+        }
+        workspace
+            .bibliography_export(&path, format, ids, include_archived)
+            .map(Some)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -777,24 +815,49 @@ async fn choose_import(
         let path = selection
             .into_path()
             .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件或文件夹"))?;
-        let ticket = Uuid::new_v4();
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let state = app.state::<Session>();
-        state.with_selected(token, |_| {
-            state
-                .imports
-                .lock()
-                .map_err(|_| session_error())?
-                .insert(ticket, (token, path));
-            Ok(())
-        })?;
-        Ok(Some(ImportSource { ticket, name }))
+        grant_import_source(&app.state::<Session>(), token, path).map(Some)
     })
     .await
+}
+
+#[tauri::command]
+async fn choose_bibliography(app: AppHandle, token: Uuid) -> Result<Option<ImportSource>> {
+    worker(move || {
+        let state = app.state::<Session>();
+        state.selected(token)?;
+        let Some(selection) = app
+            .dialog()
+            .file()
+            .set_title("选择文献文件")
+            .add_filter("BibTeX 或 RIS", &["bib", "ris"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = selection
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文献文件"))?;
+        BibliographyFormat::for_path(&path)?;
+        grant_import_source(&state, token, path).map(Some)
+    })
+    .await
+}
+
+fn grant_import_source(state: &Session, token: Uuid, path: PathBuf) -> Result<ImportSource> {
+    let ticket = Uuid::new_v4();
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    state.with_selected(token, |_| {
+        state
+            .imports
+            .lock()
+            .map_err(|_| session_error())?
+            .insert(ticket, (token, path));
+        Ok(ImportSource { ticket, name })
+    })
 }
 
 #[tauri::command]
@@ -1143,6 +1206,8 @@ fn main() {
             save_map_image,
             choose_markdown,
             choose_import,
+            choose_bibliography,
+            export_bibliography,
             choose_attachments,
             save_attachment,
             export_research,

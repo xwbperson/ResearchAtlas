@@ -80,6 +80,27 @@ try {
         (Get-FileHash -LiteralPath $htmlAssets[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sourceAsset).Hash) {
         throw '离线 HTML 报告或随行附件校验失败。'
     }
+    $citationInput = Join-Path $root '合成验收文献.ris'
+    Set-Content -LiteralPath $citationInput -Encoding utf8NoBOM -Value @(
+        'TY  - JOUR', 'TI  - 合成验收文献', 'AU  - 张三', 'PY  - 991', 'DO  - 10.1234/researchatlas-smoke', 'ER  - '
+    )
+    $citationPreview = Invoke-ResearchCli @('reference','bibliography-preview') @{path=$citationInput}
+    $citation = Invoke-ResearchCli @('reference','bibliography-import') @{path=$citationInput;plan=$citationPreview.data.plan}
+    $createdReference = $citation.data.data.report.records[0]
+    if ($createdReference.action -ne 'create') { throw '安装版未写入合成文献。' }
+    $citationRecord = Invoke-ResearchCli @('reference','get','--id',$createdReference.target.id)
+    if ($citationRecord.data.fields.year -ne 991) { throw '安装版未保留文献年份。' }
+    foreach ($extension in @('bib', 'ris')) {
+        $citationOutput = Join-Path $root "往返文献.$extension"
+        $savedCitation = Invoke-ResearchCli @('reference','bibliography-export') @{
+            path=$citationOutput;ids=@($createdReference.target.id)
+        }
+        $citationCheck = Invoke-ResearchCli @('reference','bibliography-preview') @{path=$citationOutput}
+        if ($savedCitation.data.records -ne 1 -or $citationCheck.data.references[0].title -ne '合成验收文献' -or
+            $citationCheck.data.report.records[0].action -ne 'reuse') {
+            throw '安装版文献往返校验失败。'
+        }
+    }
 
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
@@ -128,6 +149,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     WorkspaceId = $created.workspace_id
     VerifiedScore = $evaluation.data.score
     HtmlReportVerified = $true
+    BibliographyVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

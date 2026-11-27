@@ -171,6 +171,38 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                 .ok_or_else(|| Error::new("INVALID_INPUT", "请提供待匹配的文献字段"))?;
             workspace.read(|db, _| Ok(json!(crate::records::matching_reference(db, fields)?)))
         }
+        ("reference", "bibliography-preview" | "bibliography-import" | "bibliography-export") => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .map(std::path::Path::new)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供文献文件路径"))?;
+            match action {
+                "bibliography-preview" => workspace.bibliography_preview(path),
+                "bibliography-import" => {
+                    let plan = payload
+                        .get("plan")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| Error::new("INVALID_INPUT", "请先预览文献文件并提供计划"))?;
+                    let operation =
+                        optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+                    workspace.bibliography_import(path, operation, plan.to_owned())
+                }
+                _ => {
+                    let format = crate::BibliographyFormat::for_path(path)?;
+                    let ids = payload
+                        .get("ids")
+                        .filter(|value| !value.is_null())
+                        .map(|value| decode(value.clone()))
+                        .transpose()?;
+                    let include_archived = payload
+                        .get("include_archived")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    workspace.bibliography_export(path, format, ids, include_archived)
+                }
+            }
+        }
         ("attachment", "add") => {
             let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
             workspace.add_attachments(operation, decode(payload)?)
