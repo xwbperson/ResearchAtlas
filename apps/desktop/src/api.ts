@@ -181,8 +181,9 @@ export function applyRepair(token: string, id: string) {
 export function exportTask(token: string, id: string) {
   return invoke<ResearchTask | null>("export_task_archive", { token, id });
 }
-export function setAttachmentDropTarget(token: string, owner: string | null, folderId: string | null = null) {
-  return invoke<void>("set_attachment_drop_target", { token, owner, folderId });
+export function setAttachmentDropTarget(token: string, registration: string, owner: string | null,
+  folderId: string | null, release = false) {
+  return invoke<void>("set_attachment_drop_target", { token, registration, owner, folderId, release });
 }
 export function openResearchLink(url: string) {
   return invoke<void>("open_research_link", { url });

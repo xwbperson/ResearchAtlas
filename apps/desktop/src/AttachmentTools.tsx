@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FolderPlus, Save, Trash2 } from "lucide-react";
-import { errorText, field, label, request, revealAttachment, saveAttachmentLinks, words, type BatchResult, type Item } from "./api";
+import { errorText, field, label, request, revealAttachment, saveAttachmentLinks, setAttachmentDropTarget, words, type BatchResult, type Item } from "./api";
 import { Button, Modal } from "./components";
 import { ancestorIds } from "./TreeOperations";
 
@@ -13,6 +13,21 @@ type FolderDeletePreview = {
   destination:{id:string;title:string}|null;
   attachments:{link_id:string;title:string;attachment_in_trash:boolean}[];
 };
+
+export function useAttachmentDropTarget(token:string, owner:string|null, folder:string|null,
+  enabled:boolean, onError:(error:unknown)=>void) {
+  const [registration]=useState(()=>crypto.randomUUID());
+  useEffect(()=>{
+    if(!enabled)return;
+    return()=>{void setAttachmentDropTarget(token,registration,null,null,true).catch(()=>{});};
+  },[enabled,registration,token]);
+  useEffect(()=>{
+    if(!enabled)return;
+    let active=true;
+    void setAttachmentDropTarget(token,registration,owner,folder).catch(error=>{if(active)onError(error);});
+    return()=>{active=false;};
+  },[enabled,folder,onError,owner,registration,token]);
+}
 
 export function AttachmentRecordForm({token,item,onClose,onSaved}: {
   token:string;item:Item;onClose:()=>void;onSaved:(item:Item)=>void;

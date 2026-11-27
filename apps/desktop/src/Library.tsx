@@ -1,14 +1,14 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownRight, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
-import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, setAttachmentDropTarget, words, type BatchResult, type GraphEdge, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
+import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { PromptPreview, TaskDialog } from "./ResearchActions";
 import { EvaluationHistory } from "./Evaluation";
 import { RecordHistory, RecordManagement } from "./RecordManagement";
-import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog, resourceType } from "./Materials";
-import { AttachmentDirectoryExportDialog, AttachmentFolderDialog } from "./AttachmentTools";
+import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog, RESOURCE_TYPES, resourceType } from "./Materials";
+import { AttachmentDirectoryExportDialog, AttachmentFolderDialog, useAttachmentDropTarget } from "./AttachmentTools";
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
 import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
 import { TreeMoveDialog, TreeRenameDialog, type TreeDestination } from "./TreeOperations";
@@ -489,6 +489,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const [currentFolder, setCurrentFolder] = useState("");
   const [folderDialog,setFolderDialog]=useState<{folder:Item|null}|null>(null);
   const [attachmentQuery,setAttachmentQuery]=useState("");
+  const [materialType,setMaterialType]=useState("");
   const [attachmentOrder,setAttachmentOrder]=useState<"name"|"size"|"updated">("name");
   const [attachmentLayout,setAttachmentLayout]=useState<"list"|"grid">("list");
   const [checkedLinks,setCheckedLinks]=useState<string[]>([]);
@@ -499,6 +500,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const groupKey = types.join(",");
   const folder = folders.find(item => item.id === currentFolder);
   const folderId = folder?.id ?? "";
+  useAttachmentDropTarget(token,owner.id,folderId||null,attachments&&!summary,onError);
   useEffect(()=>{
     setCurrentFolder("");setAttachmentQuery("");setCheckedLinks([]);setBatchSave(null);
   },[owner.id,token]);
@@ -513,14 +515,13 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     if(!attachments||summary)return;
     let active=true;
     let end:(()=>void)|undefined;
-    void setAttachmentDropTarget(token,owner.id,folderId || null).catch(onError);
     void listen<{token:string;owner:string;count?:number;error?:unknown}>("researchatlas-attachments",event=>{
       if(!active||event.payload.token!==token||event.payload.owner!==owner.id)return;
       if(event.payload.error){onError(event.payload.error);return;}
       setNotice("已添加 "+(event.payload.count??0)+" 个附件");onChanged();
     }).then(stop=>{if(active)end=stop;else stop();}).catch(onError);
-    return()=>{active=false;end?.();void setAttachmentDropTarget(token,null).catch(()=>{});};
-  },[attachments,folderId,onChanged,onError,owner.id,summary,token]);
+    return()=>{active=false;end?.();};
+  },[attachments,onChanged,onError,owner.id,summary,token]);
   useEffect(() => {
     let active = true;
     setLoadFailure("");
@@ -619,7 +620,14 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     if (attachmentOrder==="size") return Number(right.to.fields.size_bytes??0)-Number(left.to.fields.size_bytes??0)||byName;
     if (attachmentOrder==="updated") return right.to.updated_at.localeCompare(left.to.updated_at)||byName;
     return byName;
-  }) : rows;
+  }) : rows?.filter(row=>{
+    const type=row.to.kind==="reference"?"reference":field(row.to,"type");
+    return (!materialType||materialType===type)&&(!search||[
+      label(row.to),field(row.to,"summary"),field(row.to,"url"),field(row.to,"doi"),field(row.to,"organization"),
+      field(row.to,"source_note"),field(row.link,"note"),...words(row.to,"authors"),...words(row.to,"tags"),
+      ...words(row.to,"keywords"),...(row.owner_path??[]),
+    ].some(matches));
+  });
   const referenceGroups=new Map<string,LinkRow[]>();
   const materialGroups=new Map<string,LinkRow[]>();
   for(const row of visibleRows??[]){
@@ -657,6 +665,15 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     {notice && <p className="muted" role="status">{notice}</p>}
     {loadFailure&&<div className="attachment-controls"><p className="form-error" role="alert">{loadFailure}</p>
       <Button onClick={()=>setLoadAttempt(value=>value+1)}>重试读取</Button></div>}
+    {!attachments&&<div className="attachment-controls">
+      <input type="search" aria-label="搜索文献和科研资源" placeholder="搜索文献和科研资源" value={attachmentQuery}
+        onChange={event=>setAttachmentQuery(event.target.value)}/>
+      <label className="toolbar-label">资料类型<select value={materialType} onChange={event=>setMaterialType(event.target.value)}>
+        <option value="">全部</option>
+        {types.includes("reference")&&<option value="reference">参考文献</option>}
+        {types.includes("resource")&&RESOURCE_TYPES.map(([value,title])=><option key={value} value={value}>{title}</option>)}
+      </select></label>
+    </div>}
     {attachments&&<div className="attachment-controls">
       <input type="search" aria-label={summary?"搜索附件或所属对象":"搜索附件和文件夹"}
         placeholder={summary?"搜索附件或所属对象":"搜索附件和文件夹"} value={attachmentQuery}
@@ -723,7 +740,8 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       {availability === "available" && <Button icon={Download} onClick={() => void save(to)}>另存</Button>}
       </div>})}</div>
     </section>)}
-    {!visibleRows?.length&&subfolders.length===0&&!loadFailure&&<Empty icon={Icon} title={rows ? (search?(summary?"未找到匹配的附件":"未找到匹配的附件或文件夹"):"暂无关联记录") : "正在读取关联记录"}>
+    {!visibleRows?.length&&subfolders.length===0&&!loadFailure&&<Empty icon={Icon}
+      title={rows ? (search||materialType?"未找到匹配的记录":"暂无关联记录") : "正在读取关联记录"}>
       {attachments&&!summary&&!search&&"可将文件或文件夹拖到附件页。"}
     </Empty>}
     {choices && <Modal title="关联已有记录" onClose={() => setChoices(null)}>
@@ -740,8 +758,11 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
     {activeItem?.to.kind==="reference"&&<ReferenceView token={token} item={activeItem.to} link={activeItem.link}
       ownerPath={activeItem.owner_path} onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
-    {activeItem?.to.kind==="resource"&&<ResourceForm token={token} owner={activeItem.owner??owner} item={activeItem.to} guard={guard}
-      onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
+    {activeItem?.to.kind==="resource"&&<ResourceForm token={token} item={activeItem.to} link={activeItem.link}
+      ownerPath={activeItem.owner_path??[label(owner)]} guard={guard} onClose={()=>setActiveItem(null)} onChanged={onChanged}>
+      <Links token={token} owner={activeItem.to} types={["attachment"]} epoch={epoch}
+        guard={guard} onChanged={onChanged} onError={onError}/>
+    </ResourceForm>}
     {resourceForm&&<ResourceForm token={token} owner={owner} guard={guard} onClose={()=>setResourceForm(false)} onChanged={onChanged}/>}
     {folderDialog&&<AttachmentFolderDialog token={token} owner={owner} folders={folders} folder={folderDialog.folder}
       currentFolder={folderId} onClose={()=>setFolderDialog(null)}

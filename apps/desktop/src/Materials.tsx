@@ -1,12 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { ArrowUpRight, Download, FileText, FolderOpen, Link2Off, Paperclip, Pencil, Plus, Save } from "lucide-react";
 import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, words, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
-import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm } from "./AttachmentTools";
+import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, useAttachmentDropTarget } from "./AttachmentTools";
 
 const Editor=lazy(()=>import("./Editor").then(module=>({default:module.Editor})));
-const RESOURCE_TYPES=[
+export const RESOURCE_TYPES=[
   ["dataset","数据集"],["repository","开源仓库"],["software","软件工具"],["course","课程"],
   ["website","网站"],["benchmark","基准"],["lab","研究团队"],["other","其他"],
 ] as const;
@@ -269,53 +269,119 @@ export function UnlinkDialog({token,link,ownerPath,onClose,onChanged}:{
   </Modal>;
 }
 
-export function ResourceForm({token,owner,item,guard,onClose,onChanged}:{
-  token:string;owner?:Item;item?:Item;guard:NavigationGuard;onClose:()=>void;onChanged:()=>void;
+function resourceDraft(item?:Item){
+  const text=(key:string,fallback="")=>item?field(item,key,fallback):fallback;
+  const list=(key:string)=>item?words(item,key).join("\n"):"";
+  return {
+    title:text("title"),type:text("type","dataset"),url:text("url"),version:text("version"),
+    release_date:text("release_date"),organization:text("organization"),license:text("license"),
+    verification_status:text("verification_status","unverified"),summary:text("summary"),source_note:text("source_note"),
+    keywords:list("keywords"),tags:list("tags"),
+  };
+}
+
+export function ResourceForm({token,owner,item,link,ownerPath,guard,onClose,onChanged,children}:{
+  token:string;owner?:Item;item?:Item;link?:Item;ownerPath?:string[];guard:NavigationGuard;
+  onClose:()=>void;onChanged:()=>void;children?:ReactNode;
 }){
-  const [title,setTitle]=useState(item?label(item):"");
-  const [type,setType]=useState(item?field(item,"type","dataset"):"dataset");
-  const [url,setUrl]=useState(item?field(item,"url"):"");
+  const [initial]=useState(()=>resourceDraft(item));
+  const [fields,setFields]=useState(initial);
+  const [note,setNote]=useState(link?field(link,"note"):"");
+  const [view,setView]=useState<"properties"|"attachments">("properties");
+  const [unlink,setUnlink]=useState(false);
   const [failure,setFailure]=useState("");
   const [busy,setBusy]=useState(false);
+  const showError=useCallback((error:unknown)=>setFailure(errorText(error)),[]);
+  useAttachmentDropTarget(token,null,null,true,showError);
+  const keys=Object.keys(fields) as (keyof typeof fields)[];
+  const edited=keys.filter(key=>fields[key]!==initial[key]);
+  const noteChanged=!!link&&note!==field(link,"note");
+  const change=(key:keyof typeof fields,value:string)=>setFields(current=>({...current,[key]:value}));
+  const serialize=(key:keyof typeof fields)=>key==="keywords"||key==="tags"
+    ? [...new Set(fields[key].split(/\r?\n/).map(word=>word.trim()).filter(Boolean))]
+    : fields[key].trim()||null;
+
   async function save(){
-    if(guard.current && !await guard.current())return;
+    if(busy||!fields.title.trim())return;
     setBusy(true);setFailure("");
     try{
-      const fields={title:title.trim(),type,url:url.trim()||null};
+      if(guard.current&&!await guard.current())return;
       if(item){
-        const current=await request<Item>(token,"record get",{id:item.id});
-        const patch=Object.fromEntries(Object.entries(fields).filter(([key,value]) => (item.fields[key]??null)!==value));
-        if(Object.keys(patch).some(key => (current.fields[key]??null)!==(item.fields[key]??null) && (current.fields[key]??null)!==patch[key])) {
-          throw new Error("资源属性已变化，请重新打开后编辑。");
+        const operations:Record<string,unknown>[]=[];
+        if(edited.length){
+          const current=await request<Item>(token,"record get",{id:item.id});
+          const currentFields=resourceDraft(current);
+          if(edited.some(key=>currentFields[key]!==initial[key]&&currentFields[key]!==fields[key])) {
+            throw new Error("资源属性已变化，请重新打开后编辑。");
+          }
+          operations.push({action:"update",id:item.id,expect_revision:current.revision,
+            fields:Object.fromEntries(edited.map(key=>[key,serialize(key)]))});
         }
-        if(Object.keys(patch).length)await request(token,"resource update",{id:item.id,expect_revision:current.revision,fields:patch});
+        if(link&&noteChanged){
+          const current=await request<Item>(token,"relation get",{id:link.id});
+          const currentNote=field(current,"note");
+          if(currentNote!==field(link,"note")&&currentNote!==note.trim())throw new Error("本处备注已变化，请重新打开后编辑。");
+          operations.push({action:"update",id:link.id,expect_revision:current.revision,fields:{note:note.trim()||null}});
+        }
+        if(operations.length)await request(token,"batch apply",{operations});
       }else{
         if(!owner)throw new Error("请选择关联该资源的科研对象");
         const target=crypto.randomUUID();
         await request<BatchResult>(token,"batch apply",{operations:[
-          {action:"create",kind:"resource",id:target,fields},
+          {action:"create",kind:"resource",id:target,fields:Object.fromEntries(keys.map(key=>[key,serialize(key)]))},
           {action:"create",kind:"relation",fields:{relation_type:"resource_link",from_id:owner.id,from_type:owner.kind,to_id:target,to_type:"resource"}},
         ]});
       }
       onChanged();onClose();
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
-  function close(){void (async()=>{if(!guard.current||await guard.current())onClose();})();}
+  async function leave(action:()=>void){
+    try{if(!busy&&(!guard.current||await guard.current()))action();}catch(error){showError(error);}
+  }
+  const close=()=>void leave(onClose);
+  const changeView=(next:typeof view)=>{if(next!==view)void leave(()=>setView(next));};
   return <Modal title={item?"科研资源详情":"新建关联科研资源"} wide onClose={close}>
-    <form onSubmit={event=>{event.preventDefault();void save();}}>
+    {item&&children&&<div className="segmented resource-tabs" role="group" aria-label="科研资源详情视图">
+      <button type="button" aria-pressed={view==="properties"} onClick={()=>changeView("properties")} disabled={busy}>资料与说明</button>
+      <button type="button" aria-pressed={view==="attachments"} onClick={()=>changeView("attachments")} disabled={busy}>附件</button>
+    </div>}
+    {view==="properties"&&<><form onSubmit={event=>{event.preventDefault();void save();}}>
+      <fieldset className="resource-fields" disabled={busy}>
       <div className="form-columns">
-        <label>名称<input required value={title} onChange={event=>setTitle(event.target.value)}/></label>
-        <label>类型<select value={type} onChange={event=>setType(event.target.value)}>
+        <label>名称<input required value={fields.title} onChange={event=>change("title",event.target.value)}/></label>
+        <label>类型<select value={fields.type} onChange={event=>change("type",event.target.value)}>
           {RESOURCE_TYPES.map(([value,name])=><option value={value} key={value}>{name}</option>)}</select></label>
       </div>
-      <label>来源地址<input type="url" value={url} onChange={event=>setUrl(event.target.value)} placeholder="https://"/></label>
-      {url&&item&&<Button icon={ArrowUpRight} onClick={()=>void openResearchLink(url).catch(error=>setFailure(errorText(error)))}>打开来源网页</Button>}
-      {failure&&<p role="alert" className="form-error">{failure}</p>}
+      <label>来源地址<input type="url" value={fields.url} onChange={event=>change("url",event.target.value)} placeholder="https://"/></label>
+      {fields.url&&item&&<Button icon={ArrowUpRight} onClick={()=>void openResearchLink(fields.url).catch(showError)}>打开来源网页</Button>}
+      <label>简介<textarea rows={2} value={fields.summary} onChange={event=>change("summary",event.target.value)}/></label>
+      <details className="resource-properties"><summary>版本、来源与标签</summary>
+        <div className="form-columns">
+          <label>版本<input value={fields.version} onChange={event=>change("version",event.target.value)}/></label>
+          <label>发布日期<input type="date" value={fields.release_date} onChange={event=>change("release_date",event.target.value)}/></label>
+          <label>来源或机构<input value={fields.organization} onChange={event=>change("organization",event.target.value)}/></label>
+          <label>许可证或使用条件<input value={fields.license} onChange={event=>change("license",event.target.value)}/></label>
+          <label>关键词（每行一个）<textarea rows={2} value={fields.keywords} onChange={event=>change("keywords",event.target.value)}/></label>
+          <label>标签（每行一个）<textarea rows={2} value={fields.tags} onChange={event=>change("tags",event.target.value)}/></label>
+          <label>核验状态<select value={fields.verification_status} onChange={event=>change("verification_status",event.target.value)}>
+            <option value="unverified">待核验</option><option value="partially_verified">部分核验</option><option value="verified">已核验</option>
+          </select></label>
+        </div>
+        <label>来源说明<textarea rows={2} value={fields.source_note} onChange={event=>change("source_note",event.target.value)}/></label>
+      </details>
+      {link&&<label>本处关联备注<textarea rows={2} value={note} onChange={event=>setNote(event.target.value)}/></label>}
+      {link&&ownerPath&&<p className="muted">所属对象 · {ownerPath.join(" / ")}</p>}
       <div className="modal-actions"><Button onClick={close}>关闭</Button>
-        <Button variant="primary" type="submit" disabled={busy||!title.trim()}>{item?"保存属性":"新建并关联"}</Button></div>
+        {link&&<Button icon={Link2Off} onClick={()=>void leave(()=>setUnlink(true))}>解除此处关联</Button>}
+        <Button variant="primary" type="submit" disabled={busy||!fields.title.trim()}>{item?"保存属性":"新建并关联"}</Button></div>
+      </fieldset>
     </form>
     {item&&<Suspense fallback={<p className="muted">正在加载使用说明</p>}>
       <Editor token={token} item={item} guard={guard} onSaved={onChanged}/>
-    </Suspense>}
+    </Suspense>}</>}
+    {view==="attachments"&&children}
+    {failure&&<p role="alert" className="form-error">{failure}</p>}
+    {unlink&&link&&<UnlinkDialog token={token} link={link} ownerPath={ownerPath} onClose={()=>setUnlink(false)}
+      onChanged={()=>{onChanged();onClose();}}/>}
   </Modal>;
 }

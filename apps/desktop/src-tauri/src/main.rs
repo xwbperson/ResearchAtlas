@@ -26,7 +26,7 @@ struct Session {
     imports: Mutex<BTreeMap<Uuid, (Uuid, PathBuf)>>,
     repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
-    drop_target: Mutex<Option<AttachmentDropTarget>>,
+    drop_targets: Mutex<Vec<(Uuid, Option<AttachmentDropTarget>)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +83,10 @@ impl Session {
         let mut active = self.active.lock().map_err(|_| session_error())?;
         self.imports.lock().map_err(|_| session_error())?.clear();
         self.repairs.lock().map_err(|_| session_error())?.clear();
-        *self.drop_target.lock().map_err(|_| session_error())? = None;
+        self.drop_targets
+            .lock()
+            .map_err(|_| session_error())?
+            .clear();
         *self.watcher.lock().map_err(|_| session_error())? = watcher;
         *active = Some((token, workspace));
         Ok(())
@@ -92,18 +95,33 @@ impl Session {
     fn set_drop_target(
         &self,
         token: Uuid,
+        registration: Uuid,
         owner: Option<Uuid>,
         folder_id: Option<Uuid>,
+        release: bool,
     ) -> Result<()> {
         self.with_selected(token, |_| {
-            *self.drop_target.lock().map_err(|_| session_error())? =
-                owner.map(|owner| AttachmentDropTarget {
+            let mut targets = self.drop_targets.lock().map_err(|_| session_error())?;
+            if release {
+                targets.retain(|(id, _)| *id != registration);
+            } else {
+                let target = owner.map(|owner| AttachmentDropTarget {
                     token,
                     owner,
                     folder_id,
                 });
+                if let Some((_, current)) = targets.iter_mut().find(|(id, _)| *id == registration) {
+                    *current = target;
+                } else {
+                    targets.push((registration, target));
+                }
+            }
             Ok(())
         })
+    }
+
+    fn attachment_drop_target(&self) -> Option<AttachmentDropTarget> {
+        self.drop_targets.lock().ok()?.last()?.1
     }
 }
 
@@ -150,6 +168,7 @@ mod tests {
         let first_token = Uuid::new_v4();
         let second_token = Uuid::new_v4();
         let ticket = Uuid::new_v4();
+        let page_target = Uuid::new_v4();
         session.activate(first_token, first.clone(), None).unwrap();
         session
             .imports
@@ -157,7 +176,7 @@ mod tests {
             .unwrap()
             .insert(ticket, (first_token, temporary.path().join("已选择的目录")));
         session
-            .set_drop_target(first_token, Some(owner), None)
+            .set_drop_target(first_token, page_target, Some(owner), None, false)
             .unwrap();
 
         let in_flight = session.selected(first_token).unwrap();
@@ -187,20 +206,61 @@ mod tests {
             second.info().unwrap()
         );
         assert!(!session.imports.lock().unwrap().contains_key(&ticket));
-        assert!(session.drop_target.lock().unwrap().is_none());
+        assert!(session.attachment_drop_target().is_none());
         session
-            .set_drop_target(second_token, Some(owner), None)
+            .set_drop_target(second_token, page_target, Some(owner), None, false)
             .unwrap();
         assert_eq!(
             session
-                .set_drop_target(first_token, None, None)
+                .set_drop_target(first_token, page_target, None, None, true)
                 .unwrap_err()
                 .code,
             "SESSION_CHANGED"
         );
         assert_eq!(
-            session.drop_target.lock().unwrap().unwrap().token,
+            session.attachment_drop_target().unwrap().token,
             second_token
+        );
+        let modal = Uuid::new_v4();
+        let attachment_panel = Uuid::new_v4();
+        let resource_owner = Uuid::new_v4();
+        let original_folder = Uuid::new_v4();
+        session
+            .set_drop_target(second_token, modal, None, None, false)
+            .unwrap();
+        assert!(session.attachment_drop_target().is_none());
+        session
+            .set_drop_target(
+                second_token,
+                attachment_panel,
+                Some(resource_owner),
+                None,
+                false,
+            )
+            .unwrap();
+        session
+            .set_drop_target(
+                second_token,
+                page_target,
+                Some(owner),
+                Some(original_folder),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            session.attachment_drop_target().unwrap().owner,
+            resource_owner
+        );
+        session
+            .set_drop_target(second_token, attachment_panel, None, None, true)
+            .unwrap();
+        assert!(session.attachment_drop_target().is_none());
+        session
+            .set_drop_target(second_token, modal, None, None, true)
+            .unwrap();
+        assert_eq!(
+            session.attachment_drop_target().unwrap().folder_id,
+            Some(original_folder)
         );
         let task_id = Uuid::parse_str(task["payload"]["task_id"].as_str().unwrap()).unwrap();
         assert_eq!(
@@ -1031,20 +1091,21 @@ async fn save_attachment_links(
 fn set_attachment_drop_target(
     state: State<'_, Session>,
     token: Uuid,
+    registration: Uuid,
     owner: Option<Uuid>,
     folder_id: Option<Uuid>,
+    release: bool,
 ) -> Result<()> {
-    state.set_drop_target(token, owner, folder_id)
+    state.set_drop_target(token, registration, owner, folder_id, release)
 }
 
 fn add_dropped_files(app: &AppHandle, paths: Vec<PathBuf>) {
     let state = app.state::<Session>();
-    let target = state.drop_target.lock().ok().and_then(|target| *target);
     let Some(AttachmentDropTarget {
         token,
         owner,
         folder_id,
-    }) = target
+    }) = state.attachment_drop_target()
     else {
         return;
     };

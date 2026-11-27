@@ -299,6 +299,33 @@ try {
         throw '安装版附件资料保存或存储原件定位校验失败。'
     }
 
+    $resourceId = [guid]::NewGuid().ToString()
+    $resourceFolder = [guid]::NewGuid().ToString()
+    $resourceLink = [guid]::NewGuid().ToString()
+    $null = Invoke-ResearchCli @('batch','apply') @{operations=@(
+        @{action='create';id=$resourceId;kind='resource';fields=@{
+            title='合成数据集';type='dataset';version='版本 2';release_date='2020-02-29';license='使用条件';
+            organization='合成机构';keywords=@('资料检索词');verification_status='partially_verified'
+        }},
+        @{action='create';id=$resourceLink;kind='relation';fields=@{
+            from_id=$otherDirection;from_type='category';to_id=$resourceId;to_type='resource';
+            relation_type='resource_link';note='方向在此处引用数据集'
+        }},
+        @{action='create';id=$resourceFolder;kind='attachment_folder';fields=@{
+            title='数据文件';owner_id=$resourceId;owner_type='resource'
+        }}
+    )}
+    $null = Invoke-ResearchCli @('attachment','add') @{owner_id=$resourceId;folder_id=$resourceFolder;paths=@($batchInputs[0])}
+    $resourceDetails = (Invoke-ResearchCli @('resource','get','--id',$resourceId)).data
+    $resourceAttachments = (Invoke-ResearchCli @('relation','list') @{scope_id=$resourceId}).data.items
+    $resourceRelation = (Invoke-ResearchCli @('relation','get','--id',$resourceLink)).data
+    if ($resourceDetails.record.fields.version -ne '版本 2' -or $resourceDetails.record.fields.verification_status -ne 'partially_verified' -or
+        $resourceAttachments.Count -ne 1 -or $resourceAttachments[0].fields.folder_id -ne $resourceFolder -or
+        $resourceAttachments[0].fields.from_type -ne 'resource' -or
+        $resourceRelation.fields.note -ne '方向在此处引用数据集') {
+        throw '安装版科研资源资料、方向备注或附件归属校验失败。'
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -359,6 +386,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     FolderDispositionVerified = $true
     MaterialSummaryVerified = $true
     AttachmentMetadataAndLocationVerified = $true
+    ResourceDetailsVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

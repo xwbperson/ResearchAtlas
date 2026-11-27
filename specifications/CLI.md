@@ -53,6 +53,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 批量另存使用 `attachment export-many`，请求提供 `owner_id`、所选附件关联的 `link_ids`，以及尚未使用的输出目录 `path`。重名文件自动编号，输出前会校验字节。
 
+为科研资源追加附件时，将 `attachment add` 的 `owner_id` 指向资源记录。可同时将 `folder_id` 指向该资源自己的逻辑文件夹。创建的附件关联使用 `from_type: "resource"`。方向或选题对资源的引用备注保存在对应 `resource_link` 的 `note` 字段中。
+
 使用 `batch apply` 更新附件资料，目标为附件记录的 `id` 和 `expect_revision`，可编辑 `display_name`、`description`、`source_note`、`tags`。这些字段作用于共享附件记录。需要编辑某处显示名、用途或备注时，更新该处 `attachment_link`。`attachment location --id <附件ID>` 校验资产状态、大小和 SHA-256，成功时返回受管原件的 `path`。请仅查看或复制受管原件。
 
 使用 `relation materials` 读取方向或选题的材料汇总。`owner_id` 指向当前方向或选题。返回范围包括该对象、直属选题和这些对象的调研板块。`to_types` 可选 `attachment`、`reference` 或 `resource` 的数组。响应 `items` 中的每项包含 `link`、`to`、实际 `owner`、从查询对象起算的 `owner_path` 和附件的 `availability`。同一个共享对象可能对应多条关联。默认隐藏归档的下属选题、板块、关联和目标，可用 `include_archived: true` 查看。翻页将 `next_cursor` 传给 `cursor`。

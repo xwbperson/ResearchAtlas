@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, X } from "lucide-react";
 import { cloneWorkspace, errorCode, errorText, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
-import { Library } from "./Library";
+import { Library, Links } from "./Library";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import { Catalogue, Evaluations, Home, Settings, Welcome } from "./Views";
@@ -278,7 +278,11 @@ export function App() {
       tree={tree} item={screen!=="settings"&&selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
       onClose={() => setExporting(false)} />}
     {workspace && material?.kind === "attachment" && <AttachmentPreview token={workspace.token} item={material} onClose={() => setMaterial(null)}/>}
-    {workspace && material?.kind === "resource" && <ResourceForm token={workspace.token} item={material} guard={guard} onClose={() => setMaterial(null)} onChanged={changed}/>}
+    {workspace && material?.kind === "resource" && <ResourceForm key={workspace.token+material.id}
+      token={workspace.token} item={material} guard={guard} onClose={() => setMaterial(null)} onChanged={changed}>
+      <Links token={workspace.token} owner={material} types={["attachment"]} epoch={epoch}
+        guard={guard} onChanged={changed} onError={report}/>
+    </ResourceForm>}
   </div>;
 }
 
