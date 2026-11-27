@@ -7,7 +7,7 @@
 | 目标 | 命令 |
 | --- | --- |
 | 创建、查看或检查工作区 | workspace create、workspace info、workspace doctor |
-| 普通分类、方向和具体选题 | category tree、category create、category convert、topic list、topic create |
+| 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create |
 | 正文 | section list、section get、section set-content |
 | 文献和科研资源 | reference add、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
@@ -33,6 +33,8 @@ $workspace = 'D:\科研工作区'
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
+
+分类树批量移动先用 `category tree-move-preview --input`，在 JSON 的 `move` 中提供 `ids` 和 `parent_id`。如需指定顺序，可加 `anchor`，其中 `id` 为目标父级的同级参照，`side` 为 `before` 或 `after`。确认时用 `category tree-move-apply --input` 提交同一个 `move`，并传入预览返回的 `plan` 及 `expect_workspace_revision`。
 
 `evaluation rank-changes` 使用 JSON 中的 `ids` 指定同层级研究对象。可用 `baseline` 选择返回的评分变更批次修订号，默认比较最近一次变更前与当前的名次。若需与比较页面保持同一数据状态，用 `expect_workspace_revision` 传入 `evaluation compare` 返回的工作区修订号。
 

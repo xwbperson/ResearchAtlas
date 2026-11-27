@@ -128,6 +128,18 @@ try {
         $otherRank.before_rank -ne 2 -or $otherRank.current_rank -ne 1) {
         throw '安装版评估图表或历史排名校验失败。'
     }
+    $moveTarget = [guid]::NewGuid().ToString()
+    $null = Invoke-ResearchCli @('category','create','--id',$moveTarget,'--role','branch','--title','合成移动目标')
+    $moveRequest = @{ids=$comparisonIds;parent_id=$moveTarget}
+    $movePreview = Invoke-ResearchCli @('category','tree-move-preview') @{move=$moveRequest}
+    $moved = Invoke-ResearchCli @('category','tree-move-apply') @{
+        move=$moveRequest;plan=$movePreview.data.plan;expect_workspace_revision=$movePreview.data.workspace_revision
+    }
+    $movedTree = Invoke-ResearchCli @('category','tree','--root',$moveTarget,'--depth','1')
+    $movedChildren = @($movedTree.data | Where-Object depth -eq 1 | ForEach-Object {$_.record.id})
+    if (!$moved.data.changed -or ($movedChildren -join ',') -ne ($comparisonIds -join ',')) {
+        throw '安装版分类树批量移动校验失败。'
+    }
 
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
@@ -178,6 +190,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     HtmlReportVerified = $true
     BibliographyVerified = $true
     EvaluationChartsVerified = $true
+    TreeMoveVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

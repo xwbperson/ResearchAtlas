@@ -243,7 +243,8 @@ export function App() {
         </nav>
         {screen === "home" && <Home workspace={workspace} tree={tree} onLibrary={() => void navigate("library")}
           onReferences={() => void navigate("reference")} onMap={() => void navigate("map")} onSelect={item => void openItem(item)} />}
-        {screen === "library" && <Library token={workspace.token} tree={tree} selected={selected} sectionId={sectionId} epoch={epoch}
+        {screen === "library" && <Library key={workspace.token} token={workspace.token} workspaceId={workspace.info.workspace_id}
+          tree={tree} selected={selected} sectionId={sectionId} epoch={epoch}
           guard={guard} archived={includeArchived} onArchiveToggle={()=>setIncludeArchived(value=>!value)}
           onSelect={item => void openItem(item)} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token}

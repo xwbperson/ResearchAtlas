@@ -1,0 +1,240 @@
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { ChevronDown, ChevronRight, FileText, Folder, Plus, Target } from "lucide-react";
+import { label, type Item, type TreeEntry } from "./api";
+import { Button } from "./components";
+import { ancestorIds, moveRoots, type TreeDestination } from "./TreeOperations";
+
+const treeMime = "application/x-researchatlas-node";
+const minWidth = 170;
+const maxWidth = 470;
+
+function loadPreference(key:string):unknown {
+  try { return JSON.parse(localStorage.getItem(key) ?? "null"); } catch {return null;}
+}
+
+function storePreference(key:string, value:unknown) {
+  try {localStorage.setItem(key,JSON.stringify(value));} catch { /* Preferences are optional. */ }
+}
+
+export function useTreeWidth(workspaceId:string) {
+  const key = `researchatlas.tree.width.${workspaceId}`;
+  const clamp = (value:number) => Math.max(minWidth,Math.min(maxWidth,Math.round(value)));
+  const [width,setWidth] = useState<number|null>(() => {
+    const saved = loadPreference(key);
+    return typeof saved === "number" && Number.isFinite(saved) ? clamp(saved) : null;
+  });
+  const drag = useRef<{x:number;width:number;pointer:number} | null>(null);
+  const currentWidth = (handle:HTMLElement) => width ?? handle.previousElementSibling?.getBoundingClientRect().width ?? 240;
+  const onPointerDown = (event:PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    drag.current = {x:event.clientX,width:currentWidth(event.currentTarget),pointer:event.pointerId};
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const onPointerMove = (event:PointerEvent<HTMLDivElement>) => {
+    const active=drag.current;
+    if (active?.pointer===event.pointerId) setWidth(clamp(active.width + event.clientX - active.x));
+  };
+  const onPointerUp = (event:PointerEvent<HTMLDivElement>) => {
+    drag.current=null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  const onKeyDown = (event:KeyboardEvent<HTMLDivElement>) => {
+    const actual = currentWidth(event.currentTarget);
+    const next = {"ArrowLeft":actual-16,"ArrowRight":actual+16,"Home":minWidth,"End":maxWidth}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();setWidth(clamp(next));
+  };
+  useEffect(()=>{if(width!==null)storePreference(key,width);},[key,width]);
+  return {width, separator:{onPointerDown,onPointerMove,onPointerUp,onPointerCancel:onPointerUp,onKeyDown,
+    onLostPointerCapture:()=>{drag.current=null;}}};
+}
+
+function byParent(tree:TreeEntry[]) {
+  const result = new Map<string|null,Item[]>();
+  for(const {record} of tree) {
+    const siblings=result.get(record.scope_id)??[];
+    siblings.push(record);result.set(record.scope_id,siblings);
+  }
+  return result;
+}
+
+export function treeIcon(record:Item) {
+  return record.kind==="topic"?FileText:record.fields.role==="direction"?Target:Folder;
+}
+
+type DropPlacement = "inside" | "before" | "after";
+type ActiveDrop = {id:string; placement:DropPlacement};
+type Menu = {id:string; x:number; y:number; origin:HTMLButtonElement};
+
+export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archived,onArchiveToggle,onMove,onRename,onManage}: {
+  workspaceId:string;tree:TreeEntry[];selected:string|null;onSelect:(item:Item)=>void;onCreate:()=>void;
+  archived:boolean;onArchiveToggle:()=>void;onMove:(items:Item[],destination?:TreeDestination)=>void;
+  onRename:(item:Item)=>void;onManage:(item:Item)=>void;
+}) {
+  const key=`researchatlas.tree.expanded.${workspaceId}`;
+  const [expanded,setExpanded] = useState<Set<string>>(()=>{
+    const saved=loadPreference(key);
+    return new Set(Array.isArray(saved)?saved.filter((id):id is string=>typeof id==="string"):[]);
+  });
+  const [query,setQuery]=useState("");
+  const [selecting,setSelecting]=useState(false);
+  const [checked,setChecked]=useState(new Set<string>());
+  const [drop,setDrop]=useState<ActiveDrop|null>(null);
+  const [menu,setMenu]=useState<Menu|null>(null);
+  const drag=useRef<Item[] | null>(null);
+  const menuRef=useRef<HTMLDivElement>(null);
+  const children=useMemo(()=>byParent(tree),[tree]);
+  const known=useMemo(()=>new Map(tree.map(({record})=>[record.id,record])),[tree]);
+  const selectedPath=selected ? ancestorIds(selected,known).join(",") : "";
+  const checkedRows=tree.flatMap(({record})=>checked.has(record.id)?[record]:[]);
+  const normalized=query.trim().normalize("NFKC").toLocaleLowerCase();
+  useEffect(()=>{storePreference(key,[...expanded]);},[key,expanded]);
+  useEffect(()=>{
+    if (!selectedPath) return;
+    setExpanded(previous=>new Set([...previous,...selectedPath.split(",")]));
+  },[selected,selectedPath]);
+  useEffect(()=>{
+    if(!menu)return;
+    menuRef.current?.querySelector("button")?.focus();
+    const outside=(event:globalThis.PointerEvent)=>{
+      if(!menuRef.current?.contains(event.target as Node))setMenu(null);
+    };
+    const escape=(event:globalThis.KeyboardEvent)=>{
+      if(event.key==="Escape"){event.preventDefault();setMenu(null);menu.origin.focus();}
+    };
+    document.addEventListener("pointerdown",outside);
+    document.addEventListener("keydown",escape);
+    return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);};
+  },[menu]);
+
+  const visible:TreeEntry[]=[];
+  if(normalized) {
+    visible.push(...tree.filter(({record})=>label(record).normalize("NFKC").toLocaleLowerCase().includes(normalized)).slice(0,200));
+  } else {
+    const pending=[...(children.get(null)??[])].reverse().map(record=>({record,depth:0}));
+    while(pending.length){
+      const next=pending.pop();
+      if(!next)break;
+      visible.push(next);
+      if(expanded.has(next.record.id))for(const record of [...(children.get(next.record.id)??[])].reverse())pending.push({record,depth:next.depth+1});
+    }
+  }
+
+  function toggleChecked(id:string) {
+    setChecked(previous=>{
+      const next=new Set(previous);
+      if(next.has(id))next.delete(id);else next.add(id);
+      return next;
+    });
+  }
+
+  function select(record:Item, modifier:boolean) {
+    if(selecting||modifier){setSelecting(true);toggleChecked(record.id);return;}
+    if(normalized) {
+      setExpanded(previous=>new Set([...previous,...ancestorIds(record.id,known)]));
+      setQuery("");
+    }
+    onSelect(record);
+  }
+
+  function openMenu(record:Item, origin:HTMLButtonElement, x:number, y:number) {
+    setMenu({id:record.id,origin,x:Math.max(8,Math.min(x,window.innerWidth-166)),y:Math.max(8,Math.min(y,window.innerHeight-132))});
+  }
+
+  function keyed(event:KeyboardEvent<HTMLButtonElement>, record:Item) {
+    if(event.key==="F2"){
+      event.preventDefault();onRename(record);
+    } else if(event.key==="ContextMenu"||(event.shiftKey&&event.key==="F10")){
+      event.preventDefault();
+      const rect=event.currentTarget.getBoundingClientRect();
+      openMenu(record,event.currentTarget,rect.left,rect.bottom);
+    }
+  }
+
+  function position(event:DragEvent<HTMLDivElement>, target:Item):ActiveDrop|null {
+    const moving=drag.current;
+    if(!moving?.length || !event.dataTransfer.types.includes(treeMime) || normalized) return null;
+    const movingIds=new Set(moving.map(item=>item.id));
+    if(movingIds.has(target.id) || ancestorIds(target.id,known).some(id=>movingIds.has(id)))return null;
+    const roots=moveRoots(moving,known);
+    const kind=roots[0]?.kind;
+    if(roots.some(item=>item.kind!==kind))return null;
+    const {top,height}=event.currentTarget.getBoundingClientRect();
+    const ratio=(event.clientY-top)/height;
+    const inside=target.kind==="category" && target.fields.role===(kind==="topic"?"direction":"branch");
+    if(inside&&ratio>=0.25&&ratio<=0.75)return {id:target.id,placement:"inside"};
+    if(target.kind!==kind)return null;
+    return {id:target.id,placement:ratio<0.5?"before":"after"};
+  }
+
+  const menuItem = menu && known.get(menu.id);
+  return <aside className="tree-panel" aria-label="科研分类">
+    <header className="tree-heading"><h2>科研分类</h2><div className="tree-heading-actions">
+      <Button variant="ghost" aria-pressed={selecting} onClick={()=>{setSelecting(!selecting);if(selecting)setChecked(new Set());}}>多选</Button>
+      <Button icon={Plus} variant="ghost" onClick={onCreate} aria-label="新建分类"/>
+    </div></header>
+    <input className="tree-search" placeholder="筛选节点" aria-label="筛选分类树" value={query} onChange={event=>setQuery(event.target.value)}/>
+    <label className="tree-filter"><input type="checkbox" checked={archived} onChange={onArchiveToggle}/>显示已归档</label>
+    {selecting&&<div className="tree-selection">
+      <span>已选 {checkedRows.length} 项</span>
+      <Button onClick={()=>onMove(checkedRows)} disabled={!checkedRows.length}>批量移动</Button>
+    </div>}
+    <div className="tree-list">
+      {visible.length===0&&<div className="tree-empty">{normalized?"没有匹配节点":"工作区尚无分类"}</div>}
+      {visible.map(({record,depth})=>{
+        const open=expanded.has(record.id);
+        const count=children.get(record.id)?.length??0;
+        const Icon=treeIcon(record);
+        const path=normalized ? ancestorIds(record.id,known).reverse().flatMap(id=>{
+          const item=known.get(id);return item?[label(item)]:[];
+        }) : [];
+        return <div className={`tree-row${selected===record.id?" active":""}`} key={record.id}
+          style={{paddingInlineStart:normalized?4:Math.min(depth,10)*14+4}}
+          data-drop={drop?.id===record.id?drop.placement:undefined}
+          onDragOver={event=>{
+            const next=position(event,record);
+            if(next){event.preventDefault();event.dataTransfer.dropEffect="move";}
+            setDrop(previous=>previous?.id===next?.id&&previous?.placement===next?.placement?previous:next);
+          }}
+          onDragLeave={event=>{
+            const next=event.relatedTarget;
+            if(!(next instanceof Node)||!event.currentTarget.contains(next))setDrop(null);
+          }}
+          onDrop={event=>{
+            const target=position(event,record);
+            const source=drag.current;
+            drag.current=null;setDrop(null);
+            if(!target||!source)return;
+            event.preventDefault();
+            onMove(source,target.placement==="inside"?{parent_id:target.id}
+              :{parent_id:record.scope_id,anchor:{id:target.id,side:target.placement}});
+          }}>
+          {count>0&&!normalized ? <button type="button" className="tree-toggle" aria-label={open?"折叠下级":"展开下级"}
+            aria-expanded={open} onClick={()=>setExpanded(previous=>{
+              const next=new Set(previous);if(next.has(record.id))next.delete(record.id);else next.add(record.id);return next;
+            })}>{open?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="tree-toggle"/>}
+          {selecting&&<input className="tree-check" type="checkbox" aria-label={`选择 ${label(record)}`}
+            checked={checked.has(record.id)} onChange={()=>toggleChecked(record.id)}/>}
+          <button type="button" className="tree-node" title={label(record)} aria-label={label(record)}
+            aria-current={selected===record.id?"true":undefined}
+            onClick={event=>select(record,event.ctrlKey||event.metaKey)} onKeyDown={event=>keyed(event,record)}
+            onContextMenu={event=>{event.preventDefault();openMenu(record,event.currentTarget,event.clientX,event.clientY);}}
+            draggable={!normalized} onDragStart={event=>{
+              drag.current=checked.has(record.id)?checkedRows:[record];
+              event.dataTransfer.setData(treeMime,record.id);event.dataTransfer.effectAllowed="move";
+            }} onDragEnd={()=>{drag.current=null;setDrop(null);}}>
+            <Icon size={16} className={record.kind==="topic"?"topic-icon":""}/>
+            <span className="tree-node-text"><span>{label(record)}</span>
+              {!!path.length&&<small>{path.join(" / ")}</small>}</span>
+          </button>
+        </div>;
+      })}
+    </div>
+    {menu&&menuItem&&<div className="tree-context" ref={menuRef} role="group" aria-label={`${label(menuItem)} 操作`}
+      style={{left:menu.x,top:menu.y}}>
+      <Button variant="ghost" onClick={()=>{setMenu(null);onRename(menuItem);}}>重命名</Button>
+      <Button variant="ghost" onClick={()=>{setMenu(null);onMove(checked.has(menuItem.id)?checkedRows:[menuItem]);}}>移动</Button>
+      <Button variant="ghost" onClick={()=>{setMenu(null);onManage(menuItem);}}>管理节点</Button>
+    </div>}
+  </aside>;
+}

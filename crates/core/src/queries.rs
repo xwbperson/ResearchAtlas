@@ -167,14 +167,21 @@ impl Workspace {
     }
 }
 
-fn sort_tree_children(records: &mut [Record]) {
+pub(crate) fn tree_sort_order(record: &Record) -> i64 {
+    record
+        .fields
+        .get("sort_order")
+        .and_then(Value::as_i64)
+        .unwrap_or_default()
+}
+
+pub(crate) fn sort_tree_children(records: &mut [Record]) {
     records.sort_by_cached_key(|record| {
-        let order = record
-            .fields
-            .get("sort_order")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        (order, normalize(record.title()), record.id)
+        (
+            tree_sort_order(record),
+            normalize(record.title()),
+            record.id,
+        )
     });
 }
 

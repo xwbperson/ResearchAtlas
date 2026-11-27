@@ -828,6 +828,52 @@ fn parse_batch(request: Value) -> Result<Batch> {
 }
 
 impl Workspace {
+    pub(crate) fn preview_tree_move(
+        &self,
+        request: crate::tree_edit::TreeMoveRequest,
+    ) -> Result<Value> {
+        let plan = self.read(|db, _| crate::tree_edit::plan_tree_move(db, &request))?;
+        let preview = self.preview_batch(plan.batch)?;
+        Ok(
+            json!({"plan":plan.token,"affected":plan.affected,"inherited_count":plan.inherited_count,
+            "workspace_revision":preview["workspace_revision"],"changes":preview["changes"]}),
+        )
+    }
+
+    pub(crate) fn apply_tree_move(
+        &self,
+        operation: Uuid,
+        request: crate::tree_edit::TreeMoveRequest,
+        token: String,
+        expect_revision: i64,
+    ) -> Result<Value> {
+        self.write_transaction(
+            operation,
+            &json!({"tree_move":request,"plan":token,"revision":expect_revision}),
+            |db, files| {
+                let revision: i64 = db.query_row(
+                    "SELECT revision FROM workspace_meta WHERE singleton=1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if revision != expect_revision {
+                    return Err(Error::new("PLAN_STALE", "工作区已修改，请重新预览移动"));
+                }
+                let plan = crate::tree_edit::plan_tree_move(db, &request)?;
+                if plan.token != token {
+                    return Err(Error::new("PLAN_STALE", "移动对象或位置已变化，请重新预览"));
+                }
+                let mut editor = Editor::new(self, db, files, operation, "manual");
+                let results = execute_batch(&mut editor, parse_batch(plan.batch)?, false)?;
+                let changes = editor.finish()?;
+                Ok((
+                    !changes.is_empty(),
+                    json!({"results":results,"changes":changes}),
+                ))
+            },
+        )
+    }
+
     pub fn apply_batch(&self, operation: Uuid, request: Value) -> Result<Value> {
         let batch = parse_batch(request.clone())?;
         self.write_transaction(operation, &json!({"batch": request}), |db, files| {

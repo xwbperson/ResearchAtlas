@@ -240,6 +240,23 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             )?;
             workspace.evaluation_rank_changes(&ids, baseline, expect_revision)
         }
+        ("category", "tree-move-preview" | "tree-move-apply") => {
+            let request = decode(payload.get("move").cloned().unwrap_or(Value::Null))?;
+            if action == "tree-move-preview" {
+                workspace.preview_tree_move(request)
+            } else {
+                let revision = payload
+                    .get("expect_workspace_revision")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| Error::new("INVALID_INPUT", "请提供预览的工作区修订号"))?;
+                let plan = payload
+                    .get("plan")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::new("INVALID_INPUT", "请先预览移动"))?;
+                let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+                workspace.apply_tree_move(operation, request, plan.into(), revision)
+            }
+        }
         ("evaluation", "template-default") => {
             let role = payload
                 .get("role")

@@ -28,6 +28,7 @@ mod report_html;
 mod specifications;
 mod task;
 mod templates;
+mod tree_edit;
 mod workspace;
 
 pub use assets::{AssetInfo, AttachmentAdd};

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDownRight, BookOpen, ChevronDown, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, History, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles, Target } from "lucide-react";
+import { ArrowDownRight, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, History, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
 import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, setAttachmentDropTarget, words, type BatchResult, type GraphEdge, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
@@ -9,6 +9,8 @@ import { EvaluationHistory } from "./Evaluation";
 import { RecordHistory, RecordManagement } from "./RecordManagement";
 import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog } from "./Materials";
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
+import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
+import { TreeMoveDialog, TreeRenameDialog, type TreeDestination } from "./TreeOperations";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 type CreateKind = "branch" | "direction" | "topic";
@@ -18,8 +20,9 @@ const TAB_NAMES: Record<DetailTab, string> = {
   overview: "概览", content: "调研", children: "具体选题", resources: "科研资源", evaluation: "评估", attachments: "附件",
 };
 
-export function Library({ token, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onChanged, onError }: {
+export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onChanged, onError }: {
   token: string;
+  workspaceId: string;
   tree: TreeEntry[];
   selected: string | null;
   sectionId: string | null;
@@ -32,12 +35,26 @@ export function Library({ token, tree, selected, sectionId, epoch, guard, archiv
   onError: (error: unknown) => void;
 }) {
   const [create, setCreate] = useState<{ kind: CreateKind; parent: Item | null } | null>(null);
-  const [pendingMove,setPendingMove]=useState<{item:Item;parent:string}|null>(null);
+  const [pendingMove,setPendingMove]=useState<{items:Item[];destination?:TreeDestination}|null>(null);
+  const [pendingRename,setPendingRename]=useState<Item|null>(null);
+  const [pendingManagement,setPendingManagement]=useState<Item|null>(null);
+  const {width,separator}=useTreeWidth(workspaceId);
   const active = tree.find(({ record }) => record.id === selected)?.record;
-  return <div className="library-layout">
-    <TreePanel tree={tree} selected={selected} onSelect={onSelect} archived={archived} onArchiveToggle={onArchiveToggle}
-      onMove={(item,parent)=>{void (async()=>{if(!guard.current||await guard.current())setPendingMove({item,parent});})();}}
+  async function afterDraft(action:()=>void|Promise<void>) {
+    try {
+      if(!guard.current||await guard.current())await action();
+    } catch(error) {onError(error);}
+  }
+  return <div className="library-layout" style={width===null?undefined:{gridTemplateColumns:`${width}px 6px minmax(0, 1fr)`}}>
+    <ResearchTree workspaceId={workspaceId} tree={tree} selected={selected} onSelect={onSelect} archived={archived}
+      onArchiveToggle={onArchiveToggle}
+      onMove={(items,destination)=>void afterDraft(()=>setPendingMove({items,destination}))}
+      onRename={item=>void afterDraft(async()=>{setPendingRename(await request<Item>(token,"record get",{id:item.id}));})}
+      onManage={item=>void afterDraft(()=>setPendingManagement(item))}
       onCreate={() => setCreate({ kind: "branch", parent: null })} />
+    <div className="tree-separator" role="separator" aria-label="分类树宽度" aria-orientation="vertical" tabIndex={0}
+      aria-valuemin={170} aria-valuemax={470} aria-valuenow={width??(window.innerWidth<=1150?193:240)}
+      {...separator}/>
     <section className="work-area">
       {active ? <Detail key={active.id} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
         guard={guard} onSelect={onSelect} onChanged={onChanged} onError={onError}
@@ -51,97 +68,12 @@ export function Library({ token, tree, selected, sectionId, epoch, guard, archiv
       onCancel={() => setCreate(null)} onCreated={item => {
         setCreate(null); onChanged(); onSelect(item);
       }} />}
-    {pendingMove&&<RecordManagement token={token} item={pendingMove.item} tree={tree} initialParent={pendingMove.parent}
+    {pendingMove&&<TreeMoveDialog token={token} items={pendingMove.items} tree={tree} initial={pendingMove.destination}
       onClose={()=>setPendingMove(null)} onChanged={onChanged}/>}
+    {pendingRename&&<TreeRenameDialog token={token} item={pendingRename} onClose={()=>setPendingRename(null)} onChanged={onChanged}/>}
+    {pendingManagement&&<RecordManagement token={token} item={pendingManagement} tree={tree}
+      onClose={()=>setPendingManagement(null)} onChanged={onChanged}/>}
   </div>;
-}
-
-function iconFor(item: Item) {
-  if (item.kind === "topic") return FileText;
-  if (item.fields.role === "direction") return Target;
-  return Folder;
-}
-
-function byParent(tree: TreeEntry[]) {
-  const result = new Map<string | null, Item[]>();
-  for (const { record } of tree) {
-    const siblings = result.get(record.scope_id) ?? [];
-    siblings.push(record);
-    result.set(record.scope_id, siblings);
-  }
-  return result;
-}
-
-function TreePanel({ tree, selected, onSelect, onCreate, archived, onArchiveToggle, onMove }: {
-  tree: TreeEntry[]; selected: string | null; onSelect: (item: Item) => void; onCreate: () => void;
-  archived: boolean; onArchiveToggle: () => void; onMove: (item:Item,parent:string) => void;
-}) {
-  const [expanded, setExpanded] = useState(new Set<string>());
-  const [query, setQuery] = useState("");
-  const children = useMemo(() => byParent(tree), [tree]);
-  const known = useMemo(() => new Map(tree.map(({ record }) => [record.id, record])), [tree]);
-  const ancestors = new Set<string>();
-  let ancestor = selected ? known.get(selected)?.scope_id : null;
-  while (ancestor && !ancestors.has(ancestor)) {
-    ancestors.add(ancestor);
-    ancestor = known.get(ancestor)?.scope_id;
-  }
-  const normalized = query.trim().toLowerCase();
-  const visible: TreeEntry[] = [];
-  if (normalized) {
-    visible.push(...tree.filter(({ record }) => label(record).toLowerCase().includes(normalized)).slice(0, 200));
-  } else {
-    const pending: TreeEntry[] = [...(children.get(null) ?? [])].reverse()
-      .map(record => ({ record, depth: 0 }));
-    while (pending.length) {
-      const next = pending.pop();
-      if (!next) break;
-      visible.push(next);
-      if (expanded.has(next.record.id) || ancestors.has(next.record.id)) {
-        for (const child of [...(children.get(next.record.id) ?? [])].reverse()) {
-          pending.push({ record: child, depth: next.depth + 1 });
-        }
-      }
-    }
-  }
-  return <aside className="tree-panel" aria-label="科研分类">
-    <header className="tree-heading"><h2>科研分类</h2><Button icon={Plus} variant="ghost" onClick={onCreate} aria-label="新建分类" /></header>
-    <input className="tree-search" placeholder="筛选节点" aria-label="筛选分类树" value={query} onChange={event => setQuery(event.target.value)} />
-    <label className="tree-filter"><input type="checkbox" checked={archived} onChange={onArchiveToggle}/>显示已归档</label>
-    <div className="tree-list">
-      {visible.length === 0 && <div className="tree-empty">{normalized ? "没有匹配节点" : "工作区尚无分类"}</div>}
-      {visible.map(({ record, depth }) => {
-        const open = expanded.has(record.id) || ancestors.has(record.id);
-        const count = children.get(record.id)?.length ?? 0;
-        const Icon = iconFor(record);
-        const acceptsParent=record.kind==="category";
-        return <div key={record.id} className={"tree-row" + (selected === record.id ? " active" : "")}
-          onDragOver={event=>{if(acceptsParent&&event.dataTransfer.types.includes("application/x-researchatlas-node")){
-            event.preventDefault();event.dataTransfer.dropEffect="move";
-          }}}
-          onDrop={event=>{
-            if(!acceptsParent)return;
-            const source=known.get(event.dataTransfer.getData("application/x-researchatlas-node"));
-            if(!source||source.id===record.id)return;
-            event.preventDefault();
-            if((source.kind==="topic"&&record.fields.role==="direction")||(source.kind==="category"&&record.fields.role==="branch"))onMove(source,record.id);
-          }}
-          style={{ paddingInlineStart: normalized ? 4 : Math.min(depth, 10) * 14 + 4 }}>
-          {count > 0 && !normalized ? <button type="button" className="tree-toggle" aria-label={open ? "折叠下级" : "展开下级"} aria-expanded={open}
-            onClick={() => setExpanded(current => {
-              const next = new Set(current);
-              if (next.has(record.id)) next.delete(record.id); else next.add(record.id);
-              return next;
-            })}>{open ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}</button> : <span className="tree-toggle" />}
-          <button type="button" className="tree-node" title={label(record)} onClick={() => onSelect(record)} draggable
-            onDragStart={event=>{event.dataTransfer.setData("application/x-researchatlas-node",record.id);event.dataTransfer.effectAllowed="move";}}>
-            <Icon size={16} className={record.kind === "topic" ? "topic-icon" : ""} />
-            <span>{label(record)}</span>
-          </button>
-        </div>;
-      })}
-    </div>
-  </aside>;
 }
 
 function Detail({ token, item, tree, sectionId, epoch, guard, onSelect, onChanged, onError, onCreate }: {
@@ -346,7 +278,7 @@ function RelatedObjects({token, owner, tree, epoch, onSelect, onChanged}: {
 
 export function RecordRows({ records, onSelect }: { records: Item[]; onSelect: (item: Item) => void }) {
   return <div className="record-list">{records.map(record => {
-    const Icon = iconFor(record);
+    const Icon = treeIcon(record);
     return <button type="button" className="record-row" key={record.id} onClick={() => onSelect(record)}>
       <Icon size={18}/><span>{label(record)}</span>
       <small>{researchStatus[field(record, "research_status")] ?? itemType(record)}</small>
