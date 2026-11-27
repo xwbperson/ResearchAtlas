@@ -1,9 +1,10 @@
+use crate::attachment_usage::markdown_attachments;
 use crate::diagnostics::{body_files, history_files, parse_id};
 use crate::journal::{FileChanges, digest};
 use crate::links::logical_links;
 use crate::package::WireRef;
 use crate::records::require_record;
-use crate::{Error, Kind, Record, Result, Workspace};
+use crate::{Draft, Error, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -238,10 +239,7 @@ fn dependencies(
             };
             // Read the bytes on disk so an externally edited Markdown file cannot bypass the check.
             let body = fs::read_to_string(workspace.resolve(&file.path)?)?;
-            if logical_links(&body)
-                .iter()
-                .any(|link| matches!(link.reference, WireRef::Id { id } if ids.contains(&id)))
-            {
+            if refers_to(&body, &ids) {
                 blockers.push(TrashBlocker {
                     reason: "其他对象的正文或历史正文仍有链接",
                     related_id: id.to_string(),
@@ -250,8 +248,35 @@ fn dependencies(
             }
             files.observe(file.path, Some(digest(body.as_bytes())));
         }
+        if blockers.is_empty() {
+            for (id, path) in workspace
+                .draft_files()?
+                .into_iter()
+                .filter(|(id, _)| !ids.contains(id))
+            {
+                let Some(bytes) = files.read_observed(workspace, &path)? else {
+                    continue;
+                };
+                if refers_to(&Draft::decode(&bytes, id)?.body, &ids) {
+                    blockers.push(TrashBlocker {
+                        reason: "其他对象的草稿仍有链接",
+                        related_id: id.to_string(),
+                    });
+                    break;
+                }
+            }
+        }
     }
     Ok(blockers)
+}
+
+fn refers_to(body: &str, ids: &HashSet<Uuid>) -> bool {
+    logical_links(body)
+        .iter()
+        .any(|link| matches!(link.reference, WireRef::Id { id } if ids.contains(&id)))
+        || markdown_attachments(body)
+            .iter()
+            .any(|(_, id)| id.is_some_and(|id| ids.contains(&id)))
 }
 
 #[cfg(test)]

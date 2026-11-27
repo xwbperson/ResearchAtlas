@@ -3,7 +3,7 @@ import { ArrowUpRight, Download, FileText, FolderOpen, Link2Off, Paperclip, Penc
 import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, words, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
-import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, useAttachmentDropTarget } from "./AttachmentTools";
+import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, AttachmentUsageDialog, useAttachmentDropTarget } from "./AttachmentTools";
 
 const Editor=lazy(()=>import("./Editor").then(module=>({default:module.Editor})));
 export const RESOURCE_TYPES=[
@@ -38,6 +38,7 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
   const [record,setRecord]=useState(item);
   const [editRecord,setEditRecord]=useState(false);
   const [showLocation,setShowLocation]=useState(false);
+  const [showUsage,setShowUsage]=useState(false);
   const [name,setName]=useState(link?field(link,"display_name_override"):"");
   const [purpose,setPurpose]=useState(link?field(link,"purpose"):"");
   const [note,setNote]=useState(link?field(link,"note"):"");
@@ -91,6 +92,7 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
         {preview.format==="pdf"?"用系统程序打开 PDF":"用系统程序打开副本"}</Button>}
       {available&&<Button icon={FolderOpen} onClick={()=>setShowLocation(true)}>打开存储位置</Button>}
       <Button icon={Pencil} onClick={()=>setEditRecord(true)}>编辑附件资料</Button>
+      <Button icon={Paperclip} onClick={()=>setShowUsage(true)}>查看引用</Button>
     </div>
     {preview?.format==="pending"&&<Status state="pending">附件待补齐字节</Status>}
     {preview?.format==="fault"&&<Status state="warning">附件字节故障</Status>}
@@ -119,6 +121,8 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
     {editRecord&&<AttachmentRecordForm token={token} item={record} onClose={()=>setEditRecord(false)}
       onSaved={saved=>{setRecord(saved);setEditRecord(false);setNotice("附件资料已保存");onChanged?.();}}/>}
     {showLocation&&<AttachmentLocationDialog token={token} id={item.id} onClose={()=>setShowLocation(false)}/>}
+    {showUsage&&<AttachmentUsageDialog token={token} item={record} onClose={()=>setShowUsage(false)}
+      onDeleted={()=>{onChanged?.();onClose();}}/>}
   </Modal>;
 }
 

@@ -2,6 +2,7 @@
 
 mod archive;
 mod assets;
+mod attachment_usage;
 mod backup;
 mod batch;
 mod bibliography;

@@ -111,6 +111,9 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "export-many",
             "folders",
             "location",
+            "references",
+            "delete",
+            "restore",
         ],
     ),
     (

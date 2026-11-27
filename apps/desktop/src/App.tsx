@@ -277,7 +277,8 @@ export function App() {
     {exporting && workspace && <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
       tree={tree} item={screen!=="settings"&&selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
       onClose={() => setExporting(false)} />}
-    {workspace && material?.kind === "attachment" && <AttachmentPreview token={workspace.token} item={material} onClose={() => setMaterial(null)}/>}
+    {workspace && material?.kind === "attachment" && <AttachmentPreview token={workspace.token} item={material}
+      onClose={() => setMaterial(null)} onChanged={changed}/>}
     {workspace && material?.kind === "resource" && <ResourceForm key={workspace.token+material.id}
       token={workspace.token} item={material} guard={guard} onClose={() => setMaterial(null)} onChanged={changed}>
       <Links token={workspace.token} owner={material} types={["attachment"]} epoch={epoch}

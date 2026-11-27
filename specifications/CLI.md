@@ -57,6 +57,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 使用 `batch apply` 更新附件资料，目标为附件记录的 `id` 和 `expect_revision`，可编辑 `display_name`、`description`、`source_note`、`tags`。这些字段作用于共享附件记录。需要编辑某处显示名、用途或备注时，更新该处 `attachment_link`。`attachment location --id <附件ID>` 校验资产状态、大小和 SHA-256，成功时返回受管原件的 `path`。请仅查看或复制受管原件。
 
+使用 `attachment references --id <附件ID>` 查看结构化关联、当前 Markdown 正文、持久草稿中的引用及扫描警告。`attachment delete` 或 `batch apply` 中的附件删除操作需要 `confirmed: true`、附件的 `expect_revision`、预览的 `attachment_usage_token`，以及同一预览的 `workspace_revision` 作为 `expect_workspace_revision`。提交前会重新核对引用。回收站中的附件可用 `attachment restore --id <附件ID>` 及当前 `expect_revision` 恢复，已有引用可再次访问原件。
+
 使用 `relation materials` 读取方向或选题的材料汇总。`owner_id` 指向当前方向或选题。返回范围包括该对象、直属选题和这些对象的调研板块。`to_types` 可选 `attachment`、`reference` 或 `resource` 的数组。响应 `items` 中的每项包含 `link`、`to`、实际 `owner`、从查询对象起算的 `owner_path` 和附件的 `availability`。同一个共享对象可能对应多条关联。默认隐藏归档的下属选题、板块、关联和目标，可用 `include_archived: true` 查看。翻页将 `next_cursor` 传给 `cursor`。
 
 `search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。

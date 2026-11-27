@@ -101,6 +101,8 @@ enum Mutation {
         confirmed: bool,
         #[serde(default)]
         attachment_disposition: Option<AttachmentDisposition>,
+        #[serde(default)]
+        attachment_usage_token: Option<String>,
     },
     Restore {
         id: Uuid,
@@ -902,6 +904,7 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     expect_revision,
                     confirmed,
                     attachment_disposition,
+                    attachment_usage_token,
                 } => {
                     if !preview && (!confirmed || batch.expect_workspace_revision.is_none()) {
                         return Err(Error::new(
@@ -912,6 +915,16 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     let record = editor.check_baseline(id, expect_revision)?;
                     if let Some(disposition) = attachment_disposition {
                         editor.delete_attachment_folder(record, disposition)?
+                    } else if record.kind == Kind::Attachment {
+                        if !preview && attachment_usage_token.is_none() {
+                            return Err(Error::new("CONFIRMATION_REQUIRED", "请先核对附件的引用清单"));
+                        }
+                        let usage = crate::attachment_usage::scan(editor.workspace, editor.db, editor.files, &record)?;
+                        let token = usage.token(editor.db)?;
+                        if !preview && attachment_usage_token.as_ref() != Some(&token) {
+                            return Err(Error::new("PLAN_STALE", "附件引用清单已发生变化，请重新预览"));
+                        }
+                        json!({"attachment_usage":usage,"attachment_usage_token":token,"deleted_records":editor.soft_delete(record)?})
                     } else {
                         json!(editor.soft_delete(record)?)
                     }

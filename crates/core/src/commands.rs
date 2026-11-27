@@ -172,6 +172,7 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
         ("attachment", "location") => Ok(json!({
             "path": workspace.verified_attachment_location(id(&payload,"id")?)?,
         })),
+        ("attachment", "references") => workspace.attachment_references(id(&payload, "id")?),
         ("attachment", "folders") => Ok(json!(
             workspace.attachment_folders(id(&payload, "owner_id")?)?
         )),
@@ -474,6 +475,9 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                     });
                     if let Some(disposition) = payload.get("attachment_disposition") {
                         mutation["attachment_disposition"] = disposition.clone();
+                    }
+                    if let Some(token) = payload.get("attachment_usage_token") {
+                        mutation["attachment_usage_token"] = token.clone();
                     }
                     mutation
                 }

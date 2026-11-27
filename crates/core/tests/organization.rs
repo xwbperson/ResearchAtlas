@@ -154,6 +154,9 @@ fn soft_delete(workspace: &Workspace, id: Uuid) {
         .preview_batch(json!({"operations":[item]}))
         .unwrap();
     item["confirmed"] = json!(true);
+    if let Some(token) = preview["results"][0].get("attachment_usage_token") {
+        item["attachment_usage_token"] = token.clone();
+    }
     workspace
         .apply_batch(
             Uuid::new_v4(),
@@ -452,6 +455,143 @@ fn trash_purge_preserves_drafts_and_targets_of_historical_relations() {
 }
 
 #[test]
+fn attachment_removal_reviews_live_markdown_and_keeps_shared_uses_recoverable() {
+    use research_core::{AttachmentAdd, Draft};
+    use std::fs;
+
+    let (root, ws) = setup();
+    let [direction, another, shared] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"附件方向甲"}},
+        {"action":"create","kind":"category","id":another,"fields":{"role":"direction","title":"附件方向乙"}}
+    ]})).unwrap();
+    let section = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let input = root.path().join("引用记录.txt");
+    fs::write(&input, b"record to retain").unwrap();
+    ws.add_attachments(
+        Uuid::new_v4(),
+        AttachmentAdd {
+            paths: vec![input],
+            owner_id: Some(direction),
+            expect_revision: None,
+            folder_id: None,
+        },
+    )
+    .unwrap();
+    let attachment = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let bytes = ws.verified_attachment_location(attachment.id).unwrap();
+    let body = format!(
+        "![引用图片][image]\n\n[image]: attachment:{}\n\n[坏引用](attachment:invalid-id)\n\n\x60[代码示例](attachment:{})\x60\n",
+        attachment.id, attachment.id
+    );
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"relation","id":shared,"fields":{"from_id":another,"from_type":"category",
+            "to_id":attachment.id,"to_type":"attachment","relation_type":"attachment_link","display_name_override":"另一处名称"}},
+        {"action":"update","id":section.id,"expect_revision":section.revision,"expect_body_hash":section.body_hash,"body":body}
+    ]})).unwrap();
+    let section = ws.record(section.id).unwrap();
+    ws.save_draft(Draft {
+        id: section.id,
+        body: format!("[草稿附件](ATTACHMENT&#58;{})", attachment.id),
+        base_revision: section.revision,
+        base_hash: section.body_hash.clone(),
+        saved_at: String::new(),
+    })
+    .unwrap();
+    let read = || dispatch(&ws, "attachment references", json!({"id":attachment.id})).unwrap();
+    let initial = read();
+    let usage = &initial["attachment_usage"];
+    assert_eq!(usage["structured"].as_array().unwrap().len(), 2);
+    assert!(
+        usage["structured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(shared) && row["owner"]["path"] == json!(["附件方向乙"]))
+    );
+    let markdown = usage["markdown"].as_array().unwrap();
+    assert_eq!(markdown.len(), 2);
+    assert!(markdown.iter().all(|row| row["lines"] == json!([1])));
+    assert!(markdown.iter().any(|row| row["draft"] == true));
+    assert_eq!(usage["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(usage["warnings"][0]["line"], 5);
+
+    let request = |preview: &Value| {
+        json!({"expect_workspace_revision":preview["workspace_revision"],"operations":[{
+            "action":"delete","id":attachment.id,"expect_revision":attachment.revision,"confirmed":true,
+            "attachment_usage_token":preview["attachment_usage_token"],
+        }]})
+    };
+    let mut no_token = request(&initial);
+    no_token["operations"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("attachment_usage_token");
+    assert_eq!(
+        ws.apply_batch(Uuid::new_v4(), no_token).unwrap_err().code,
+        "CONFIRMATION_REQUIRED"
+    );
+
+    let path = ws.root().join(section.body_path.as_ref().unwrap());
+    let external = format!("{body}\n<attachment:{}>\n", attachment.id);
+    fs::write(&path, &external).unwrap();
+    assert_eq!(
+        ws.apply_batch(Uuid::new_v4(), request(&initial))
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    let fresh = read();
+    assert_eq!(fresh["workspace_revision"], initial["workspace_revision"]);
+    assert_ne!(
+        fresh["attachment_usage_token"],
+        initial["attachment_usage_token"]
+    );
+    let shared_before = ws.record(shared).unwrap();
+    let operation = Uuid::new_v4();
+    let applied = ws.apply_batch(operation, request(&fresh)).unwrap();
+    assert_eq!(ws.apply_batch(operation, request(&fresh)).unwrap(), applied);
+    assert_eq!(
+        ws.record(attachment.id).unwrap().delete_batch_id,
+        Some(operation)
+    );
+    assert_eq!(ws.record(shared).unwrap().revision, shared_before.revision);
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    assert_eq!(fs::read(&bytes).unwrap(), b"record to retain");
+    let deleted = ws.record(attachment.id).unwrap();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[
+            {"action":"restore","id":attachment.id,"expect_revision":deleted.revision}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(
+        ws.verified_attachment_location(attachment.id).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        read()["attachment_usage"]["structured"],
+        initial["attachment_usage"]["structured"]
+    );
+}
+
+#[test]
 fn trash_purge_retires_an_attachment_record_without_reclaiming_its_blob() {
     let (root, ws) = setup();
     let local = root.path().join("验收资料.txt");
@@ -474,8 +614,28 @@ fn trash_purge_retires_an_attachment_record_without_reclaiming_its_blob() {
         .remove(0);
     let info = ws.attachment_info(attachment.id).unwrap();
     let asset_path = ws.root().join(&info.relative_path);
+    let draft_owner = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":draft_owner,"kind":"resource","fields":{"title":"仅草稿引用的资源","type":"dataset"}}
+    ]})).unwrap();
+    let body = format!(
+        "[附件资料][stored]\n\n[stored]: attachment:{}",
+        attachment.id
+    );
+    ws.save_draft(research_core::Draft {
+        id: draft_owner,
+        body: body.clone(),
+        base_revision: 1,
+        base_hash: None,
+        saved_at: String::new(),
+    })
+    .unwrap();
     soft_delete(&ws, attachment.id);
     let batch = ws.record(attachment.id).unwrap().delete_batch_id.unwrap();
+    let blocked = serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
+    assert_eq!(blocked["blockers"][0]["related_id"], json!(draft_owner));
+    assert_eq!(blocked["blockers"][0]["reason"], "其他对象的草稿仍有链接");
+    assert!(ws.clear_draft(draft_owner, &body).unwrap());
     let plan = serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
     assert_eq!(plan["blockers"], json!([]));
     ws.apply_trash_purge(

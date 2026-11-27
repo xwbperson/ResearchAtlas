@@ -18,6 +18,16 @@ pub struct Draft {
     pub saved_at: String,
 }
 
+impl Draft {
+    pub(crate) fn decode(bytes: &[u8], id: Uuid) -> Result<Self> {
+        let draft: Self = serde_json::from_slice(bytes)?;
+        if draft.id != id {
+            return Err(Error::new("WORKSPACE_CORRUPT", "草稿文件与对象身份不符"));
+        }
+        Ok(draft)
+    }
+}
+
 impl Workspace {
     pub fn draft(&self, id: Uuid) -> Result<Option<Draft>> {
         let _lock = self.lock(false)?;
@@ -76,15 +86,27 @@ impl Workspace {
         self.resolve(&format!(".workspace/drafts/{id}.json"))
     }
 
+    pub(crate) fn draft_files(&self) -> Result<Vec<(Uuid, String)>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(self.resolve(".workspace/drafts")?)? {
+            let name = entry?.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some(id) = name
+                .strip_suffix(".json")
+                .and_then(|name| Uuid::parse_str(name).ok())
+            {
+                files.push((id, format!(".workspace/drafts/{name}")));
+            }
+        }
+        files.sort_unstable();
+        Ok(files)
+    }
+
     fn draft_unlocked(&self, id: Uuid) -> Result<Option<Draft>> {
         match fs::read(self.draft_path(id)?) {
-            Ok(bytes) => {
-                let draft: Draft = serde_json::from_slice(&bytes)?;
-                if draft.id != id {
-                    return Err(Error::new("WORKSPACE_CORRUPT", "草稿文件与对象身份不符"));
-                }
-                Ok(Some(draft))
-            }
+            Ok(bytes) => Ok(Some(Draft::decode(&bytes, id)?)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }

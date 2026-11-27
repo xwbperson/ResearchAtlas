@@ -326,6 +326,32 @@ try {
         throw '安装版科研资源资料、方向备注或附件归属校验失败。'
     }
 
+    $usageSection = (Invoke-ResearchCli @('section','list','--scope-id',$otherDirection)).data.items[0]
+    $usageBody = "[测试数据][asset]`n`n[asset]: attachment:$storedId`n"
+    $null = Invoke-ResearchCli @('section','set-content') @{
+        id=$usageSection.id;expect_revision=$usageSection.revision;expect_body_hash=$usageSection.body_hash;body=$usageBody
+    }
+    $usagePreview = (Invoke-ResearchCli @('attachment','references','--id',$storedId)).data
+    if ($usagePreview.attachment_usage.structured.Count -ne 2 -or $usagePreview.attachment_usage.markdown.Count -ne 1 -or
+        $usagePreview.attachment_usage.markdown[0].owner.id -ne $usageSection.id -or
+        $usagePreview.attachment_usage.markdown[0].lines[0] -ne 1) {
+        throw '安装版附件结构化引用或 Markdown 影响范围校验失败。'
+    }
+    $removeAttachment = @{
+        expect_revision=$usagePreview.attachment_usage.attachment_revision;
+        expect_workspace_revision=$usagePreview.workspace_revision;confirmed=$true
+    }
+    $null = Invoke-ResearchCli @('attachment','delete','--id',$storedId) $removeAttachment 'CONFIRMATION_REQUIRED'
+    $removeAttachment.attachment_usage_token = $usagePreview.attachment_usage_token
+    $deleted = (Invoke-ResearchCli @('attachment','delete','--id',$storedId) $removeAttachment).data.data.results[0].deleted_records[0]
+    $stillLinked = (Invoke-ResearchCli @('relation','get','--id',$summaryLink)).data
+    if (!$deleted.deleted_at -or $stillLinked.deleted_at -or ![IO.File]::Exists($storedPath)) {
+        throw '安装版附件回收或原件保留校验失败。'
+    }
+    $null = Invoke-ResearchCli @('attachment','restore','--id',$storedId) @{expect_revision=$deleted.revision}
+    $restoredLocation = (Invoke-ResearchCli @('attachment','location','--id',$storedId)).data.path
+    if ($restoredLocation -ne $storedPath) { throw '恢复后的附件未回到原有受管文件。' }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -387,6 +413,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     MaterialSummaryVerified = $true
     AttachmentMetadataAndLocationVerified = $true
     ResourceDetailsVerified = $true
+    AttachmentUsageVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

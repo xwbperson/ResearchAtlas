@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { FolderPlus, Save, Trash2 } from "lucide-react";
-import { errorText, field, label, request, revealAttachment, saveAttachmentLinks, setAttachmentDropTarget, words, type BatchResult, type Item } from "./api";
+import { errorCode, errorText, field, label, request, revealAttachment, saveAttachmentLinks, setAttachmentDropTarget, words, type BatchResult, type Item } from "./api";
 import { Button, Modal } from "./components";
 import { ancestorIds } from "./TreeOperations";
 
@@ -13,6 +13,88 @@ type FolderDeletePreview = {
   destination:{id:string;title:string}|null;
   attachments:{link_id:string;title:string;attachment_in_trash:boolean}[];
 };
+
+type UsageOwner = {id:string;path:string[];archived:boolean;in_trash:boolean};
+type AttachmentUsagePreview = {
+  workspace_revision:number;
+  attachment_usage_token:string;
+  attachment_usage:{
+    attachment_revision:number;
+    structured:{id:string;owner:UsageOwner;name:string;in_trash:boolean}[];
+    markdown:{owner:UsageOwner;path:string;draft:boolean;lines:number[]}[];
+    warnings:{path:string;line:number|null;message:string}[];
+  };
+};
+
+function usageLabel(owner:UsageOwner){
+  return owner.path.join(" / ")+(owner.in_trash?"（在回收站）":owner.archived?"（已归档）":"");
+}
+
+export function AttachmentUsageDialog({token,item,onClose,onDeleted}: {
+  token:string;item:Item;onClose:()=>void;onDeleted:()=>void;
+}) {
+  const [plan,setPlan]=useState<{preview:AttachmentUsagePreview;operationId:string}|null>(null);
+  const [refresh,setRefresh]=useState(0);
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState("");
+  useEffect(()=>{
+    let active=true;
+    setPlan(null);setFailure("");
+    void request<AttachmentUsagePreview>(token,"attachment references",{id:item.id})
+      .then(preview=>{if(active)setPlan({preview,operationId:crypto.randomUUID()});})
+      .catch(error=>{if(active)setFailure(errorText(error));});
+    return()=>{active=false;};
+  },[item.id,refresh,token]);
+
+  async function remove(){
+    if(!plan||busy)return;
+    setBusy(true);setFailure("");
+    try{
+      await request(token,"batch apply",{
+        operation_id:plan.operationId,expect_workspace_revision:plan.preview.workspace_revision,
+        operations:[{action:"delete",id:item.id,expect_revision:plan.preview.attachment_usage.attachment_revision,
+          attachment_usage_token:plan.preview.attachment_usage_token,confirmed:true}],
+      });
+      onDeleted();
+    }catch(error){
+      if(["PLAN_STALE","FILE_CHANGED","BODY_CONFLICT","REVISION_CONFLICT"].includes(errorCode(error)))setPlan(null);
+      setFailure(errorText(error));
+    }finally{setBusy(false);}
+  }
+
+  const usage=plan?.preview.attachment_usage;
+  const markdownCount=usage?.markdown.reduce((count,row)=>count+row.lines.length,0)??0;
+  const close=()=>{if(!busy)onClose();};
+  return <Modal title={"附件引用 · "+label(item)} wide onClose={close}>
+    {usage?<>
+      <p role="status">{usage.structured.length+markdownCount} 处引用，含 {usage.structured.length} 处结构化关联和 {markdownCount} 处 Markdown 引用。</p>
+      {usage.structured.length>0&&<details open>
+        <summary>结构化关联</summary>
+        <ul className="task-list">{usage.structured.map(row=><li key={row.id}>
+          {usageLabel(row.owner)} · {row.name}{row.in_trash&&"（关联在回收站）"}
+        </li>)}</ul>
+      </details>}
+      {usage.markdown.length>0&&<details open>
+        <summary>Markdown 引用</summary>
+        <ul className="task-list">{usage.markdown.map(row=><li key={row.path}>
+          {usageLabel(row.owner)} · {row.draft?"草稿":"正文"} · 第 {row.lines.join("、")} 行
+        </li>)}</ul>
+      </details>}
+      {usage.warnings.length>0&&<details>
+        <summary>有 {usage.warnings.length} 处无法确认，请核对</summary>
+        <ul className="task-list">{usage.warnings.map((warning,index)=><li key={index}>
+          {warning.path}{warning.line&&` · 第 ${warning.line} 行`} · {warning.message}
+        </li>)}</ul>
+      </details>}
+      <p className="muted">移到回收站后，这个附件将暂时无法访问。文件字节保留在工作区，恢复后可通过现有引用继续访问。</p>
+    </>:!failure&&<p className="muted" role="status">正在扫描关联、正文和草稿</p>}
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    <div className="modal-actions"><Button onClick={close} disabled={busy}>关闭</Button>
+      {!usage&&failure&&<Button onClick={()=>setRefresh(value=>value+1)}>重新扫描</Button>}
+      {usage&&<Button icon={Trash2} variant="danger" onClick={()=>void remove()} disabled={busy}>确认移到回收站</Button>}
+    </div>
+  </Modal>;
+}
 
 export function useAttachmentDropTarget(token:string, owner:string|null, folder:string|null,
   enabled:boolean, onError:(error:unknown)=>void) {

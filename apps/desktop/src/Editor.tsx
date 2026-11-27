@@ -17,12 +17,13 @@ export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
 
 const LOGICAL_URL=/^(attachment|ref):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
-function MarkdownView({ text, token }: { text: string; token: string }) {
+function MarkdownView({ text, token, onChanged }: { text: string; token: string; onChanged:()=>void }) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   const [headings, setHeadings] = useState<Array<{id: string; anchor: string; title: string; level: number}>>([]);
   const [link,setLink]=useState<Item|null>(null);
   const [failure,setFailure]=useState("");
+  const [attachmentRefresh,setAttachmentRefresh]=useState(0);
   useEffect(() => {
     const counts = new Map<string, number>();
     const outline = Array.from(content.current?.querySelectorAll("h1,h2,h3,h4,h5,h6") ?? []).map((heading, index) => {
@@ -50,7 +51,7 @@ function MarkdownView({ text, token }: { text: string; token: string }) {
       const match=LOGICAL_URL.exec(href);
       if(match?.[2]){
         const reference=await request<Item>(token,"record get",{id:match[2]});
-        const expected=match[1]==="ref"?"reference":"attachment";
+        const expected=match[1]?.toLowerCase()==="ref"?"reference":"attachment";
         if(reference.kind!==expected||reference.deleted_at)throw new Error("引用的工作区对象不可访问");
         setLink(reference);
       }else await openResearchLink(href);
@@ -72,7 +73,7 @@ function MarkdownView({ text, token }: { text: string; token: string }) {
       components={{
         img: ({ node: _node, ...props }) => {
           const target=props.src?LOGICAL_URL.exec(props.src):null;
-          if(target?.[1]==="attachment"&&target[2])return <AssetImage key={target[2]} token={token} id={target[2]} alt={props.alt??""}/>;
+          if(target?.[1]?.toLowerCase()==="attachment"&&target[2])return <AssetImage key={target[2]+":"+attachmentRefresh} token={token} id={target[2]} alt={props.alt??""}/>;
           return props.src?.startsWith("data:image/")?<img {...props} alt={props.alt??""} loading="lazy"/>:
             <span className="unloaded-image">{props.alt||"未加载的图片"}</span>;
         },
@@ -82,7 +83,8 @@ function MarkdownView({ text, token }: { text: string; token: string }) {
       }}>{text}</ReactMarkdown> : <p className="muted">这个板块还没有正文。</p>}
     </div>
     {failure&&<p className="form-error" role="alert">{failure}</p>}
-    {link?.kind==="attachment"&&<AttachmentPreview token={token} item={link} onClose={()=>setLink(null)}/>}
+    {link?.kind==="attachment"&&<AttachmentPreview token={token} item={link} onClose={()=>setLink(null)}
+      onChanged={()=>{setAttachmentRefresh(value=>value+1);onChanged();}}/>}
     {link?.kind==="reference"&&<ReferenceView token={token} item={link} onClose={()=>setLink(null)}/>}
   </article>;
 }
@@ -401,7 +403,7 @@ export function Editor({ token, item, guard, onSaved }: {
           setDraftStored(false);
           if (!conflict) setFailure("");
         }} />}
-      {currentMode !== "edit" && <MarkdownView text={shown} token={token} />}
+      {currentMode !== "edit" && <MarkdownView text={shown} token={token} onChanged={onSaved} />}
     </div>
     <footer className="editor-footer">
       <Status state={failure ? "warning" : dirty ? "pending" : ""}>

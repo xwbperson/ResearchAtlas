@@ -148,6 +148,27 @@ impl FileChanges {
         self.observed.insert(path, hash);
     }
 
+    pub(crate) fn read_observed(
+        &mut self,
+        workspace: &Workspace,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        if let Some(change) = self.changes.get(path) {
+            return match &change.bytes {
+                Some(Bytes::Utf8(text)) => Ok(Some(text.as_bytes().to_vec())),
+                Some(Bytes::File(source)) => Ok(Some(fs::read(source)?)),
+                None => Ok(None),
+            };
+        }
+        let bytes = match fs::read(workspace.resolve(path)?) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        self.observe(path.to_owned(), bytes.as_deref().map(digest));
+        Ok(bytes)
+    }
+
     pub(crate) fn markdown(&self, workspace: &Workspace, path: &str) -> Result<String> {
         if let Some(change) = self.changes.get(path) {
             return match &change.bytes {
