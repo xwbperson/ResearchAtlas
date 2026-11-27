@@ -3,6 +3,7 @@ import { ArrowUpRight, Download, FileText, Link2Off, Paperclip, Plus, Save } fro
 import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
+import { AttachmentFolderSelect } from "./AttachmentTools";
 
 const Editor=lazy(()=>import("./Editor").then(module=>({default:module.Editor})));
 const RESOURCE_TYPES=[
@@ -26,12 +27,14 @@ export function AssetImage({token,id,alt}:{token:string;id:string;alt:string}){
   return source?<img src={source} alt={alt} loading="lazy"/>:<span className="unloaded-image">{alt|| (failure?"图片暂不可用":"正在读取图片")}</span>;
 }
 
-export function AttachmentPreview({token,item,link,onClose,onChanged}: {
-  token:string;item:Item;link?:Item;onClose:()=>void;onChanged?:()=>void;
+export function AttachmentPreview({token,item,link,folders,onClose,onChanged}: {
+  token:string;item:Item;link?:Item;folders?:Item[];onClose:()=>void;onChanged?:()=>void;
 }){
   const [preview,setPreview]=useState<Preview|null>(null);
   const [name,setName]=useState(link?field(link,"display_name_override"):"");
   const [purpose,setPurpose]=useState(link?field(link,"purpose"):"");
+  const [note,setNote]=useState(link?field(link,"note"):"");
+  const [folder,setFolder]=useState(link?field(link,"folder_id"):"");
   const [notice,setNotice]=useState("");
   const [failure,setFailure]=useState("");
   const [unlink,setUnlink]=useState(false);
@@ -46,7 +49,8 @@ export function AttachmentPreview({token,item,link,onClose,onChanged}: {
     setFailure("");
     try{
       await request(token,"relation update",{id:link.id,expect_revision:link.revision,fields:{
-        display_name_override:name.trim()||null,purpose:purpose.trim()||null,
+        display_name_override:name.trim()||null,purpose:purpose.trim()||null,note:note.trim()||null,
+        ...(folders ? {folder_id:folder||null} : {}),
       }});
       onChanged?.();onClose();
     }catch(error){setFailure(errorText(error));}
@@ -64,6 +68,8 @@ export function AttachmentPreview({token,item,link,onClose,onChanged}: {
     {link&&<div className="form-columns">
       <label>此处附件名称<input placeholder={label(item)} value={name} onChange={event=>setName(event.target.value)}/></label>
       <label>此处用途<input value={purpose} onChange={event=>setPurpose(event.target.value)}/></label>
+      {folders&&<AttachmentFolderSelect folders={folders} value={folder} onChange={setFolder} labelText="此处文件夹"/>}
+      <label>此处备注<input value={note} onChange={event=>setNote(event.target.value)}/></label>
     </div>}
     {notice&&<p className="muted" role="status">{notice}</p>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}

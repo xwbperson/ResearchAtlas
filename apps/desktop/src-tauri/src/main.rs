@@ -472,6 +472,7 @@ async fn research_request(
         command.as_str(),
         "attachment add"
             | "attachment export"
+            | "attachment export-many"
             | "task export"
             | "workspace backup"
             | "workspace repair-preview"
@@ -479,6 +480,8 @@ async fn research_request(
             | "section export"
             | "export package"
             | "export markdown"
+            | "export markdown-objects"
+            | "export markdown-sections"
             | "export html"
             | "export json"
             | "export csv"
@@ -993,6 +996,38 @@ async fn save_attachment(app: AppHandle, token: Uuid, attachment: Uuid) -> Resul
 }
 
 #[tauri::command]
+async fn save_attachment_links(
+    app: AppHandle,
+    token: Uuid,
+    owner: Uuid,
+    link_ids: Vec<Uuid>,
+    directory_name: String,
+) -> Result<Option<Value>> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let workspace = session.selected(token)?;
+        let name = validate_name(&directory_name)?;
+        let Some(selection) = app
+            .dialog()
+            .file()
+            .set_title("选择附件输出目录的上级位置")
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        let path = selection
+            .into_path()
+            .map_err(|_| Error::new("INVALID_OUTPUT_PATH", "请选择本地文件夹"))?
+            .join(name);
+        session.selected(token)?;
+        let result = workspace.export_attachment_links(owner, link_ids, &path)?;
+        remember_export(&app, &workspace, token, &result);
+        Ok(Some(result))
+    })
+    .await
+}
+
+#[tauri::command]
 fn set_attachment_drop_target(
     state: State<'_, Session>,
     token: Uuid,
@@ -1270,6 +1305,7 @@ fn main() {
             list_export_history,
             choose_attachments,
             save_attachment,
+            save_attachment_links,
             export_research,
             export_task_archive,
             back_up_workspace,

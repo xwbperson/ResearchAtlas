@@ -333,6 +333,9 @@ kbd {
 .record-row:hover:not(.static) { background: var(--accent-wash); }
 .record-row svg { color: var(--accent); }
 .record-row.static { min-height: 52px; }
+.attachment-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 8px; }
+.attachment-controls input[type="search"] { flex: 1 1 11rem; max-width: 22rem; min-height: 32px; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.record-row input[type="checkbox"] { accent-color: var(--accent); }
 .sections { display: grid; grid-template-columns: minmax(145px, 182px) minmax(0, 1fr); gap: 18px; }
 .section-content { min-width: 0; }
 .section-materials { margin-top: 16px; }

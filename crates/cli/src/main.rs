@@ -101,7 +101,16 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "attachment",
         "工作区附件",
-        &["list", "get", "add", "link", "unlink", "export", "folders"],
+        &[
+            "list",
+            "get",
+            "add",
+            "link",
+            "unlink",
+            "export",
+            "export-many",
+            "folders",
+        ],
     ),
     (
         "relation",

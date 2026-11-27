@@ -225,6 +225,18 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                 workspace.export_attachment(id, std::path::Path::new(path))?
             ))
         }
+        ("attachment", "export-many") => {
+            let links: Vec<Uuid> = decode(payload.get("link_ids").cloned().unwrap_or(Value::Null))?;
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供新目录路径"))?;
+            workspace.export_attachment_links(
+                id(&payload, "owner_id")?,
+                links,
+                std::path::Path::new(path),
+            )
+        }
         ("evaluation", "score") => Ok(json!(workspace.evaluation_score(id(&payload, "id")?)?)),
         ("evaluation", "overview") => workspace.evaluation_overview(
             payload

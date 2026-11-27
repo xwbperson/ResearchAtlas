@@ -1,14 +1,15 @@
-use crate::batch::{Editor, NewRecord, into_fields};
+use crate::archive::{BundleEntry, write_bundle};
+use crate::batch::{Editor, NewRecord, ensure_active, into_fields};
 use crate::domain::valid_hash;
 use crate::journal::{Bytes, copy_new, file_digest};
-use crate::paths::{durable_rename, is_reparse_point};
-use crate::records::{require_record, required_string};
+use crate::paths::{durable_rename, is_reparse_point, valid_component};
+use crate::records::{normalize, require_record, required_string};
 use crate::{Error, Kind, Record, Result, Workspace};
 use base64::Engine;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -403,6 +404,119 @@ impl Workspace {
             written?;
             Ok(asset)
         })
+    }
+
+    pub fn export_attachment_links(
+        &self,
+        owner: Uuid,
+        links: Vec<Uuid>,
+        output: &Path,
+    ) -> Result<Value> {
+        if links.is_empty() {
+            return Err(Error::new("INVALID_INPUT", "请选择要另存的附件"));
+        }
+        let output = outside_workspace(self, output)?;
+        self.read(|db, _| {
+            let owner_record = require_record(db, owner)?;
+            ensure_active(&owner_record)?;
+            if !crate::domain::supports_attachments(owner_record.kind) {
+                return Err(Error::new("INVALID_PARENT", "该对象不能拥有附件"));
+            }
+            let mut seen = HashSet::new();
+            let mut names = HashSet::new();
+            let mut entries = Vec::new();
+            let mut bytes = 0u64;
+            for id in links.into_iter().filter(|id| seen.insert(*id)) {
+                let link = require_record(db, id)?;
+                ensure_active(&link)?;
+                if link.kind != Kind::Relation
+                    || link.scope_id != Some(owner)
+                    || link.fields.get("relation_type").and_then(Value::as_str)
+                        != Some("attachment_link")
+                {
+                    return Err(Error::new("INVALID_TARGET", "选中项不属于当前对象的附件")
+                        .with_details(json!({"id":id,"owner_id":owner})));
+                }
+                let record =
+                    require_record(db, crate::records::required_id(&link.fields, "to_id")?)?;
+                let asset = info_for_attachment(self, db, &record)?;
+                if asset.availability != "available" {
+                    return Err(Error::new("ASSET_UNAVAILABLE", "所选附件字节当前不可用")
+                        .with_details(
+                            json!({"attachment_id":record.id,"availability":asset.availability}),
+                        ));
+                }
+                let name = attachment_export_name(&record, &link, &mut names);
+                let entry = BundleEntry::file(
+                    name,
+                    self.resolve(&asset.relative_path)?,
+                    asset.sha256,
+                    asset.size_bytes as u64,
+                )?;
+                bytes = bytes
+                    .checked_add(entry.size)
+                    .ok_or_else(|| Error::new("INVALID_EXPORT", "附件总字节数超出支持范围"))?;
+                entries.push(entry);
+            }
+            write_bundle(&entries, &output, true, bytes)?;
+            Ok(json!({"path":output,"format":"attachments","records":entries.len(),"bytes":bytes}))
+        })
+    }
+}
+
+fn attachment_export_name(record: &Record, link: &Record, used: &mut HashSet<String>) -> String {
+    let title = link
+        .fields
+        .get("display_name_override")
+        .and_then(Value::as_str)
+        .unwrap_or(record.title());
+    let ext = record
+        .fields
+        .get("extension")
+        .and_then(Value::as_str)
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 16
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        });
+    let stem = match (ext, title.rsplit_once('.')) {
+        (Some(ext), Some((stem, suffix))) if ext.eq_ignore_ascii_case(suffix) => stem,
+        _ => title,
+    };
+    let cleaned: String = stem
+        .chars()
+        .take(96)
+        .map(|character| {
+            if character.is_control()
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'
+                )
+            {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let mut stem = cleaned.trim_matches([' ', '.']).to_owned();
+    if stem.is_empty() {
+        stem = "附件".into();
+    } else if !valid_component(&stem) {
+        stem.insert(0, '_');
+    }
+    let extension = ext.map_or(String::new(), |ext| format!(".{ext}"));
+    let original = format!("{stem}{extension}");
+    if used.insert(normalize(&original)) {
+        return original;
+    }
+    let mut number = 2u64;
+    loop {
+        let alternate = format!("{stem} ({number}){extension}");
+        if used.insert(normalize(&alternate)) {
+            return alternate;
+        }
+        number += 1;
     }
 }
 

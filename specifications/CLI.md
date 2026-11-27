@@ -47,6 +47,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 回收站恢复可用 `batch preview` 提交 `action: "restore"`、对象 ID、当前 `expect_revision` 及可选 `descendants`。默认使用原位置。传入 `parent_id` 可指定合法新上级，传入 `to_root: true` 可恢复分类或方向到工作区根目录，也可恢复附件文件夹到所属对象的附件根目录。确定选区后用 `batch apply` 传入预览返回的 `expect_workspace_revision`。
 
+附件文件夹通过 `batch apply` 创建、改名和移动。创建使用 `kind: "attachment_folder"`，字段包含 `owner_id`、`owner_type`、`title` 及可选 `parent_folder_id`。移动使用 `action: "move"`，将 `parent_id` 设为合法上级文件夹 ID 或 `null`（所属对象的附件根目录）。批量另存使用 `attachment export-many`，请求提供 `owner_id`、所选附件关联的 `link_ids`，以及尚未使用的输出目录 `path`。重名文件自动编号，输出前会校验字节。
+
 `search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。
 
 `evaluation rank-changes` 使用 JSON 中的 `ids` 指定同层级研究对象。可用 `baseline` 选择返回的评分变更批次修订号，默认比较最近一次变更前与当前的名次。若需与比较页面保持同一数据状态，用 `expect_workspace_revision` 传入 `evaluation compare` 返回的工作区修订号。

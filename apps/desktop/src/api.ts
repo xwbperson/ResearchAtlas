@@ -150,6 +150,10 @@ export function chooseAttachments(token: string, owner: string, directory: boole
 export function saveAttachment(token: string, attachment: string) {
   return invoke<boolean>("save_attachment", { token, attachment });
 }
+
+export function saveAttachmentLinks(token: string, owner: string, linkIds: string[], directoryName: string) {
+  return invoke<{path:string;records:number} | null>("save_attachment_links", {token, owner, linkIds, directoryName});
+}
 export function exportResearch(token: string, format: ExportFormat, scope: Record<string, unknown>, directoryName: string | null, limits: Partial<PackageLimits> = {}) {
   return invoke<{path: string; index_path?: string; report_files?: number; attachment_directory?: string | null; attachment_files?: number} | null>(
     "export_research", { token, format, scope, limits, directoryName });

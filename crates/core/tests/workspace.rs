@@ -618,6 +618,126 @@ fn directory_attachments_keep_their_hierarchy_and_remain_usable_after_source_rem
     assert!(ws.doctor().unwrap().healthy);
 }
 
+#[test]
+fn managed_attachment_folders_and_batch_save_keep_owner_scope_and_file_bytes() {
+    use research_core::{AttachmentAdd, Kind, RecordQuery};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "附件批量管理").unwrap();
+    let owner = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let folder = Uuid::new_v4();
+    let destination = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":owner,"kind":"category","fields":{"title":"附件方向","role":"direction"}},
+        {"action":"create","id":other,"kind":"category","fields":{"title":"另一方向","role":"direction"}},
+        {"action":"create","id":folder,"kind":"attachment_folder","fields":{"title":"原文件夹","owner_id":owner,"owner_type":"category"}},
+        {"action":"create","id":destination,"kind":"attachment_folder","fields":{"title":"目标文件夹","owner_id":owner,"owner_type":"category"}}
+    ]})).unwrap();
+    let first = temp.path().join("初始一.txt");
+    let second = temp.path().join("初始二.txt");
+    fs::write(&first, b"first-asset").unwrap();
+    fs::write(&second, b"second-asset").unwrap();
+    ws.add_attachments(
+        Uuid::new_v4(),
+        AttachmentAdd {
+            paths: vec![first, second],
+            owner_id: Some(owner),
+            expect_revision: None,
+            folder_id: Some(folder),
+        },
+    )
+    .unwrap();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"update","id":folder,"expect_revision":ws.record(folder).unwrap().revision,"fields":{"title":"改名后"}},
+        {"action":"move","id":folder,"expect_revision":ws.record(folder).unwrap().revision,"parent_id":destination}
+    ]})).unwrap();
+    assert_eq!(ws.record(folder).unwrap().title(), "改名后");
+    assert_eq!(ws.record(folder).unwrap().scope_id, Some(destination));
+    let links = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(owner),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let first_link = &links[0];
+    let second_link = &links[1];
+    let first_id: Uuid = serde_json::from_value(first_link.fields["to_id"].clone()).unwrap();
+    let second_id: Uuid = serde_json::from_value(second_link.fields["to_id"].clone()).unwrap();
+    let foreign = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"update","id":first_link.id,"expect_revision":first_link.revision,
+         "fields":{"folder_id":null,"display_name_override":"DATA","note":null}},
+        {"action":"update","id":second_link.id,"expect_revision":second_link.revision,
+         "fields":{"display_name_override":"data.txt"}},
+        {"action":"create","id":foreign,"kind":"relation","fields":{"from_id":other,"from_type":"category",
+         "to_id":first_id,"to_type":"attachment","relation_type":"attachment_link","display_name_override":"../CON"}}
+    ]})).unwrap();
+    assert!(ws.record(first_link.id).unwrap().fields["folder_id"].is_null());
+    assert_eq!(
+        ws.record(second_link.id).unwrap().fields["folder_id"],
+        json!(folder)
+    );
+    let bytes = |id| {
+        fs::read(
+            ws.root()
+                .join(ws.attachment_info(id).unwrap().relative_path),
+        )
+        .unwrap()
+    };
+    let info = ws.info().unwrap();
+    let outgoing = temp.path().join("批量另存");
+    let result = ws
+        .export_attachment_links(
+            owner,
+            vec![first_link.id, second_link.id, first_link.id],
+            &outgoing,
+        )
+        .unwrap();
+    assert_eq!(result["records"], 2);
+    assert_eq!(
+        fs::read(outgoing.join("DATA.txt")).unwrap(),
+        bytes(first_id)
+    );
+    assert_eq!(
+        fs::read(outgoing.join("data (2).txt")).unwrap(),
+        bytes(second_id)
+    );
+    assert_eq!(ws.info().unwrap(), info);
+    assert_eq!(
+        ws.export_attachment_links(owner, vec![first_link.id], &outgoing)
+            .unwrap_err()
+            .code,
+        "OUTPUT_EXISTS"
+    );
+    let invalid = temp.path().join("不应生成");
+    assert_eq!(
+        ws.export_attachment_links(owner, vec![first_link.id, foreign], &invalid)
+            .unwrap_err()
+            .code,
+        "INVALID_TARGET"
+    );
+    assert!(!invalid.exists());
+    let safe = temp.path().join("规范化名称");
+    ws.export_attachment_links(other, vec![foreign], &safe)
+        .unwrap();
+    assert_eq!(fs::read(safe.join("_CON.txt")).unwrap(), bytes(first_id));
+    let damaged = ws
+        .root()
+        .join(ws.attachment_info(second_id).unwrap().relative_path);
+    fs::write(damaged, b"corrupt").unwrap();
+    assert_eq!(
+        ws.export_attachment_links(owner, vec![first_link.id, second_link.id], &invalid)
+            .unwrap_err()
+            .code,
+        "ASSET_UNAVAILABLE"
+    );
+    assert!(!invalid.exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn fails_cleanly_when_both_the_markdown_and_workspace_draft_cannot_be_written() {

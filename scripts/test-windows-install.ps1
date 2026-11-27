@@ -215,6 +215,30 @@ try {
     if ($restoredDirection.data.scope_id -or $restoredDirection.data.deleted_at -or !$deletedParent.data.deleted_at) {
         throw '安装版回收站异地恢复校验失败。'
     }
+    $folderId = [guid]::NewGuid().ToString()
+    $null = Invoke-ResearchCli @('batch','apply') @{operations=@(@{
+        action='create';kind='attachment_folder';id=$folderId;
+        fields=@{title='附件管理验收';owner_id=$otherDirection;owner_type='category'}
+    })}
+    $batchInputs = @('批量甲.txt', '批量乙.txt') | ForEach-Object {
+        $inputPath = Join-Path $root $_
+        Set-Content -LiteralPath $inputPath -Value "合成附件 $_" -Encoding utf8NoBOM
+        $inputPath
+    }
+    $null = Invoke-ResearchCli @('attachment','add') @{owner_id=$otherDirection;folder_id=$folderId;paths=@($batchInputs)}
+    $savedLinks = (Invoke-ResearchCli @('relation','list') @{scope_id=$otherDirection}).data.items |
+        Where-Object { $_.fields.relation_type -eq 'attachment_link' -and $_.fields.folder_id -eq $folderId }
+    $batchDestination = Join-Path $root '批量另存验收'
+    $attachmentBatch = Invoke-ResearchCli @('attachment','export-many') @{
+        owner_id=$otherDirection;link_ids=@($savedLinks.id);path=$batchDestination
+    }
+    if ($attachmentBatch.data.records -ne 2) { throw '批量另存记录数不符。' }
+    foreach ($inputPath in $batchInputs) {
+        $copy = Join-Path $batchDestination (Split-Path -Leaf $inputPath)
+        if ((Get-FileHash -LiteralPath $copy).Hash -ne (Get-FileHash -LiteralPath $inputPath).Hash) {
+            throw '安装版批量另存附件的字节校验失败。'
+        }
+    }
 
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
@@ -272,6 +296,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     UpdatePresetVerified = $true
     HistoryExportVerified = $true
     RestoreLocationVerified = $true
+    AttachmentBatchVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true
