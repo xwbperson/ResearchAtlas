@@ -1129,6 +1129,56 @@ async fn open_associated_attachment(
         .await
 }
 
+#[cfg(windows)]
+fn reveal_in_explorer(path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName};
+
+    let path: Vec<u16> = dunce::simplified(path)
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    // The shell item and its COM apartment are confined to this worker call.
+    let opened = unsafe {
+        if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return Err(Error::new("SYSTEM_OPEN_FAILED", "无法初始化资源管理器接口"));
+        }
+        let mut item = null_mut();
+        let parsed = SHParseDisplayName(path.as_ptr(), null_mut(), &mut item, 0, null_mut());
+        // A single absolute item with zero children selects that item in its parent folder.
+        let selected =
+            parsed >= 0 && !item.is_null() && SHOpenFolderAndSelectItems(item, 0, null(), 0) >= 0;
+        CoTaskMemFree(item.cast());
+        CoUninitialize();
+        selected
+    };
+    if !opened {
+        return Err(Error::new("SYSTEM_OPEN_FAILED", "资源管理器未能定位此附件"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn reveal_in_explorer(_: &Path) -> Result<()> {
+    Err(Error::new(
+        "UNSUPPORTED_PLATFORM",
+        "存储位置入口仅在 Windows 上开放",
+    ))
+}
+
+#[tauri::command]
+async fn reveal_attachment(state: State<'_, Session>, token: Uuid, id: Uuid) -> Result<()> {
+    let workspace = state.selected(token)?;
+    let path = worker(move || workspace.verified_attachment_location(id)).await?;
+    state.selected(token)?;
+    worker(move || reveal_in_explorer(&path)).await
+}
+
 #[tauri::command]
 async fn preview_pdf_page(
     state: State<'_, Session>,
@@ -1317,6 +1367,7 @@ fn main() {
             set_attachment_drop_target,
             open_research_link,
             open_associated_attachment,
+            reveal_attachment,
             preview_pdf_page,
         ])
         .run(tauri::generate_context!())

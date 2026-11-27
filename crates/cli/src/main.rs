@@ -110,6 +110,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "export",
             "export-many",
             "folders",
+            "location",
         ],
     ),
     (

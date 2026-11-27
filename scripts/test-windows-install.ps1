@@ -278,6 +278,27 @@ try {
         throw '安装版材料汇总的实际所有者、显示名称或共享附件校验失败。'
     }
 
+    $storedId = $topicAttachment.to.id
+    $assetBefore = (Invoke-ResearchCli @('attachment','get','--id',$storedId)).data
+    $storedPath = (Invoke-ResearchCli @('attachment','location','--id',$storedId)).data.path
+    $storageStream = [IO.File]::OpenRead($storedPath)
+    try { $storedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($storageStream)) }
+    finally { $storageStream.Dispose() }
+    $null = Invoke-ResearchCli @('batch','apply') @{operations=@(@{
+        action='update';id=$storedId;expect_revision=$assetBefore.record.revision;
+        fields=@{display_name='共享资料名称';description='共享文件说明';source_note='合成来源';tags=@('验收标签')}
+    })}
+    $assetAfter = (Invoke-ResearchCli @('attachment','get','--id',$storedId)).data
+    $pathAfter = (Invoke-ResearchCli @('attachment','location','--id',$storedId)).data.path
+    $linkAfter = (Invoke-ResearchCli @('relation','get','--id',$summaryLink)).data
+    if ($storedHash -ne $assetAfter.asset.sha256 -or $pathAfter -ne $storedPath -or
+        $assetAfter.asset.revision -ne $assetBefore.asset.revision -or
+        $assetAfter.record.fields.display_name -ne '共享资料名称' -or
+        $assetAfter.record.fields.source_note -ne '合成来源' -or
+        $linkAfter.fields.display_name_override -ne '选题内的共享附件') {
+        throw '安装版附件资料保存或存储原件定位校验失败。'
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -337,6 +358,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     AttachmentBatchVerified = $true
     FolderDispositionVerified = $true
     MaterialSummaryVerified = $true
+    AttachmentMetadataAndLocationVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

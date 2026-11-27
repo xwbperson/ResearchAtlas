@@ -20,8 +20,9 @@ uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 base64.workspace = true
+dunce = "1.0.5"
 windows = { version = "0.62.2", features = ["Data_Pdf", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT"] }
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_Shell"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 png = "0.18.1"

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FolderPlus, Save, Trash2 } from "lucide-react";
-import { errorText, field, label, request, saveAttachmentLinks, type Item } from "./api";
+import { errorText, field, label, request, revealAttachment, saveAttachmentLinks, words, type BatchResult, type Item } from "./api";
 import { Button, Modal } from "./components";
 import { ancestorIds } from "./TreeOperations";
 
@@ -13,6 +13,73 @@ type FolderDeletePreview = {
   destination:{id:string;title:string}|null;
   attachments:{link_id:string;title:string;attachment_in_trash:boolean}[];
 };
+
+export function AttachmentRecordForm({token,item,onClose,onSaved}: {
+  token:string;item:Item;onClose:()=>void;onSaved:(item:Item)=>void;
+}) {
+  const original={name:label(item),description:field(item,"description"),source:field(item,"source_note"),tags:words(item,"tags").join("\n")};
+  const [name,setName]=useState(original.name);
+  const [description,setDescription]=useState(original.description);
+  const [source,setSource]=useState(original.source);
+  const [tags,setTags]=useState(original.tags);
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState("");
+  const nameChanged=name!==original.name;
+  const changed=nameChanged||description!==original.description||source!==original.source||tags!==original.tags;
+
+  async function save(){
+    if(!name.trim()||!changed||busy)return;
+    setBusy(true);setFailure("");
+    try{
+      const receipt=await request<BatchResult>(token,"batch apply",{operations:[{
+        action:"update",id:item.id,expect_revision:item.revision,fields:{
+          ...(nameChanged?{display_name:name.trim()}:{}),
+          ...(description!==original.description?{description:description.trim()||null}:{}),
+          ...(source!==original.source?{source_note:source.trim()||null}:{}),
+          ...(tags!==original.tags?{tags:[...new Set(tags.split(/\r?\n/).map(tag=>tag.trim()).filter(Boolean))]}:{}),
+        },
+      }]});
+      const [saved]=receipt.data.results;
+      if(!saved)throw new Error("未收到已保存的附件资料");
+      onSaved(saved);
+    }catch(error){setFailure(errorText(error));}
+    finally{setBusy(false);}
+  }
+
+  const close=()=>{if(!busy)onClose();};
+  return <Modal title="编辑附件资料" onClose={close}>
+    <p className="muted">这些资料会显示在引用此附件的所有位置。</p>
+    <form onSubmit={event=>{event.preventDefault();void save();}}>
+      <label>附件通用名称<input required value={name} onChange={event=>setName(event.target.value)} disabled={busy}/></label>
+      <label>附件说明<textarea rows={3} value={description} onChange={event=>setDescription(event.target.value)} disabled={busy}/></label>
+      <label>来源说明<textarea rows={2} value={source} onChange={event=>setSource(event.target.value)} disabled={busy}/></label>
+      <label>标签（每行一个）<textarea rows={3} value={tags} onChange={event=>setTags(event.target.value)} disabled={busy}/></label>
+      {failure&&<p className="form-error" role="alert">{failure}</p>}
+      <div className="modal-actions"><Button onClick={close} disabled={busy}>取消</Button>
+        <Button icon={Save} type="submit" variant="primary" disabled={busy||!name.trim()||!changed}>保存附件资料</Button>
+      </div>
+    </form>
+  </Modal>;
+}
+
+export function AttachmentLocationDialog({token,id,onClose}: {token:string;id:string;onClose:()=>void}) {
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState("");
+  const close=()=>{if(!busy)onClose();};
+  async function open(){
+    setBusy(true);setFailure("");
+    try{await revealAttachment(token,id);onClose();}
+    catch(error){setFailure(errorText(error));}
+    finally{setBusy(false);}
+  }
+  return <Modal title="打开存储位置" onClose={close}>
+    <p>这是工作区管理的附件原件。请仅查看或复制。需要修改文件内容时，请先另存，编辑完成后再导入新文件。</p>
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    <div className="modal-actions"><Button onClick={close} disabled={busy}>取消</Button>
+      <Button variant="primary" onClick={()=>void open()} disabled={busy}>在资源管理器中显示</Button>
+    </div>
+  </Modal>;
+}
 
 export function AttachmentFolderSelect({folders, value, onChange, disabled, labelText, exclude}: {
   folders:Item[]; value:string; onChange:(value:string)=>void; disabled?:boolean;

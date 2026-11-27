@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { ArrowUpRight, Download, FileText, Link2Off, Paperclip, Plus, Save } from "lucide-react";
-import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, type BatchResult, type Item, type List } from "./api";
+import { ArrowUpRight, Download, FileText, FolderOpen, Link2Off, Paperclip, Pencil, Plus, Save } from "lucide-react";
+import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, words, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
-import { AttachmentFolderSelect } from "./AttachmentTools";
+import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm } from "./AttachmentTools";
 
 const Editor=lazy(()=>import("./Editor").then(module=>({default:module.Editor})));
 const RESOURCE_TYPES=[
@@ -35,6 +35,9 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
   onClose:()=>void;onChanged?:()=>void;
 }){
   const [preview,setPreview]=useState<Preview|null>(null);
+  const [record,setRecord]=useState(item);
+  const [editRecord,setEditRecord]=useState(false);
+  const [showLocation,setShowLocation]=useState(false);
   const [name,setName]=useState(link?field(link,"display_name_override"):"");
   const [purpose,setPurpose]=useState(link?field(link,"purpose"):"");
   const [note,setNote]=useState(link?field(link,"note"):"");
@@ -70,18 +73,33 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
     }catch(error){setFailure(errorText(error));}
   }
   const available=preview&&!["pending","fault"].includes(preview.format);
-  return <Modal title={name.trim()||label(item)} wide onClose={onClose}>
+  const title=name.trim()||label(record);
+  const metadata=[
+    ["附件通用名称",title===label(record)?"":label(record)],
+    ["原始文件名",field(record,"original_name")===title?"":field(record,"original_name")],
+    ["说明",field(record,"description")],
+    ["来源",field(record,"source_note")],
+    ["标签",words(record,"tags").join("、")],
+  ].filter(([_,value])=>value);
+  return <Modal title={title} wide onClose={onClose}>
     {ownerPath&&<p className="muted">所属对象 · {ownerPath.join(" / ")}</p>}
     {preview?.format==="image"&&preview.data_url&&<img className="attachment-image" alt={label(item)} src={preview.data_url}/>}
     {preview?.format==="text"&&<pre className="attachment-text">{preview.text}</pre>}
     {preview?.format==="pdf"&&<PdfReader key={token+item.id} token={token} id={item.id}/>}
-    {preview?.system_open&&<Button icon={ArrowUpRight} onClick={()=>void openAssociatedAttachment(token,item.id).catch(error=>setFailure(errorText(error)))}>
-      {preview.format==="pdf"?"用系统程序打开 PDF":"用系统程序打开副本"}</Button>}
+    <div className="page-actions attachment-preview-actions">
+      {preview?.system_open&&<Button icon={ArrowUpRight} onClick={()=>void openAssociatedAttachment(token,item.id).catch(error=>setFailure(errorText(error)))}>
+        {preview.format==="pdf"?"用系统程序打开 PDF":"用系统程序打开副本"}</Button>}
+      {available&&<Button icon={FolderOpen} onClick={()=>setShowLocation(true)}>打开存储位置</Button>}
+      <Button icon={Pencil} onClick={()=>setEditRecord(true)}>编辑附件资料</Button>
+    </div>
     {preview?.format==="pending"&&<Status state="pending">附件待补齐字节</Status>}
     {preview?.format==="fault"&&<Status state="warning">附件字节故障</Status>}
     {preview?.format==="other"&&!preview.system_open&&<Empty icon={Paperclip} title="可另存至本地查看"/>}
+    {metadata.length>0&&<dl className="attachment-metadata">
+      {metadata.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
+    </dl>}
     {link&&<div className="form-columns">
-      <label>此处附件名称<input placeholder={label(item)} value={name} onChange={event=>setName(event.target.value)}/></label>
+      <label>此处附件名称<input placeholder={label(record)} value={name} onChange={event=>setName(event.target.value)}/></label>
       <label>此处用途<input value={purpose} onChange={event=>setPurpose(event.target.value)}/></label>
       {folderChoices&&<AttachmentFolderSelect folders={folderChoices} value={folder} onChange={setFolder} labelText="此处文件夹"/>}
       <label>此处备注<input value={note} onChange={event=>setNote(event.target.value)}/></label>
@@ -98,6 +116,9 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
     </div>
     {unlink&&link&&<UnlinkDialog token={token} link={link} ownerPath={ownerPath}
       onClose={()=>setUnlink(false)} onChanged={()=>{onChanged?.();onClose();}}/>}
+    {editRecord&&<AttachmentRecordForm token={token} item={record} onClose={()=>setEditRecord(false)}
+      onSaved={saved=>{setRecord(saved);setEditRecord(false);setNotice("附件资料已保存");onChanged?.();}}/>}
+    {showLocation&&<AttachmentLocationDialog token={token} id={item.id} onClose={()=>setShowLocation(false)}/>}
   </Modal>;
 }
 

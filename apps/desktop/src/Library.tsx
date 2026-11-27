@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDownRight, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, History, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
+import { ArrowDownRight, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
 import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, setAttachmentDropTarget, words, type BatchResult, type GraphEdge, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
@@ -490,9 +490,11 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const [folderDialog,setFolderDialog]=useState<{folder:Item|null}|null>(null);
   const [attachmentQuery,setAttachmentQuery]=useState("");
   const [attachmentOrder,setAttachmentOrder]=useState<"name"|"size"|"updated">("name");
+  const [attachmentLayout,setAttachmentLayout]=useState<"list"|"grid">("list");
   const [checkedLinks,setCheckedLinks]=useState<string[]>([]);
   const [batchSave,setBatchSave]=useState<string[]|null>(null);
   const attachments = types.includes("attachment");
+  const attachmentListClass=attachments&&attachmentLayout==="grid"?"record-list attachment-grid":"record-list";
   const supportsSummary=owner.kind==="topic"||owner.kind==="category"&&owner.fields.role==="direction";
   const groupKey = types.join(",");
   const folder = folders.find(item => item.id === currentFolder);
@@ -610,7 +612,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     const entryFolder=field(row.link,"folder_id");
     if (!summary&&!inActiveFolder(row.link)) return false;
     if (!search) return summary||entryFolder===folderId;
-    return [attachmentName(row),label(row.to),field(row.to,"original_name"),field(row.to,"description"),
+    return [attachmentName(row),label(row.to),field(row.to,"original_name"),field(row.to,"description"),field(row.to,"source_note"),
       field(row.link,"purpose"),field(row.link,"note"),...words(row.to,"tags"),...(row.owner_path??[])].some(matches);
   }).sort((left,right)=>{
     const byName=attachmentName(left).localeCompare(attachmentName(right),"zh-CN");
@@ -663,6 +665,12 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
         onChange={event=>setAttachmentOrder(event.target.value as typeof attachmentOrder)}>
         <option value="name">名称</option><option value="size">大小</option><option value="updated">更新时间</option>
       </select></label>
+      <div className="segmented" role="group" aria-label="附件布局">
+        <button type="button" aria-label="列表" title="列表" aria-pressed={attachmentLayout==="list"}
+          onClick={()=>setAttachmentLayout("list")}><List size={16}/></button>
+        <button type="button" aria-label="网格" title="网格" aria-pressed={attachmentLayout==="grid"}
+          onClick={()=>setAttachmentLayout("grid")}><LayoutGrid size={16}/></button>
+      </div>
       {!summary&&<Button icon={Download} disabled={!selectedLinks.length} onClick={()=>setBatchSave(selectedLinks)}>
         批量另存{selectedLinks.length>0&&`（${selectedLinks.length}）`}
       </Button>}
@@ -672,7 +680,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       <button type="button" onClick={() => openFolder("")}>附件根目录</button>
       {path.map(item => <span key={item.id}><ChevronRight size={12}/><button type="button" onClick={() => openFolder(item.id)}>{label(item)}</button></span>)}
     </nav>}
-    {subfolders.length > 0 && <div className="record-list">{subfolders.map(item => <div key={item.id} className="record-row static">
+    {subfolders.length > 0 && <div className={attachmentListClass}>{subfolders.map(item => <div key={item.id} className="record-row static">
       <Folder size={18}/><button type="button" className="record-detail-button" onClick={()=>openFolder(item.id)}>{label(item)}</button>
       <Button icon={Ellipsis} aria-label={`管理文件夹 ${label(item)}`} onClick={()=>setFolderDialog({folder:item})}/>
     </div>)}</div>}
@@ -695,7 +703,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     </section>}
     {[...materialGroups].map(([key,group])=><section key={key} className={key?"material-group":undefined}>
       {key&&<h3>{key}</h3>}
-      <div className="record-list">{group.map(row => {
+      <div className={attachmentListClass}>{group.map(row => {
       const {link,to,availability,owner_path}=row;
       const purpose=field(link,"purpose")||field(link,"note");
       return <div className="record-row static" key={link.id}>

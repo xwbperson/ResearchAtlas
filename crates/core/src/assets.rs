@@ -216,6 +216,16 @@ impl Workspace {
         self.read(|db, _| info_for_attachment(self, db, &require_record(db, id)?))
     }
 
+    pub fn verified_attachment_location(&self, id: Uuid) -> Result<PathBuf> {
+        self.read(|db, _| {
+            let asset = info_for_attachment(self, db, &require_record(db, id)?)?;
+            if asset.availability != "available" {
+                return Err(Error::new("ASSET_UNAVAILABLE", "附件字节当前不可用"));
+            }
+            self.resolve(&asset.relative_path)
+        })
+    }
+
     pub fn verified_pdf_attachment(&self, id: Uuid) -> Result<Vec<u8>> {
         const MAX_BYTES: u64 = 64 * 1024 * 1024;
         self.read(|db, _| {

@@ -688,6 +688,27 @@ fn managed_attachment_folders_and_batch_save_keep_owner_scope_and_file_bytes() {
         )
         .unwrap()
     };
+    let attached = ws.record(first_id).unwrap();
+    let asset_before = ws.attachment_info(first_id).unwrap();
+    let location = ws.verified_attachment_location(first_id).unwrap();
+    let original_bytes = fs::read(&location).unwrap();
+    let other_use = ws.record(foreign).unwrap();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[{
+        "action":"update","id":first_id,"expect_revision":attached.revision,"fields":{
+            "display_name":"共享附件资料","description":"校验说明","source_note":"采集来源","tags":["实验"]
+        }
+    }]})).unwrap();
+    let renamed = ws.record(first_id).unwrap();
+    assert_eq!(renamed.title(), "共享附件资料");
+    assert_eq!(renamed.fields["description"], "校验说明");
+    assert_eq!(renamed.fields["source_note"], "采集来源");
+    assert_eq!(renamed.fields["tags"], json!(["实验"]));
+    assert_eq!(ws.attachment_info(first_id).unwrap(), asset_before);
+    assert_eq!(ws.verified_attachment_location(first_id).unwrap(), location);
+    assert_eq!(fs::read(&location).unwrap(), original_bytes);
+    let other_use_after = ws.record(foreign).unwrap();
+    assert_eq!(other_use_after.fields, other_use.fields);
+    assert_eq!(other_use_after.revision, other_use.revision);
     let info = ws.info().unwrap();
     let outgoing = temp.path().join("批量另存");
     let result = ws
@@ -729,6 +750,10 @@ fn managed_attachment_folders_and_batch_save_keep_owner_scope_and_file_bytes() {
         .root()
         .join(ws.attachment_info(second_id).unwrap().relative_path);
     fs::write(damaged, b"corrupt").unwrap();
+    assert_eq!(
+        ws.verified_attachment_location(second_id).unwrap_err().code,
+        "ASSET_UNAVAILABLE"
+    );
     assert_eq!(
         ws.export_attachment_links(owner, vec![first_link.id, second_link.id], &invalid)
             .unwrap_err()

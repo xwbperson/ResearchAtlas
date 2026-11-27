@@ -169,6 +169,9 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             let id = id(&payload, "id")?;
             Ok(json!({"record": workspace.record(id)?, "asset": workspace.attachment_info(id)?}))
         }
+        ("attachment", "location") => Ok(json!({
+            "path": workspace.verified_attachment_location(id(&payload,"id")?)?,
+        })),
         ("attachment", "folders") => Ok(json!(
             workspace.attachment_folders(id(&payload, "owner_id")?)?
         )),

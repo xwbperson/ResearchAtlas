@@ -190,6 +190,9 @@ export function openResearchLink(url: string) {
 export function openAssociatedAttachment(token: string, id: string) {
   return invoke<void>("open_associated_attachment", { token, id });
 }
+export function revealAttachment(token: string, id: string) {
+  return invoke<void>("reveal_attachment", { token, id });
+}
 export function previewPdfPage(token: string, id: string, page: number) {
   return invoke<{page_count: number; data_url: string}>("preview_pdf_page", { token, id, page });
 }
