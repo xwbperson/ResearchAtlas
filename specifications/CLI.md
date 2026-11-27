@@ -37,6 +37,8 @@ $workspace = 'D:\科研工作区'
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 
+导出 AI 增量更新底稿时，在 `export preview` 或 `export package` 的 JSON 请求中设置 `scope.update_bodies: true`，并在 `scope.roots` 写入所选板块、科研资源或自定义提示词的 UUID。包支持 `zip` 和 `directory`。个人板块需要显式设置 `scope.personal: true`。预览返回 `update_targets`，包内 `README.md` 说明如何引用修改后的正文并导回原工作区。
+
 分类树批量移动先用 `category tree-move-preview --input`，在 JSON 的 `move` 中提供 `ids` 和 `parent_id`。如需指定顺序，可加 `anchor`，其中 `id` 为目标父级的同级参照，`side` 为 `before` 或 `after`。确认时用 `category tree-move-apply --input` 提交同一个 `move`，并传入预览返回的 `plan` 及 `expect_workspace_revision`。
 
 `search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。

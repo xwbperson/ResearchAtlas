@@ -3,6 +3,7 @@ import { ArchiveRestore, ClipboardCheck, Copy, Download, HardDrive, ScanLine } f
 import { applyRepair, backupWorkspace, chooseRepair, DEFAULT_PACKAGE_LIMITS, errorText, exportResearch, label, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
+import { UpdateTargets } from "./UpdateTargets";
 
 const FORMATS: Array<[ExportFormat, string]> = [
   ["zip", "标准 ZIP 数据包"], ["directory", "标准目录包"], ["markdown", "Markdown 报告"],
@@ -27,6 +28,7 @@ const DEFAULT_EXPORT_FLAGS = Object.fromEntries(EXPORT_FLAGS.map(([key, , checke
 const BUILT_IN_EXPORTS = [
   {name: "完整数据包", format: "zip", flags: {...DEFAULT_EXPORT_FLAGS, personal: true}},
   {name: "AI 调研包", format: "zip", flags: {...DEFAULT_EXPORT_FLAGS, asset_bytes: false}},
+  {name: "AI 增量更新包", format: "zip", flags: {...DEFAULT_EXPORT_FLAGS}, incremental: true},
   {name: "科研调研报告", format: "markdown", flags: {...DEFAULT_EXPORT_FLAGS, asset_bytes: false, evaluation_details: true, prompts: false}},
   {name: "参考文献包", format: "zip", flags: {...DEFAULT_EXPORT_FLAGS, sections: false, resources: false,
     attachments: false, asset_bytes: false, evaluations: false, prompts: false}},
@@ -35,7 +37,9 @@ const BUILT_IN_EXPORTS = [
 ] as const;
 
 type ExportPreview = {records: number; entries: number; bytes: number; largest_file_bytes: number; omitted: unknown[];
-  includes_personal_notes: boolean; default_limits_supported: boolean};
+  includes_personal_notes: boolean; default_limits_supported: boolean;
+  update_targets?: Array<{id:string;title:string;owner_title:string|null;expect_revision:number;expect_body_hash:string|null}>;
+};
 
 type ExportRange = "selected" | "workspace" | "multiple";
 interface ExportPreset {
@@ -45,6 +49,7 @@ interface ExportPreset {
   flags: Record<string, boolean>;
   limits: PackageLimits;
   directory: string;
+  incremental?: boolean;
 }
 
 export function ExportDialog({token, workspaceId, item, tree, onClose}: {
@@ -61,13 +66,15 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
   const [busy, setBusy] = useState(false);
   const [output, setOutput] = useState<Awaited<ReturnType<typeof exportResearch>>>(null);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
-  const scope = { ...flags, roots: range === "selected" && item ? [item.id] : range === "multiple" ? roots : [] };
+  const [incremental, setIncremental] = useState(false);
+  const scope = incremental ? {roots,update_bodies:true,personal:flags.personal,archived:false}
+    : {...flags,roots:range === "selected" && item ? [item.id] : range === "multiple" ? roots : []};
   const exchange = format === "zip" || format === "directory";
   const validLimits = validPackageLimits(limits);
   const selectedRoots = new Set(roots);
-  const knownRoots = range === "multiple" ? new Set(tree.map(({record}) => record.id)) : null;
+  const knownRoots = range === "multiple" && !incremental ? new Set(tree.map(({record}) => record.id)) : null;
   const missingRoots = knownRoots ? roots.filter(id => !knownRoots.has(id)) : [];
-  const validRange = range === "workspace" || (scope.roots.length > 0 && !missingRoots.length);
+  const validRange = (!incremental && range === "workspace") || (scope.roots.length > 0 && !missingRoots.length);
   const search = query.trim().toLowerCase();
   const choiceList = range === "multiple" ? [
     ...tree.filter(({record}) => selectedRoots.has(record.id)),
@@ -77,17 +84,19 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
 
   function capturePreset(): ExportPreset {
     return {format, flags, range: range === "workspace" ? "workspace" : "multiple", roots: scope.roots,
-      limits: validLimits ? limits : DEFAULT_PACKAGE_LIMITS, directory};
+      limits: validLimits ? limits : DEFAULT_PACKAGE_LIMITS, directory, incremental};
   }
 
   function applyPreset(preset: ExportPreset) {
     if (!FORMATS.some(([value]) => value === preset.format) || !["workspace", "multiple"].includes(preset.range)
       || !Array.isArray(preset.roots) || preset.roots.some(id => typeof id !== "string")
       || typeof preset.directory !== "string" || !preset.flags || !preset.limits
-      || EXPORT_FLAGS.some(([key]) => typeof preset.flags[key] !== "boolean") || !validPackageLimits(preset.limits)) {
+      || EXPORT_FLAGS.some(([key]) => typeof preset.flags[key] !== "boolean") || !validPackageLimits(preset.limits)
+      || (preset.incremental === true && (!["zip","directory"].includes(preset.format) || preset.range !== "multiple"))) {
       throw new Error("导出预设格式无效");
     }
     setFormat(preset.format); setRange(preset.range); setRoots(preset.roots); setQuery("");
+    setIncremental(preset.incremental === true);
     setFlags(Object.fromEntries(EXPORT_FLAGS.map(([key]) => [key, preset.flags[key] === true])));
     setLimits(preset.limits); setDirectory(preset.directory);
     setFailure(""); invalidate();
@@ -111,6 +120,12 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
     <label>内置导出配置<select value="" disabled={busy} onChange={event => {
       const preset = BUILT_IN_EXPORTS.find(entry => entry.name === event.target.value);
       if (!preset) return;
+      const update = "incremental" in preset;
+      if (incremental !== update) {
+        setRange(update ? "multiple" : item ? "selected" : "workspace");
+        setRoots([]); setQuery(""); setDirectory(update ? "AI 增量更新包" : "科研数据包");
+      }
+      setIncremental(update);
       setFormat(preset.format); setFlags(preset.flags); setFailure(""); invalidate();
     }}>
       <option value="">选择一项以填入格式和内容</option>
@@ -119,6 +134,13 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
     <WorkspacePresets workspaceId={workspaceId} kind="export" title="导出预设" disabled={busy}
       canSave={validRange && (!exchange || validLimits)}
       capture={capturePreset} apply={applyPreset}/>
+    {incremental ? <>
+      <p className="quiet-note">导出所选正文及基线，按包内说明生成结果，再导回原工作区。</p>
+      <label className="check-field"><input type="checkbox" checked={flags.personal===true} disabled={busy}
+        onChange={event=>{setFlags(previous=>({...previous,personal:event.target.checked}));invalidate();}}/>允许导出所选个人板块</label>
+      <UpdateTargets token={token} tree={tree} initialOwner={item?.id} selected={roots} includePersonal={flags.personal===true}
+        disabled={busy} onChange={ids=>{setRoots(ids);invalidate();}}/>
+    </> : <>
     <label>范围<select value={range} disabled={busy} onChange={event => {
       setRange(event.target.value as ExportRange); invalidate();
     }}>
@@ -137,19 +159,20 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
           setRoots(current => event.target.checked ? [...current, record.id] : current.filter(id => id !== record.id)); invalidate();
         }}/>{label(record)}</label>)}</div>
     </fieldset>}
+    </>}
     <label>格式<select value={format} disabled={busy} onChange={event => {
       setFormat(event.target.value as ExportFormat); invalidate();
     }}>
-      {FORMATS.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      {FORMATS.filter(([value])=>!incremental||value==="zip"||value==="directory").map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label>
     {format === "directory" && <label>新目录名称<input value={directory} onChange={event => setDirectory(event.target.value)}/></label>}
-    <div className="export-options">{EXPORT_FLAGS.map(([key, title]) => (
+    {!incremental&&<div className="export-options">{EXPORT_FLAGS.map(([key, title]) => (
       <label className="check-field" key={key}><input type="checkbox" checked={flags[key]}
         disabled={busy || (key === "asset_bytes" && !flags.attachments)
           || (key === "evaluation_details" && (!flags.evaluations
             || (format !== "markdown" && format !== "html" && format !== "csv")))}
         onChange={event => { setFlags(previous => ({...previous, [key]:event.target.checked})); invalidate(); }}/>{title}</label>
-    ))}</div>
+    ))}</div>}
     {exchange && <PackageLimitFields limits={limits} disabled={busy} onChange={value => { setLimits(value); invalidate(); }}/>}
     {preview && <p className="quiet-note">
       {preview.records.toLocaleString()} 条记录 · {preview.entries.toLocaleString()} 个包条目 · {(preview.bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB
@@ -158,6 +181,10 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
       {exchange && ` · 最大单文件 ${(preview.largest_file_bytes / 1024 ** 2).toFixed(2)} MiB`}
     </p>}
     {exchange && preview && !preview.default_limits_supported && <p className="inline-alert">此范围超过默认导入限额。再次导入时需要显式设置相应限额。</p>}
+    {preview?.update_targets&&<div className="export-choices">{preview.update_targets.map(target=><div className="diagnostic-row" key={target.id}>
+      <strong>{[target.owner_title,target.title].filter(Boolean).join(" / ")}</strong>
+      <small>修订 {target.expect_revision} · {target.expect_body_hash ?? "首次登记正文"}</small>
+    </div>)}</div>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {output && <div className="output-result"><Status>已完成导出</Status><p>{output.path}</p>
       {output.attachment_directory && <p>随行附件 {output.attachment_files} 项 · {output.attachment_directory}</p>}</div>}

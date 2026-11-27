@@ -21,6 +21,243 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
 }
 
 #[test]
+fn update_preset_exports_only_selected_baselines_and_returns_to_the_original_workspace() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("源工作区"), "正文更新").unwrap();
+    let unrelated_workspace =
+        Workspace::create(temporary.path().join("其他工作区"), "独立接收区").unwrap();
+    let direction = Uuid::new_v4();
+    let resource = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"选中方向","role":"direction"}},
+        {"action":"create","kind":"resource","id":resource,"fields":{"title":"尚无说明的数据集","type":"dataset"}}
+    ]})).unwrap();
+    let sections = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let section = sections
+        .iter()
+        .find(|item| item.fields["key"] == "overview")
+        .unwrap();
+    let personal = sections
+        .iter()
+        .find(|item| item.fields["personal"] == true)
+        .unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"update","id":section.id,"expect_revision":section.revision,
+                 "expect_body_hash":section.body_hash,"body":"原始研究正文"},
+                {"action":"update","id":personal.id,"expect_revision":personal.revision,
+                 "expect_body_hash":personal.body_hash,"body":"未选中的私密笔记"}
+            ]}),
+        )
+        .unwrap();
+    let original = workspace.markdown(section.id).unwrap();
+    let before = workspace.info().unwrap();
+    let scope = ExportScope {
+        roots: vec![section.id, resource, section.id],
+        update_bodies: true,
+        ..Default::default()
+    };
+    let preview = workspace
+        .preview_export(scope.clone(), Default::default())
+        .unwrap();
+    assert_eq!(preview["package_type"], "update");
+    assert_eq!(preview["records"], 2);
+    let targets = preview["update_targets"].as_array().unwrap();
+    assert!(targets.iter().any(|item| item["id"] == json!(section.id)
+        && item["expect_body_hash"] == json!(original.actual_hash)
+        && item["expect_revision"] == original.record.revision));
+    assert!(
+        targets
+            .iter()
+            .any(|item| item["id"] == json!(resource) && item["expect_body_hash"].is_null())
+    );
+    let directory = temporary.path().join("更新底稿");
+    let zip = temporary.path().join("更新底稿.zip");
+    for (format, path) in [
+        (ExportFormat::Directory, &directory),
+        (ExportFormat::Zip, &zip),
+    ] {
+        workspace
+            .export_data(ExportRequest {
+                path: path.clone(),
+                format,
+                scope: scope.clone(),
+                limits: Default::default(),
+            })
+            .unwrap();
+        let inspected = workspace
+            .inspect_package(path, &Default::default())
+            .unwrap();
+        assert_eq!(inspected["manifest"]["package_type"], "update");
+        assert_eq!(
+            inspected["manifest"]["source_workspace_id"],
+            json!(before.workspace_id)
+        );
+        assert!(inspected["manifest"]["source"].get("task_id").is_none());
+        assert_eq!(inspected["manifest"]["roots"].as_array().unwrap().len(), 2);
+        assert!(!inspected.to_string().contains(&personal.id.to_string()));
+    }
+    assert_eq!(workspace.info().unwrap(), before);
+    let read_json = |path: &str| {
+        serde_json::from_slice::<Value>(&std::fs::read(directory.join(path)).unwrap()).unwrap()
+    };
+    let write_json = |path: &str, value: &Value| {
+        std::fs::write(
+            directory.join(path),
+            serde_json::to_vec_pretty(value).unwrap(),
+        )
+        .unwrap()
+    };
+    assert!(directory.join("README.md").is_file());
+    assert!(
+        directory
+            .join("specifications/manifest.schema.json")
+            .is_file()
+    );
+    assert_eq!(
+        read_json("specifications/update-targets.json")["targets"],
+        preview["update_targets"]
+    );
+    let section_body = format!("content/{}.md", section.id);
+    let resource_body = format!("content/{resource}.md");
+    assert_eq!(
+        std::fs::read_to_string(directory.join(&section_body)).unwrap(),
+        "原始研究正文"
+    );
+    assert_eq!(
+        std::fs::metadata(directory.join(&resource_body))
+            .unwrap()
+            .len(),
+        0
+    );
+    let request = ImportRequest {
+        path: directory.clone(),
+        ..Default::default()
+    };
+    let untouched = apply(&workspace, request.clone());
+    assert_eq!(untouched["changed"], false);
+    assert_eq!(workspace.markdown(resource).unwrap().state, "unregistered");
+    let mut records = read_json("records.json");
+    for item in records["records"].as_array_mut().unwrap() {
+        item["fields"]["body_file"] = if item["id"] == json!(resource) {
+            json!(resource_body)
+        } else {
+            json!(section_body)
+        };
+    }
+    write_json("records.json", &records);
+    std::fs::write(directory.join(&section_body), "回写后的研究正文").unwrap();
+    std::fs::write(directory.join(&resource_body), "首次登记的数据集说明").unwrap();
+    let mut manifest = read_json("manifest.json");
+    manifest["package_id"] = json!(Uuid::new_v4());
+    manifest["source"]["kind"] = json!("ai");
+    manifest.as_object_mut().unwrap().remove("files");
+    write_json("manifest.json", &manifest);
+    assert_eq!(
+        unrelated_workspace
+            .preview_import(request.clone())
+            .unwrap_err()
+            .code,
+        "WORKSPACE_MISMATCH"
+    );
+    assert_eq!(apply(&workspace, request.clone())["changed"], true);
+    assert_eq!(
+        workspace.markdown(section.id).unwrap().body.as_deref(),
+        Some("回写后的研究正文")
+    );
+    assert_eq!(
+        workspace.markdown(resource).unwrap().body.as_deref(),
+        Some("首次登记的数据集说明")
+    );
+    assert_eq!(
+        workspace.markdown(personal.id).unwrap().body.as_deref(),
+        Some("未选中的私密笔记")
+    );
+    manifest["package_id"] = json!(Uuid::new_v4());
+    write_json("manifest.json", &manifest);
+    assert_eq!(
+        workspace.preview_import(request).unwrap_err().code,
+        "REVISION_CONFLICT"
+    );
+    assert!(workspace.doctor().unwrap().healthy);
+}
+
+#[test]
+fn update_preset_protects_personal_and_unregistered_body_baselines() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "保护检查").unwrap();
+    let direction = Uuid::new_v4();
+    let resource = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"方向","role":"direction"}},
+        {"action":"create","kind":"resource","id":resource,"fields":{"title":"占位资料","type":"dataset"}}
+    ]})).unwrap();
+    let personal = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["personal"] == true)
+        .unwrap();
+    let scope = ExportScope {
+        roots: vec![personal.id],
+        update_bodies: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        workspace
+            .preview_export(scope.clone(), Default::default())
+            .unwrap_err()
+            .code,
+        "PERSONAL_EXPORT_REQUIRED"
+    );
+    assert_eq!(
+        workspace
+            .preview_export(
+                ExportScope {
+                    personal: true,
+                    ..scope
+                },
+                Default::default()
+            )
+            .unwrap()["includes_personal_notes"],
+        true
+    );
+    let path = workspace
+        .root()
+        .join(format!("content/resources/{resource}/description.md"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "工作区外部编辑器新增的文件").unwrap();
+    assert_eq!(
+        workspace
+            .preview_export(
+                ExportScope {
+                    roots: vec![resource],
+                    update_bodies: true,
+                    ..Default::default()
+                },
+                Default::default()
+            )
+            .unwrap_err()
+            .code,
+        "BODY_CONFLICT"
+    );
+}
+
+#[test]
 fn reading_reports_keep_markdown_and_export_relative_verified_attachments() {
     let temporary = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temporary.path().join("工作区"), "读者报告").unwrap();

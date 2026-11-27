@@ -5,7 +5,7 @@ use crate::package::{
     BODY_BYTES, ExchangeManifest, ExchangeSource, MANIFEST_BYTES, PackageLimits, PackageType,
     RECORDS_BYTES, WireRef, check_decoded_size,
 };
-use crate::records::{field_id, record_page, required_string};
+use crate::records::{describe_markdown, field_id, record_page, require_record, required_string};
 use crate::report_html::{HtmlSection, render_html};
 use crate::templates::{Template, template_by_version};
 use crate::workspace::now;
@@ -35,6 +35,7 @@ pub enum ExportFormat {
 pub struct ExportScope {
     pub roots: Vec<Uuid>,
     pub title: Option<String>,
+    pub update_bodies: bool,
     pub descendants: bool,
     pub sections: bool,
     pub personal: bool,
@@ -53,6 +54,7 @@ impl Default for ExportScope {
         Self {
             roots: Vec::new(),
             title: None,
+            update_bodies: false,
             descendants: true,
             sections: true,
             personal: false,
@@ -91,6 +93,19 @@ struct ExportPreview {
     omitted: Vec<Value>,
     includes_personal_notes: bool,
     default_limits_supported: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    update_targets: Vec<UpdateTarget>,
+}
+
+#[derive(Serialize)]
+struct UpdateTarget {
+    id: Uuid,
+    kind: Kind,
+    title: String,
+    owner_title: Option<String>,
+    expect_revision: i64,
+    expect_body_hash: Option<String>,
+    body_file: String,
 }
 
 struct ExportData {
@@ -101,6 +116,7 @@ struct ExportData {
     report: Vec<ReportRecord>,
     personal: bool,
     evaluation_details: bool,
+    update_targets: Vec<UpdateTarget>,
 }
 
 struct ReportRecord {
@@ -326,6 +342,15 @@ fn gather(
     scope: &ExportScope,
     for_report: bool,
 ) -> Result<ExportData> {
+    if scope.update_bodies {
+        if for_report {
+            return Err(Error::new(
+                "INVALID_EXPORT",
+                "AI 增量更新包需要使用 ZIP 或目录格式",
+            ));
+        }
+        return gather_updates(workspace, db, workspace_id, name, scope);
+    }
     let records = all_records(db)?;
     let selection = select(&records, scope)?;
     let one_root = selection
@@ -532,8 +557,173 @@ fn gather(
         report,
         personal: includes_personal,
         evaluation_details: scope.evaluation_details,
+        update_targets: Vec::new(),
     })
 }
+
+fn gather_updates(
+    workspace: &Workspace,
+    db: &Connection,
+    workspace_id: Uuid,
+    name: &str,
+    scope: &ExportScope,
+) -> Result<ExportData> {
+    let included = scope.roots.iter().copied().collect::<BTreeSet<_>>();
+    if included.is_empty() {
+        return Err(Error::new("INVALID_EXPORT", "请选择至少一个需要更新的正文"));
+    }
+    let mut update_targets = Vec::with_capacity(included.len());
+    let mut files = BTreeMap::new();
+    let mut records = Vec::with_capacity(included.len());
+    let mut includes_personal = false;
+    for &id in &included {
+        let record = require_record(db, id)?;
+        if !matches!(record.kind, Kind::Section | Kind::Resource | Kind::Prompt)
+            || record.deleted_at.is_some()
+            || (!scope.archived && record.archived_at.is_some())
+            || record.source == "builtin"
+        {
+            return Err(Error::new("INVALID_EXPORT", "所选条目没有可更新的正文")
+                .with_details(json!({"id":id,"kind":record.kind})));
+        }
+        let personal = record.fields.get("personal") == Some(&Value::Bool(true));
+        if personal && !scope.personal {
+            return Err(
+                Error::new("PERSONAL_EXPORT_REQUIRED", "导出个人板块需要显式确认")
+                    .with_details(json!({"id":id})),
+            );
+        }
+        includes_personal |= personal;
+
+        let owner = record
+            .scope_id
+            .map(|owner| require_record(db, owner))
+            .transpose()?;
+        if owner
+            .as_ref()
+            .is_some_and(|owner| owner.deleted_at.is_some())
+        {
+            return Err(Error::new("INVALID_EXPORT", "所选正文的所属对象已删除")
+                .with_details(json!({"id":id})));
+        }
+        let expected_path = record
+            .kind
+            .body_path(id, owner.as_ref().map(|owner| (owner.kind, owner.id)))?;
+        let source = workspace.resolve(&expected_path)?;
+        let body_file = format!("content/{id}.md");
+        let entry = if let Some(hash) = &record.body_hash {
+            if record.body_path.as_deref() != Some(expected_path.as_str()) {
+                return Err(
+                    Error::new("WORKSPACE_CORRUPT", "正文登记路径与对象所有者不一致")
+                        .with_details(json!({"id":id})),
+                );
+            }
+            let size = match fs::metadata(&source) {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(Error::new("BODY_CONFLICT", "所选正文缺失，请先修复")
+                        .with_details(json!({"id":id})));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            check_decoded_size(&body_file, size, BODY_BYTES)?;
+            let markdown = describe_markdown(workspace, record.clone())?;
+            if markdown.state != "available" {
+                return Err(Error::new("BODY_CONFLICT", "请先同步或修复所选正文")
+                    .with_details(json!({"id":id,"state":markdown.state})));
+            }
+            BundleEntry::file(&body_file, source, hash.clone(), size)?
+        } else {
+            if crate::journal::current_hash(&source)?.is_some() {
+                return Err(
+                    Error::new("BODY_CONFLICT", "首次正文的存储位置已有未登记文件")
+                        .with_details(json!({"id":id})),
+                );
+            }
+            BundleEntry::bytes(&body_file, Vec::new())
+        };
+        files.insert(body_file.clone(), entry);
+        records.push(json!({
+            "record_key":format!("update_{id}"),"kind":record.kind,"op":"update","id":id,
+            "expect_revision":record.revision,"expect_body_hash":record.body_hash,"fields":{},
+        }));
+        update_targets.push(UpdateTarget {
+            id,
+            kind: record.kind,
+            title: record.title().to_owned(),
+            owner_title: owner.map(|owner| owner.title().to_owned()),
+            expect_revision: record.revision,
+            expect_body_hash: record.body_hash,
+            body_file,
+        });
+    }
+    let baseline = "specifications/update-targets.json";
+    files.insert(
+        baseline.into(),
+        BundleEntry::bytes(
+            baseline,
+            serde_json::to_vec_pretty(
+                &json!({"workspace_id":workspace_id,"targets":update_targets}),
+            )?,
+        ),
+    );
+    for name in ["manifest", "records"] {
+        let path = format!("specifications/{name}.schema.json");
+        files.insert(
+            path.clone(),
+            BundleEntry::bytes(
+                &path,
+                serde_json::to_vec_pretty(&crate::public_schema(Some(name))?)?,
+            ),
+        );
+    }
+    files.insert(
+        "README.md".into(),
+        BundleEntry::bytes("README.md", UPDATE_GUIDE.as_bytes().to_vec()),
+    );
+    Ok(ExportData {
+        manifest: ExchangeManifest {
+            format: "research-topic-package".into(),
+            schema_version: "1.0".into(),
+            package_id: Uuid::new_v4(),
+            package_type: PackageType::Update,
+            title: scope
+                .title
+                .clone()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| format!("{name} · AI 增量更新包")),
+            created_at: now(),
+            source: ExchangeSource {
+                kind: "export".into(),
+                note: Some("正文更新底稿".into()),
+                task_id: None,
+            },
+            source_workspace_id: Some(workspace_id),
+            roots: included.iter().map(|&id| WireRef::Id { id }).collect(),
+            target_hint: None,
+            records_file: "records.json".into(),
+            files: None,
+            omitted: Vec::new(),
+        },
+        records,
+        files,
+        included,
+        report: Vec::new(),
+        personal: includes_personal,
+        evaluation_details: false,
+        update_targets,
+    })
+}
+
+const UPDATE_GUIDE: &str = "# AI 增量更新包
+
+在 specifications/update-targets.json 核对板块、来源工作区、修订号和当前正文散列。content/ 下是所选正文的副本；未登记过正文的条目提供空文件，原散列为 null。
+
+1. 编辑需要更新的 Markdown 文件。在 records.json 的相应记录中设置 fields.body_file，填入该文件相对于包根的路径。初始 fields 为空，因此仅导入底稿不会覆盖正文。
+2. 移除未更新的记录及 manifest.json 中相应的 roots。保留原工作区 ID、目标 ID、expect_revision 和 expect_body_hash。不要刷新旧基线。
+3. 为修改后的结果生成新的 package_id。将 source.kind 标记为 ai 并移除旧 files 清单，让导入器重新计算；也可以重新生成逐文件散列及字节数。
+4. 在原工作区选择导入并预览，核对改动后确认。来源工作区错配或基线过期时，回写会被拒绝。此包没有任务 ID，作为一般数据交换处理。
+";
 
 fn eligible(record: &Record, scope: &ExportScope) -> bool {
     if record.deleted_at.is_some() || (!scope.archived && record.archived_at.is_some()) {
@@ -739,6 +929,7 @@ fn package_contents(
         includes_personal_notes: data.personal,
         default_limits_supported: data.records.len() <= default.records
             && preflight(&files, &default).is_ok(),
+        update_targets: data.update_targets,
     };
     Ok((files, preview))
 }

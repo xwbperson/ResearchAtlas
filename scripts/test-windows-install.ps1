@@ -71,6 +71,19 @@ try {
     }
     $directions = Invoke-ResearchCli @('category','tree')
     $direction = $directions.data | Where-Object {$_.record.fields.role -eq 'direction'} | Select-Object -First 1
+    $sections = Invoke-ResearchCli @('section','list','--scope-id',$direction.record.id)
+    $updateTarget = $sections.data.items | Where-Object { $_.body_hash -and !$_.fields.personal } | Select-Object -First 1
+    $updateScope = @{roots=@($updateTarget.id);update_bodies=$true}
+    $updateDirectory = Join-Path $root '增量更新底稿'
+    $updateExport = Invoke-ResearchCli @('export','package') @{path=$updateDirectory;format='directory';scope=$updateScope}
+    $updateRecord = (Get-Content -LiteralPath (Join-Path $updateDirectory 'records.json') -Raw -Encoding UTF8 | ConvertFrom-Json).records[0]
+    $updateImportPreview = Invoke-ResearchCli @('import','preview') @{path=$updateDirectory}
+    if ($updateExport.data.preview.package_type -ne 'update' -or
+        $updateRecord.id -ne $updateTarget.id -or $updateRecord.expect_revision -ne $updateTarget.revision -or
+        $updateRecord.expect_body_hash -ne $updateTarget.body_hash -or
+        @($updateRecord.fields.PSObject.Properties).Count -ne 0 -or $updateImportPreview.data.report.intent -ne 'exchange') {
+        throw '安装版增量更新底稿的来源或正文基线不一致。'
+    }
     $evaluation = Invoke-ResearchCli @('evaluation','score','--id',$direction.record.fields.current_evaluation_id)
     if ($evaluation.data.score -ne 6) { throw '恢复后的评分与样例不符。' }
     $found = Invoke-ResearchCli @('search','query') @{query='前沿'}
@@ -213,6 +226,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     TreeMoveVerified = $true
     SearchFiltersVerified = $true
     ImportHistoryVerified = $true
+    UpdatePresetVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true
