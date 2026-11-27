@@ -84,6 +84,17 @@ try {
         @($updateRecord.fields.PSObject.Properties).Count -ne 0 -or $updateImportPreview.data.report.intent -ne 'exchange') {
         throw '安装版增量更新底稿的来源或正文基线不一致。'
     }
+    $historyDirectory = Join-Path $root '含历史的标准包'
+    $withHistory = Invoke-ResearchCli @('export','package') @{
+        path=$historyDirectory;format='directory';
+        scope=@{roots=@($direction.record.id);history=$true;specifications=$true;asset_bytes=$false}
+    }
+    $historyReport = Get-Content -LiteralPath (Join-Path $historyDirectory 'reports/history.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($historyReport.changes.Count -lt 1 -or $withHistory.data.preview.history.changes -ne $historyReport.changes.Count -or
+        !$withHistory.data.preview.includes_specifications -or
+        !(Test-Path -LiteralPath (Join-Path $historyDirectory 'specifications/records.schema.json') -PathType Leaf)) {
+        throw '安装版标准包的修订清单或接口规范不一致。'
+    }
     $evaluation = Invoke-ResearchCli @('evaluation','score','--id',$direction.record.fields.current_evaluation_id)
     if ($evaluation.data.score -ne 6) { throw '恢复后的评分与样例不符。' }
     $found = Invoke-ResearchCli @('search','query') @{query='前沿'}
@@ -227,6 +238,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     SearchFiltersVerified = $true
     ImportHistoryVerified = $true
     UpdatePresetVerified = $true
+    HistoryExportVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

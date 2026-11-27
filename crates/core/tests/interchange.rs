@@ -21,6 +21,163 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
 }
 
 #[test]
+fn scoped_history_exports_keep_public_versions_and_exclude_previously_private_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("源工作区"), "历史选区").unwrap();
+    let direction = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"方向","role":"direction"}}
+    ]})).unwrap();
+    let section = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["key"] == "overview")
+        .unwrap();
+    let edit = |fields: Value, body: Option<&str>| {
+        let current = workspace.record(section.id).unwrap();
+        let operation = Uuid::new_v4();
+        let mut item = json!({"action":"update","id":section.id,"expect_revision":current.revision,"fields":fields});
+        if let Some(body) = body {
+            item["body"] = json!(body);
+            item["expect_body_hash"] = json!(current.body_hash);
+        }
+        workspace
+            .apply_batch(operation, json!({"operations":[item]}))
+            .unwrap();
+        operation
+    };
+    let secret = "曾被标为个人的正文";
+    edit(json!({"personal":true}), Some(secret));
+    edit(json!({"personal":false}), None);
+    let secret_snapshot = edit(json!({}), Some("公开旧版正文"));
+    let public_snapshot = edit(json!({}), Some("公开当前正文"));
+    let scope = ExportScope {
+        roots: vec![section.id],
+        ..Default::default()
+    };
+    let source = workspace.info().unwrap();
+    let write = |name: &str, format: ExportFormat, scope: ExportScope| {
+        workspace.export_data(ExportRequest {
+            path: temp.path().join(name),
+            format,
+            scope,
+            limits: Default::default(),
+        })
+    };
+    write("普通底稿", ExportFormat::Directory, scope.clone()).unwrap();
+    assert!(!temp.path().join("普通底稿/reports").exists());
+    assert!(!temp.path().join("普通底稿/specifications").exists());
+    let extras = ExportScope {
+        history: true,
+        specifications: true,
+        ..scope
+    };
+    let preview = workspace
+        .preview_export(extras.clone(), Default::default())
+        .unwrap();
+    assert_eq!(preview["history"]["body_versions"], 1);
+    assert!(preview["history"]["omitted"].as_u64().unwrap() > 0);
+    assert_eq!(preview["includes_personal_notes"], false);
+    assert_eq!(preview["includes_specifications"], true);
+    let result = write("附历史", ExportFormat::Directory, extras.clone()).unwrap();
+    assert_eq!(result["preview"]["history"], preview["history"]);
+    let exported = temp.path().join("附历史");
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(exported.join("reports/history.json")).unwrap())
+            .unwrap();
+    let changes = report["changes"].as_array().unwrap();
+    assert_eq!(
+        changes.len() as u64,
+        preview["history"]["changes"].as_u64().unwrap()
+    );
+    assert!(
+        changes
+            .iter()
+            .all(|item| item["record_id"] == json!(section.id))
+    );
+    let prior = format!("reports/history/{public_snapshot}/{}.md", section.id);
+    let private = format!("reports/history/{secret_snapshot}/{}.md", section.id);
+    assert_eq!(
+        std::fs::read_to_string(exported.join(&prior)).unwrap(),
+        "公开旧版正文"
+    );
+    assert!(!exported.join(&private).exists());
+    assert_eq!(
+        std::fs::read(exported.join("specifications/CLI.md")).unwrap(),
+        include_bytes!("../../../specifications/CLI.md")
+    );
+    let inspected = workspace
+        .inspect_package(&exported, &Default::default())
+        .unwrap();
+    assert!(
+        inspected["manifest"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == prior)
+    );
+    assert!(
+        inspected["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "template")
+    );
+    let target = Workspace::create(temp.path().join("接收区"), "导入").unwrap();
+    apply(
+        &target,
+        ImportRequest {
+            path: exported,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        target.markdown(section.id).unwrap().body.as_deref(),
+        Some("公开当前正文")
+    );
+    assert!(target.historical_body(public_snapshot, section.id).is_err());
+    assert_eq!(workspace.info().unwrap(), source);
+    let included = write(
+        "明确包含个人",
+        ExportFormat::Directory,
+        ExportScope {
+            personal: true,
+            ..extras.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(included["preview"]["includes_personal_notes"], true);
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("明确包含个人").join(&private)).unwrap(),
+        secret
+    );
+    assert_eq!(
+        write("不适用.csv", ExportFormat::Csv, extras.clone())
+            .unwrap_err()
+            .code,
+        "INVALID_EXPORT"
+    );
+    let history_file = workspace
+        .root()
+        .join(format!("history/{public_snapshot}/{}.md", section.id));
+    let size = std::fs::metadata(&history_file).unwrap().len() as usize;
+    std::fs::write(history_file, vec![b'x'; size]).unwrap();
+    assert_eq!(
+        write("损坏历史.zip", ExportFormat::Zip, extras)
+            .unwrap_err()
+            .code,
+        "FILE_CHANGED"
+    );
+    assert!(!temp.path().join("损坏历史.zip").exists());
+}
+
+#[test]
 fn update_preset_exports_only_selected_baselines_and_returns_to_the_original_workspace() {
     let temporary = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temporary.path().join("源工作区"), "正文更新").unwrap();

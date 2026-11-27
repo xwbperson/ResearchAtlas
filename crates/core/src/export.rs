@@ -1,6 +1,7 @@
 use crate::archive::{BundleEntry, preflight, write_bundle, write_report, write_single};
 use crate::assets::{asset_by_hash, inspect_asset, outside_workspace};
 use crate::domain::is_content_owner;
+use crate::history::record_changes;
 use crate::package::{
     BODY_BYTES, ExchangeManifest, ExchangeSource, MANIFEST_BYTES, PackageLimits, PackageType,
     RECORDS_BYTES, WireRef, check_decoded_size,
@@ -36,6 +37,8 @@ pub struct ExportScope {
     pub roots: Vec<Uuid>,
     pub title: Option<String>,
     pub update_bodies: bool,
+    pub history: bool,
+    pub specifications: bool,
     pub descendants: bool,
     pub sections: bool,
     pub personal: bool,
@@ -55,6 +58,8 @@ impl Default for ExportScope {
             roots: Vec::new(),
             title: None,
             update_bodies: false,
+            history: false,
+            specifications: false,
             descendants: true,
             sections: true,
             personal: false,
@@ -95,6 +100,31 @@ struct ExportPreview {
     default_limits_supported: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     update_targets: Vec<UpdateTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history: Option<HistoryExportSummary>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    includes_specifications: bool,
+}
+
+#[derive(Serialize, Default)]
+struct HistoryExportSummary {
+    changes: usize,
+    body_versions: usize,
+    omitted: usize,
+}
+
+#[derive(Serialize)]
+struct ExportedChange {
+    record_id: Uuid,
+    kind: Kind,
+    operation_id: Uuid,
+    committed_at: String,
+    previous_revision: Option<i64>,
+    revision: i64,
+    archived: bool,
+    deleted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_body: Option<crate::package::FileDeclaration>,
 }
 
 #[derive(Serialize)]
@@ -117,6 +147,8 @@ struct ExportData {
     personal: bool,
     evaluation_details: bool,
     update_targets: Vec<UpdateTarget>,
+    history: Option<HistoryExportSummary>,
+    includes_specifications: bool,
 }
 
 struct ReportRecord {
@@ -342,6 +374,12 @@ fn gather(
     scope: &ExportScope,
     for_report: bool,
 ) -> Result<ExportData> {
+    if (scope.history || scope.specifications) && (for_report || scope.update_bodies) {
+        return Err(Error::new(
+            "INVALID_EXPORT",
+            "历史记录和接口规范选项适用于常规 ZIP 或目录包",
+        ));
+    }
     if scope.update_bodies {
         if for_report {
             return Err(Error::new(
@@ -490,8 +528,7 @@ fn gather(
                 BundleEntry::file(&name, source, hash.clone(), byte_count)?,
             );
             fields.insert("body_file".into(), json!(name));
-            includes_personal |= record.kind == Kind::Section
-                && record.fields.get("personal") == Some(&Value::Bool(true));
+            includes_personal |= record.kind == Kind::Section && personal_record(record);
         }
         if record.kind == Kind::Attachment {
             let hash = required_string(&record.fields, "sha256")?;
@@ -549,6 +586,20 @@ fn gather(
             "fields":{"title":template.title,"kind":template.kind,"applicable_to":template.applicable_to,
               "version":version,"definition":template.definition,"description":template.description}}));
     }
+    let history = if scope.history {
+        let (summary, private_history) =
+            append_history(workspace, db, workspace_id, &selection, scope, &mut files)?;
+        includes_personal |= private_history;
+        Some(summary)
+    } else {
+        None
+    };
+    if scope.specifications {
+        for (name, bytes) in crate::specifications::exchange_specifications() {
+            let path = format!("specifications/{name}");
+            files.insert(path.clone(), BundleEntry::bytes(path, bytes.to_vec()));
+        }
+    }
     Ok(ExportData {
         manifest,
         records: wire_records,
@@ -558,7 +609,110 @@ fn gather(
         personal: includes_personal,
         evaluation_details: scope.evaluation_details,
         update_targets: Vec::new(),
+        history,
+        includes_specifications: scope.specifications,
     })
+}
+
+fn append_history(
+    workspace: &Workspace,
+    db: &Connection,
+    workspace_id: Uuid,
+    selection: &Selection,
+    scope: &ExportScope,
+    files: &mut BTreeMap<String, BundleEntry>,
+) -> Result<(HistoryExportSummary, bool)> {
+    let mut summary = HistoryExportSummary::default();
+    let mut history = Vec::new();
+    let mut includes_personal = false;
+    for &record_id in selection
+        .included
+        .iter()
+        .filter(|id| selection.expanded.contains(*id))
+    {
+        let recorded = record_changes(db, record_id)?;
+        // A board can become public without the old body being edited. Its previously private
+        // bytes cannot be included in a later public revision's history unless explicitly selected.
+        let private_hashes: HashSet<_> = recorded
+            .iter()
+            .flat_map(|change| {
+                change
+                    .entry
+                    .before
+                    .iter()
+                    .chain(std::iter::once(&change.entry.after))
+            })
+            .filter(|record| personal_record(record))
+            .filter_map(|record| record.body_hash.clone())
+            .collect();
+        for change in recorded {
+            let change_was_private = change.entry.before.as_ref().is_some_and(personal_record)
+                || personal_record(&change.entry.after);
+            if change_was_private && !scope.personal {
+                summary.omitted += 1;
+                continue;
+            }
+            includes_personal |= change_was_private;
+            let before = change.entry.before.as_ref();
+            let mut previous_body = None;
+            if let Some(relative) = change.entry.before_body_path.as_ref() {
+                let original = before
+                    .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "历史正文缺少原始记录"))?;
+                let hash = original
+                    .body_hash
+                    .as_ref()
+                    .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "历史正文缺少登记散列"))?;
+                let private_body = private_hashes.contains(hash);
+                let outside_scope = original
+                    .scope_id
+                    .is_some_and(|parent| !selection.included.contains(&parent));
+                if (!scope.personal && private_body) || outside_scope {
+                    summary.omitted += 1;
+                } else {
+                    let basename = format!("{}/{record_id}.md", change.operation_id);
+                    if *relative != format!("history/{basename}") {
+                        return Err(Error::new("WORKSPACE_CORRUPT", "历史正文路径与原批次不符"));
+                    }
+                    let source = workspace.resolve(relative)?;
+                    let size = fs::metadata(&source)?.len();
+                    let path = format!("reports/history/{basename}");
+                    check_decoded_size(&path, size, BODY_BYTES)?;
+                    let entry = BundleEntry::file(&path, source, hash.clone(), size)?;
+                    previous_body = Some(entry.declaration());
+                    files.insert(path, entry);
+                    summary.body_versions += 1;
+                    includes_personal |= private_body;
+                }
+            }
+            history.push(ExportedChange {
+                record_id,
+                kind: change.entry.after.kind,
+                operation_id: change.operation_id,
+                committed_at: change.committed_at,
+                previous_revision: before.map(|record| record.revision),
+                revision: change.entry.after.revision,
+                archived: change.entry.after.archived_at.is_some(),
+                deleted: change.entry.after.deleted_at.is_some(),
+                previous_body,
+            });
+        }
+    }
+    summary.changes = history.len();
+    let path = "reports/history.json";
+    files.insert(
+        path.into(),
+        BundleEntry::bytes(
+            path,
+            serde_json::to_vec(&json!({
+                "workspace_id":workspace_id,"changes":history,
+            }))?,
+        ),
+    );
+    Ok((summary, includes_personal))
+}
+
+fn personal_record(record: &Record) -> bool {
+    record.fields.get("personal") == Some(&Value::Bool(true))
 }
 
 fn gather_updates(
@@ -586,7 +740,7 @@ fn gather_updates(
             return Err(Error::new("INVALID_EXPORT", "所选条目没有可更新的正文")
                 .with_details(json!({"id":id,"kind":record.kind})));
         }
-        let personal = record.fields.get("personal") == Some(&Value::Bool(true));
+        let personal = personal_record(&record);
         if personal && !scope.personal {
             return Err(
                 Error::new("PERSONAL_EXPORT_REQUIRED", "导出个人板块需要显式确认")
@@ -712,6 +866,8 @@ fn gather_updates(
         personal: includes_personal,
         evaluation_details: false,
         update_targets,
+        history: None,
+        includes_specifications: true,
     })
 }
 
@@ -730,10 +886,7 @@ fn eligible(record: &Record, scope: &ExportScope) -> bool {
         return false;
     }
     match record.kind {
-        Kind::Section => {
-            scope.sections
-                && (scope.personal || record.fields.get("personal") != Some(&Value::Bool(true)))
-        }
+        Kind::Section => scope.sections && (scope.personal || !personal_record(record)),
         Kind::Reference | Kind::ReferenceEvidence => scope.references,
         Kind::Resource => scope.resources,
         Kind::Attachment | Kind::AttachmentFolder => scope.attachments,
@@ -930,6 +1083,8 @@ fn package_contents(
         default_limits_supported: data.records.len() <= default.records
             && preflight(&files, &default).is_ok(),
         update_targets: data.update_targets,
+        history: data.history,
+        includes_specifications: data.includes_specifications,
     };
     Ok((files, preview))
 }

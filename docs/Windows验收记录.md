@@ -17,9 +17,9 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
-构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 69 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
+构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 70 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
-当前安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 306,119,806 字节（291.94 MiB）。SHA-256 为 `1A531D31AAD80BD20D06FE9596A7796762277F28910687EAA0B4FBCC210722F8`。该包通过 Windows 安装回归，覆盖导入及历史查询、增量更新底稿预览、中文搜索和归档分支筛选、6 分评分恢复、评分归一和历史排名、分类树批量移动、Markdown 和 HTML 报告导出、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
+当前安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 306,155,805 字节（291.97 MiB）。SHA-256 为 `643CFB796C45638887F0E33F8DA00962B3168765144A90A5AA7D180151A32021`。该包通过 Windows 安装回归，覆盖导入及历史查询、增量更新底稿预览、标准包的历史清单及接口规范、中文搜索和归档分支筛选、6 分评分恢复、评分归一和历史排名、分类树批量移动、Markdown 和 HTML 报告导出、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。
 
 ```powershell
 cargo test --release --locked -p research-core --test scale -- --ignored --nocapture
@@ -178,3 +178,5 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 正文查找替换通过生产前端联动发行版 CLI 实测。含 CRLF 的长文可按中文查找、循环定位并滚动显示选区。逐处替换、全部替换和替换为空均能进入编辑器的撤销、重做记录。替换保持字面文本，按 Ctrl+S 后用 CLI 复读保存结果。标明 Python 的代码块显示语法高亮，代码中的 HTML 保留为文字，未知语言保持可读。
 
 在导出窗口选择 **AI 增量更新包** 可指定板块、科研资源说明或自定义提示词。生产前端联动发行版 CLI 选取板块和资源，验证个人板块需要明确允许，预览显示修订及散列，导出后源修订保持。实测底稿直接导入不覆盖正文，按说明补充正文路径后可回写。核心另测 ZIP 与目录包、首次资源正文的空散列、未登记路径已被占用、来源错配及过期修订。
+
+标准包可选择附带修订清单、历史正文和接口规范。生产前端联动发行版 CLI 验证旧版导出预设仍可应用，切换格式保留已选选项，导出后源修订保持。核心核对仅为结构完整性携带的祖先没有导出历史，曾标为个人的旧正文默认排除，明确包含个人内容后才写入。历史正文散列不符时不会发布包。正常导入保留当前正文，包内历史仅供阅读。

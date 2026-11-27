@@ -79,16 +79,12 @@ pub fn public_schema(name: Option<&str>) -> Result<Value> {
 }
 
 pub(crate) fn initialize(workspace: &Workspace) -> Result<()> {
-    for &(name, bytes) in SCHEMAS {
+    for (name, bytes) in exchange_specifications() {
         write_new(
             &workspace.resolve(&format!("specifications/{name}"))?,
             bytes,
         )?;
     }
-    write_new(
-        &workspace.resolve("specifications/CLI.md")?,
-        include_bytes!("../../../specifications/CLI.md"),
-    )?;
     for &(path, bytes) in EXAMPLES {
         let relative = format!("specifications/examples/{path}");
         let file = workspace.resolve(&relative)?;
@@ -98,6 +94,13 @@ pub(crate) fn initialize(workspace: &Workspace) -> Result<()> {
         write_new(&file, bytes)?;
     }
     Ok(())
+}
+
+pub(crate) fn exchange_specifications() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    SCHEMAS.iter().copied().chain(std::iter::once((
+        "CLI.md",
+        include_bytes!("../../../specifications/CLI.md").as_slice(),
+    )))
 }
 
 pub(crate) fn task_specifications() -> impl Iterator<Item = (String, &'static str)> {

@@ -21,10 +21,16 @@ pub struct HistoryQuery {
 }
 
 #[derive(Debug, Serialize)]
-struct HistoryEntry {
-    before: Option<Record>,
-    after: Record,
-    before_body_path: Option<String>,
+pub(crate) struct HistoryEntry {
+    pub(crate) before: Option<Record>,
+    pub(crate) after: Record,
+    pub(crate) before_body_path: Option<String>,
+}
+
+pub(crate) struct RecordedChange {
+    pub(crate) operation_id: Uuid,
+    pub(crate) committed_at: String,
+    pub(crate) entry: HistoryEntry,
 }
 
 impl Workspace {
@@ -159,15 +165,43 @@ fn history_records(db: &Connection, id: Uuid) -> Result<Vec<HistoryEntry>> {
     })?;
     rows.map(|row| {
         let (before, after, body) = row?;
-        Ok(HistoryEntry {
-            before: before
-                .map(|value| serde_json::from_str(&value))
-                .transpose()?,
-            after: serde_json::from_str(&after)?,
-            before_body_path: body,
+        decode_entry(before, &after, body)
+    })
+    .collect()
+}
+
+pub(crate) fn record_changes(db: &Connection, record: Uuid) -> Result<Vec<RecordedChange>> {
+    let mut statement = db.prepare_cached(
+        "SELECT op.operation_id,op.committed_at,entry.before_json,entry.after_json,entry.before_body_path
+         FROM change_entries entry JOIN committed_operations op USING(operation_id)
+         WHERE entry.record_id=?1 ORDER BY op.committed_at,op.operation_id",
+    )?;
+    let rows = statement.query_map([record.to_string()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (operation, committed_at, before, after, body) = row?;
+        Ok(RecordedChange {
+            operation_id: parse_id(&operation)?,
+            committed_at,
+            entry: decode_entry(before, &after, body)?,
         })
     })
     .collect()
+}
+
+fn decode_entry(before: Option<String>, after: &str, body: Option<String>) -> Result<HistoryEntry> {
+    Ok(HistoryEntry {
+        before: before.as_deref().map(serde_json::from_str).transpose()?,
+        after: serde_json::from_str(after)?,
+        before_body_path: body,
+    })
 }
 
 fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
