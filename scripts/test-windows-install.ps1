@@ -140,6 +140,18 @@ try {
     if (!$moved.data.changed -or ($movedChildren -join ',') -ne ($comparisonIds -join ',')) {
         throw '安装版分类树批量移动校验失败。'
     }
+    $foundScope = Invoke-ResearchCli @('category','get','--id',$moveTarget)
+    $null = Invoke-ResearchCli @('batch','apply') @{operations=@(@{
+        action='archive';id=$moveTarget;archived=$true;expect_revision=$foundScope.data.revision
+    })}
+    $scopedSearch = @{query='前沿';kind='section';scope_id=$moveTarget}
+    $hiddenMatches = Invoke-ResearchCli @('search','query') $scopedSearch
+    $scopedSearch.include_archived = $true
+    $archivedMatches = Invoke-ResearchCli @('search','query') $scopedSearch
+    if ($hiddenMatches.data.items.Count -ne 0 -or $archivedMatches.data.items.Count -lt 1 -or
+        @($archivedMatches.data.items | Where-Object { !$_.archived }).Count -ne 0) {
+        throw '安装版归档分支搜索校验失败。'
+    }
 
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
@@ -191,6 +203,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     BibliographyVerified = $true
     EvaluationChartsVerified = $true
     TreeMoveVerified = $true
+    SearchFiltersVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

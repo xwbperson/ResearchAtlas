@@ -684,3 +684,104 @@ fn fails_cleanly_when_both_the_markdown_and_workspace_draft_cannot_be_written() 
         Some(draft)
     );
 }
+#[test]
+fn workspace_search_filters_roles_scope_and_archived_ancestors_and_centers_excerpts() {
+    use research_core::{Kind, RecordQuery, SearchQuery, Workspace};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("范围检索"), "范围检索").unwrap();
+    let [active, archived, direction, archived_direction, reference] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":active,"fields":{"role":"branch","title":"中文对象分类"}},
+        {"action":"create","kind":"category","id":archived,"fields":{"role":"branch","title":"旧分支"}},
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"中文对象方向","parent_id":active}},
+        {"action":"create","kind":"category","id":archived_direction,"fields":{"role":"direction","title":"中文对象旧方向","parent_id":archived}},
+        {"action":"create","kind":"reference","id":reference,"fields":{"type":"article","title":"虚构文献","year":9876}}
+    ]})).unwrap();
+    let mut sections = Vec::new();
+    for id in [direction, archived_direction] {
+        let section = workspace
+            .list_records(RecordQuery {
+                scope_id: Some(id),
+                kind: Some(Kind::Section),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0);
+        workspace.apply_batch(Uuid::new_v4(),json!({"operations":[{
+            "action":"update","id":section.id,"expect_revision":section.revision,
+            "expect_body_hash":section.body_hash,"body":format!("{} 雨滴特征 {}", "前".repeat(240), "后".repeat(180))
+        }]})).unwrap();
+        sections.push(section.id);
+    }
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[{
+        "action":"archive","id":archived,"expect_revision":workspace.record(archived).unwrap().revision,"archived":true
+    }]})).unwrap();
+
+    let active_hit = workspace
+        .search(SearchQuery {
+            query: "雨滴特征".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(active_hit.items.len(), 1);
+    assert_eq!(active_hit.items[0].record.id, sections[0]);
+    assert!(!active_hit.items[0].archived);
+    let excerpt = active_hit.items[0].excerpt.as_deref().unwrap();
+    assert!(excerpt.starts_with('…') && excerpt.ends_with('…') && excerpt.contains("雨滴特征"));
+    assert!(excerpt.chars().count() <= 162);
+    let old_hit = workspace
+        .search(SearchQuery {
+            query: "雨滴".into(),
+            scope_id: Some(archived),
+            kind: Some(Kind::Section),
+            include_archived: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(old_hit.items.len(), 1);
+    assert_eq!(old_hit.items[0].record.id, sections[1]);
+    assert!(old_hit.items[0].archived);
+    assert_eq!(old_hit.items[0].path[0], "旧分支");
+    let page = |cursor| {
+        workspace
+            .search(SearchQuery {
+                query: "雨滴".into(),
+                limit: Some(1),
+                cursor,
+                include_archived: true,
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let first_page = page(None);
+    let second_page = page(first_page.next_cursor);
+    assert_eq!(first_page.items.len(), 1);
+    assert_eq!(second_page.items.len(), 1);
+    assert_ne!(
+        first_page.items[0].record.id,
+        second_page.items[0].record.id
+    );
+    assert!(second_page.next_cursor.is_none());
+    let directions = workspace
+        .search(SearchQuery {
+            query: "中文对象".into(),
+            role: Some("direction".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(directions.items.len(), 1);
+    assert_eq!(directions.items[0].record.id, direction);
+    let year = workspace
+        .search(SearchQuery {
+            query: "9876".into(),
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(year.items[0].record.id, reference);
+}

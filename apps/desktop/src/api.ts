@@ -42,7 +42,7 @@ export interface RecentWorkspace { name: string; path: string }
 export interface TreeEntry { depth: number; record: Item }
 export interface GraphEdge { id: string; from: string; to: string; kind: string; note: string | null }
 export interface ResearchGraph { nodes: TreeEntry[]; edges: GraphEdge[]; hidden: number }
-export interface SearchHit { record: Item; path: string[]; excerpt: string | null }
+export interface SearchHit { record: Item; path: string[]; excerpt: string | null; archived: boolean }
 export interface List<T> { items: T[]; next_cursor: string | null }
 export interface BatchResult<T = Item> { data: { results: T[] }; workspace_revision: number }
 export interface Markdown {

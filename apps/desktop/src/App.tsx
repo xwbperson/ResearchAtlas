@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, X } from "lucide-react";
-import { cloneWorkspace, errorCode, errorText, itemType, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type List, type RecentWorkspace, type SearchHit, type TreeEntry } from "./api";
-import { Button, Empty, Modal, Status } from "./components";
+import { cloneWorkspace, errorCode, errorText, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
+import { Button, Modal, Status } from "./components";
 import { Library } from "./Library";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import { Catalogue, Evaluations, Home, Settings, Welcome } from "./Views";
 import { ResearchMap } from "./ResearchMap";
+import { GlobalSearch } from "./GlobalSearch";
 import type { NavigationGuard } from "./Editor";
 import { AttachmentPreview, ResourceForm } from "./Materials";
 
@@ -179,9 +180,10 @@ export function App() {
     } finally { setOpening(false); }
   }
 
-  async function openItem(item: Item) {
+  async function openItem(item: Item, revealArchived = false) {
     if (!token || (guard.current && !await guard.current())) return;
     if (item.kind === "category" || item.kind === "topic") {
+      if (revealArchived || item.archived_at) setIncludeArchived(true);
       setSelected(item.id); setSectionId(null); setScreen("library");
     } else if (item.kind === "reference" || item.kind === "prompt") {
       setSelected(item.id); setSectionId(null); setScreen(item.kind);
@@ -192,6 +194,7 @@ export function App() {
         const owner = await request<Item>(token, "record get", { id: item.scope_id });
         setSelected(owner.id);
         setSectionId(item.id);
+        if (owner.kind !== "reference" && (revealArchived || owner.archived_at)) setIncludeArchived(true);
         setScreen(owner.kind === "reference" ? "reference" : "library");
       } catch (error) {
         report(error);
@@ -264,7 +267,8 @@ export function App() {
     {create && <CreateWorkspace busy={opening} onClose={() => setCreate(false)} onCreate={name => void changeWorkspace(name)} />}
     {restore && <CreateWorkspace operation="restore" busy={opening} onClose={() => setRestore(false)} onCreate={name => void recover(name)} />}
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={name => void createIndependentCopy(name)} />}
-    {search && workspace && <GlobalSearch token={workspace.token} epoch={epoch} onClose={() => setSearch(false)} onSelect={item => void openItem(item)} />}
+    {search && workspace && <GlobalSearch token={workspace.token} epoch={epoch} tree={tree} onClose={() => setSearch(false)}
+      onSelect={hit => void openItem(hit.record,hit.archived)} />}
     {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)} onChanged={changed} />}
     {exporting && workspace && <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
       tree={tree} item={selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
@@ -290,40 +294,5 @@ function CreateWorkspace({busy, onClose, onCreate, operation = "create"}: {
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
         <Button type="submit" variant="primary" icon={FolderOpen} disabled={busy || !name.trim()}>{copy.action}</Button></div>
     </form>
-  </Modal>;
-}
-
-function GlobalSearch({token, epoch, onClose, onSelect}: {token: string; epoch: number; onClose: () => void; onSelect: (item: Item) => void}) {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchHit[]>([]);
-  const [failure, setFailure] = useState("");
-  const [loading, setLoading] = useState(false);
-  useEffect(() => {
-    let active = true;
-    if (!query.trim()) {
-      setResults([]); setLoading(false); setFailure("");
-      return;
-    }
-    setLoading(true);
-    const timer = window.setTimeout(() => {
-      void request<List<SearchHit>>(token, "search query", { query, limit: 50 })
-        .then(data => { if (active) { setResults(data.items); setFailure(""); } })
-        .catch(error => { if (active) setFailure(errorText(error)); })
-        .finally(() => { if (active) setLoading(false); });
-    }, 180);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [epoch, query, token]);
-  return <Modal title="搜索工作区" wide onClose={onClose}>
-    <div className="toolbar"><Search size={19}/><input autoFocus aria-label="搜索关键词" placeholder="搜索名称、关键词和 Markdown 正文"
-      value={query} onChange={event => setQuery(event.target.value)}/></div>
-    {failure && <p className="form-error" role="alert">{failure}</p>}
-    <div className="search-results">
-      {loading && <p className="muted" role="status">正在搜索</p>}
-      {!loading && query.trim() && results.length === 0 && !failure && <Empty icon={Search} title="未找到匹配记录"/>}
-      {results.map(({record, path, excerpt}) => <button key={record.id} type="button" className="recent-row" onClick={() => onSelect(record)}>
-        <Search size={15}/><span><strong>{label(record)} <small>{itemType(record)}</small></strong>
-          <small>{path.join(" / ")}</small>{excerpt && <small>{excerpt}</small>}</span>
-      </button>)}
-    </div>
   </Modal>;
 }

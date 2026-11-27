@@ -25,6 +25,7 @@ pub struct TreeEntry {
 pub struct SearchQuery {
     pub query: String,
     pub kind: Option<Kind>,
+    pub role: Option<String>,
     pub scope_id: Option<Uuid>,
     pub cursor: Option<Uuid>,
     pub limit: Option<u32>,
@@ -37,6 +38,7 @@ pub struct SearchHit {
     pub record: Record,
     pub path: Vec<String>,
     pub excerpt: Option<String>,
+    pub archived: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -270,6 +272,14 @@ pub(crate) fn index_record(
 }
 
 fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
+    if query
+        .role
+        .as_deref()
+        .is_some_and(|role| !matches!(role, "branch" | "direction"))
+        || (query.role.is_some() && query.kind.is_some_and(|kind| kind != Kind::Category))
+    {
+        return Err(Error::new("INVALID_INPUT", "请选择匹配的分类角色"));
+    }
     let text = normalize(&query.query);
     if text.is_empty() {
         return Ok(SearchResult {
@@ -284,14 +294,21 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
              UNION
              SELECT child.id FROM records child JOIN scope_ids parent ON child.scope_id = parent.id
              WHERE child.deleted_at IS NULL
+         ), archived_tree(id) AS (
+             SELECT id FROM records WHERE archived_at IS NOT NULL AND deleted_at IS NULL
+             UNION
+             SELECT child.id FROM records child JOIN archived_tree parent ON child.scope_id = parent.id
+             WHERE child.deleted_at IS NULL
          )
-         SELECT record.id, search_index.body
+         SELECT record.id, search_index.body, record.id IN (SELECT id FROM archived_tree)
          FROM search_index JOIN records AS record ON search_index.record_id = record.id
          WHERE record.deleted_at IS NULL AND (?1 IS NULL OR record.id > ?1)
              AND (?2 IS NULL OR record.kind = ?2)
              AND (?3 IS NULL OR record.id IN (SELECT id FROM scope_ids))
-             AND (?4 OR record.archived_at IS NULL)
-             AND (instr(search_index.metadata, ?5) > 0 OR instr(search_index.body_normalized, ?5) > 0)
+             AND (?4 OR record.id NOT IN (SELECT id FROM archived_tree))
+             AND (?7 IS NULL OR (record.kind='category' AND json_extract(record.fields,'$.role')=?7))
+             AND (instr(search_index.metadata, ?5) > 0 OR instr(search_index.body_normalized, ?5) > 0
+                  OR (record.kind='reference' AND instr(CAST(json_extract(record.fields,'$.year') AS TEXT),?5)>0))
          ORDER BY record.id LIMIT ?6",
     ).map_err(|error| {
         if error.to_string().contains("no such table: search_index") {
@@ -308,30 +325,70 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
                 query.scope_id.map(|id| id.to_string()),
                 query.include_archived,
                 text,
-                (limit + 1) as i64
+                (limit + 1) as i64,
+                query.role,
             ],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
         )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let has_more = matches.len() > limit;
     let mut items = Vec::new();
-    for (id, body) in matches.into_iter().take(limit) {
+    for (id, body, archived) in matches.into_iter().take(limit) {
         let id = Uuid::parse_str(&id)
             .map_err(|_| Error::new("WORKSPACE_CORRUPT", "索引对象 ID 无效"))?;
         let record = require_record(db, id)?;
         let path = path_titles(db, &record)?;
-        let excerpt = body
-            .lines()
-            .find(|line| normalize(line).contains(&text))
-            .map(|line| line.chars().take(160).collect());
+        let excerpt = search_excerpt(&body, query.query.trim(), &text);
         items.push(SearchHit {
             record,
             path,
             excerpt,
+            archived,
         });
     }
     let next_cursor = has_more
         .then(|| items.last().map(|hit| hit.record.id))
         .flatten();
     Ok(SearchResult { items, next_cursor })
+}
+
+fn search_excerpt(body: &str, query: &str, normalized: &str) -> Option<String> {
+    const WINDOW: usize = 160;
+    for line in body.lines() {
+        let folded = normalize(line);
+        let Some(hit) = folded.find(normalized) else {
+            continue;
+        };
+        if line.chars().take(WINDOW + 1).count() <= WINDOW {
+            return Some(line.to_owned());
+        }
+        let (line, hit) = line
+            .find(query)
+            .map_or((folded.as_str(), hit), |offset| (line, offset));
+        let start = line[..hit]
+            .char_indices()
+            .rev()
+            .nth(39)
+            .map_or(0, |(index, _)| index);
+        let end = line[start..]
+            .char_indices()
+            .nth(WINDOW)
+            .map_or(line.len(), |(index, _)| start + index);
+        let mut excerpt = String::new();
+        if start > 0 {
+            excerpt.push('…');
+        }
+        excerpt.push_str(&line[start..end]);
+        if end < line.len() {
+            excerpt.push('…');
+        }
+        return Some(excerpt);
+    }
+    None
 }
