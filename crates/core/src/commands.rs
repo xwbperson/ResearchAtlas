@@ -451,6 +451,7 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                     "action": "restore", "id": record.id, "expect_revision": expected,
                     "descendants": payload.get("descendants").and_then(Value::as_bool).unwrap_or(false),
                     "parent_id": payload.get("parent_id"),
+                    "to_root": payload.get("to_root").cloned().unwrap_or(Value::Bool(false)),
                 }),
             };
             run_single(workspace, &payload, command)

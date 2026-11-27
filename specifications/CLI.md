@@ -43,6 +43,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 分类树批量移动先用 `category tree-move-preview --input`，在 JSON 的 `move` 中提供 `ids` 和 `parent_id`。如需指定顺序，可加 `anchor`，其中 `id` 为目标父级的同级参照，`side` 为 `before` 或 `after`。确认时用 `category tree-move-apply --input` 提交同一个 `move`，并传入预览返回的 `plan` 及 `expect_workspace_revision`。
 
+回收站恢复可用 `batch preview` 提交 `action: "restore"`、对象 ID、当前 `expect_revision` 及可选 `descendants`。默认使用原位置。传入 `parent_id` 可指定合法新上级，传入 `to_root: true` 可恢复分类或方向到工作区根目录，也可恢复附件文件夹到所属对象的附件根目录。确定选区后用 `batch apply` 传入预览返回的 `expect_workspace_revision`。
+
 `search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。
 
 `evaluation rank-changes` 使用 JSON 中的 `ids` 指定同层级研究对象。可用 `baseline` 选择返回的评分变更批次修订号，默认比较最近一次变更前与当前的名次。若需与比较页面保持同一数据状态，用 `expect_workspace_revision` 传入 `evaluation compare` 返回的工作区修订号。

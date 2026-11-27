@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Archive, ArrowLeftRight, FolderTree, History, RotateCcw, Trash2 } from "lucide-react";
-import { applyTrashPurge, errorText, itemType, label, previewTrashPurge, request,
-  type Item, type List, type TrashPurgePreview, type TreeEntry } from "./api";
+import { applyTrashPurge, errorCode, errorText, field, itemType, label, previewTrashPurge, request,
+  type BatchResult, type Item, type List, type TrashPurgePreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
+import { ancestorIds } from "./TreeOperations";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
 export interface BatchPreview { workspace_revision:number; changes:Change[] }
@@ -151,6 +152,30 @@ export function RecordHistory({token,record,onClose,onChanged}:{
   </Modal>;
 }
 
+interface RestoreLocation {
+  id:string;
+  title:string;
+}
+
+function hasRestoreLocation(item: Item) {
+  return item.kind === "category" || item.kind === "topic" || item.kind === "attachment_folder";
+}
+
+async function restoreLocations(token: string, item: Item): Promise<RestoreLocation[]> {
+  if (!hasRestoreLocation(item)) return [];
+  const folders = item.kind === "attachment_folder";
+  const records = folders
+    ? await request<Item[]>(token, "attachment folders", {owner_id:field(item,"owner_id")})
+    : (await request<TreeEntry[]>(token, "category tree", {include_archived:true})).map(({record})=>record);
+  const known = new Map(records.map(record=>[record.id,record]));
+  const role = item.kind === "topic" ? "direction" : "branch";
+  return records.filter(record=>record.id!==item.id && !record.deleted_at &&
+    (folders || (record.kind==="category" && record.fields.role===role))).map(record=>{
+    const path = ancestorIds(record.id,known).reverse().map(id=>known.get(id)).filter((parent): parent is Item=>!!parent);
+    return {id:record.id,title:[...path,record].map(label).join(" / ")+(record.archived_at?"（已归档）":"")};
+  }).sort((left,right)=>left.title.localeCompare(right.title,"zh-CN"));
+}
+
 export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>void;onChanged:()=>void}) {
   const [rows,setRows]=useState<Item[]>([]);
   const [cursor,setCursor]=useState<string|null>(null);
@@ -162,6 +187,13 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const [purge,setPurge]=useState<{preview:TrashPurgePreview;operation:string}|null>(null);
   const [confirmation,setConfirmation]=useState("");
   const [notice,setNotice]=useState("");
+  const [destination,setDestination]=useState("original");
+  const [originalParent,setOriginalParent]=useState<Item|null>(null);
+  const [locations,setLocations]=useState<RestoreLocation[]|null>(null);
+  const [locationsFailure,setLocationsFailure]=useState("");
+  const [locationAttempt,setLocationAttempt]=useState(0);
+  const [restorePlan,setRestorePlan]=useState<{preview:BatchPreview;mutation:Record<string,unknown>;operation:string}|null>(null);
+  const parentId = selected?.scope_id || (selected?.kind==="attachment_folder" ? field(selected,"owner_id") : null);
   useEffect(()=>{
     let active=true;
     void request<List<Item>>(token,"record list",{deleted_only:true,include_archived:true,limit:300}).then(result=>{
@@ -169,6 +201,22 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     }).catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
   },[token,version]);
+  useEffect(()=>{
+    setOriginalParent(null);setLocations(null);setLocationsFailure("");
+    if (!selected) return;
+    let active=true;
+    if (parentId) {
+      void request<Item>(token,"record get",{id:parentId}).then(parent=>{if(active)setOriginalParent(parent);}).catch(()=>{});
+    }
+    void restoreLocations(token,selected).then(result=>{if(active)setLocations(result);})
+      .catch(error=>{if(active)setLocationsFailure(errorText(error));});
+    return ()=>{active=false;};
+  },[token,selected,parentId,locationAttempt]);
+
+  function resetRestore() {
+    setRestorePlan(null);setFailure("");setNotice("");
+  }
+
   async function more(){
     if(!cursor)return;
     setBusy(true);
@@ -178,18 +226,39 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
       setRows(previous=>[...previous,...result.items]);setCursor(result.next_cursor);
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
-  async function restore(){
+  async function reviewRestore(){
     if(!selected)return;
     setBusy(true);setFailure("");
+    setRestorePlan(null);
     try{
-      await request(token,"batch apply",{operations:[{action:"restore",id:selected.id,expect_revision:selected.revision,descendants}]});
-      setSelected(null);setVersion(index=>index+1);setNotice("已恢复所选项目");onChanged();
+      const mutation={action:"restore",id:selected.id,expect_revision:selected.revision,descendants,
+        ...(destination==="root"?{to_root:true}:destination==="original"?{}:{parent_id:destination})};
+      const preview=await request<BatchPreview>(token,"batch preview",{operations:[mutation]});
+      setRestorePlan({preview,mutation,operation:crypto.randomUUID()});
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
+  }
+  async function confirmRestore(){
+    if(!restorePlan)return;
+    setBusy(true);setFailure("");
+    try{
+      const result=await request<BatchResult<Item[]>>(token,"batch apply",{
+        operation_id:restorePlan.operation,expect_workspace_revision:restorePlan.preview.workspace_revision,
+        operations:[restorePlan.mutation],
+      });
+      const restored=new Set((result.data.results[0]??[]).map(item=>item.id));
+      setRows(current=>current.filter(item=>!restored.has(item.id)));
+      setSelected(null);setDestination("original");setRestorePlan(null);
+      setVersion(index=>index+1);setNotice("已恢复所选项目");onChanged();
+    }catch(error){
+      setFailure(errorText(error));
+      if (["REVISION_CONFLICT","PLAN_STALE"].includes(errorCode(error))) setRestorePlan(null);
+    }finally{setBusy(false);}
   }
   async function reviewPurge() {
     if (!selected?.delete_batch_id) return;
     setBusy(true);
     setFailure("");
+    setRestorePlan(null);
     setConfirmation("");
     try {
       const preview = await previewTrashPurge(token, selected.delete_batch_id);
@@ -218,13 +287,31 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     {notice&&<p role="status">{notice}</p>}
     <div className="task-list">{ordered.map(item=><button type="button" key={item.id}
       className={"recent-row"+(selected?.id===item.id?" selected":"")} disabled={busy||!!purge}
-      onClick={()=>{setSelected(item);setFailure("");setNotice("");}}>
+      onClick={()=>{setSelected(item);setDestination("original");resetRestore();}}>
       <Trash2 size={16}/><span><strong>{label(item)}</strong><small>{itemType(item)} · {item.deleted_at?new Date(item.deleted_at).toLocaleString():""}</small></span>
     </button>)}</div>
     {!ordered.length&&<Empty icon={Trash2} title="回收站为空"/>}
     {cursor&&<Button disabled={busy||!!purge} onClick={()=>void more()}>加载更多</Button>}
-    {selected&&!purge&&<label className="check-field"><input type="checkbox" checked={descendants} disabled={busy} onChange={event=>setDescendants(event.target.checked)}/>
-      一并恢复同批下属项目</label>}
+    {selected&&!purge&&<>
+      <p className="muted">原位置 {originalParent ? label(originalParent)+(originalParent.deleted_at?"（已删除）":"")
+        : parentId ?? "工作区根目录"}{selected.delete_batch_id && ` · 删除批次 ${selected.delete_batch_id}`}</p>
+      {hasRestoreLocation(selected)&&<label>恢复位置<select value={destination} disabled={busy}
+        onChange={event=>{setDestination(event.target.value);resetRestore();}}>
+        <option value="original">原位置</option>
+        {selected.kind==="category"&&<option value="root">工作区根目录</option>}
+        {selected.kind==="attachment_folder"&&locations&&<option value="root">所属对象的附件根目录</option>}
+        {locations?.filter(location=>location.id!==selected.scope_id).map(location=>
+          <option value={location.id} key={location.id}>{location.title}</option>)}
+      </select></label>}
+      {hasRestoreLocation(selected) && locationsFailure && <div className="inline-actions">
+        <span role="alert" className="form-error">{locationsFailure}</span>
+        <Button disabled={busy} onClick={()=>setLocationAttempt(value=>value+1)}>重试读取恢复位置</Button>
+      </div>}
+      {hasRestoreLocation(selected) && !locations && !locationsFailure && <p role="status" className="muted">正在读取可选上级</p>}
+      <label className="check-field"><input type="checkbox" checked={descendants} disabled={busy}
+        onChange={event=>{setDescendants(event.target.checked);resetRestore();}}/>一并恢复同批下属项目</label>
+      {restorePlan && <Changes items={restorePlan.preview.changes}/>}
+    </>}
     {purge&&<section aria-label="永久清理预览">
       <h3>清理此批次的 {purge.preview.items.length} 个对象</h3>
       <p className="muted">删除批次 {purge.preview.batch_id}
@@ -256,7 +343,8 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
       </> : <>
         <Button onClick={onClose} disabled={busy}>关闭</Button>
         <Button onClick={()=>void reviewPurge()} disabled={!selected?.delete_batch_id||busy}>预览永久清理</Button>
-        <Button variant="primary" icon={RotateCcw} onClick={()=>void restore()} disabled={!selected||busy}>恢复所选项目</Button>
+        <Button icon={RotateCcw} onClick={()=>void reviewRestore()} disabled={!selected||busy}>预览恢复</Button>
+        {restorePlan&&<Button variant="primary" onClick={()=>void confirmRestore()} disabled={busy}>确认恢复</Button>}
       </>}
     </div>
   </Modal>;

@@ -184,6 +184,22 @@ try {
         @($archivedMatches.data.items | Where-Object { !$_.archived }).Count -ne 0) {
         throw '安装版归档分支搜索校验失败。'
     }
+    $archivedParent = Invoke-ResearchCli @('category','get','--id',$moveTarget)
+    $deleteBranch = @{operations=@(@{action='delete';id=$moveTarget;expect_revision=$archivedParent.data.revision;confirmed=$true})}
+    $deleteBranch.expect_workspace_revision = (Invoke-ResearchCli @('batch','preview') $deleteBranch).data.workspace_revision
+    $null = Invoke-ResearchCli @('batch','apply') $deleteBranch
+    $deletedDirection = Invoke-ResearchCli @('category','get','--id',$otherDirection)
+    $restoreMutation = @{action='restore';id=$otherDirection;expect_revision=$deletedDirection.data.revision;descendants=$true}
+    $restoreRequest = @{operations=@($restoreMutation)}
+    $null = Invoke-ResearchCli @('batch','preview') $restoreRequest 'INVALID_PARENT'
+    $restoreMutation.to_root = $true
+    $restoreRequest.expect_workspace_revision = (Invoke-ResearchCli @('batch','preview') $restoreRequest).data.workspace_revision
+    $null = Invoke-ResearchCli @('batch','apply') $restoreRequest
+    $restoredDirection = Invoke-ResearchCli @('category','get','--id',$otherDirection)
+    $deletedParent = Invoke-ResearchCli @('category','get','--id',$moveTarget)
+    if ($restoredDirection.data.scope_id -or $restoredDirection.data.deleted_at -or !$deletedParent.data.deleted_at) {
+        throw '安装版回收站异地恢复校验失败。'
+    }
 
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
@@ -239,6 +255,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     ImportHistoryVerified = $true
     UpdatePresetVerified = $true
     HistoryExportVerified = $true
+    RestoreLocationVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

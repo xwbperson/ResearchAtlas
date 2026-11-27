@@ -163,6 +163,127 @@ fn soft_delete(workspace: &Workspace, id: Uuid) {
 }
 
 #[test]
+fn a_deleted_branch_can_restore_to_root_after_its_former_parent_is_deleted() {
+    let (_root, ws) = setup();
+    let parent = Uuid::new_v4();
+    let branch = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":parent,"fields":{"role":"branch","title":"已删除的上级"}},
+        {"action":"create","kind":"category","id":branch,"fields":{"role":"branch","title":"恢复分支","parent_id":parent}},
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"分支方向","parent_id":branch}},
+        {"action":"create","kind":"topic","id":topic,"fields":{"title":"下属选题","direction_id":direction}}
+    ]})).unwrap();
+    soft_delete(&ws, parent);
+    let original = ws.record(branch).unwrap();
+    let restore = |id, to_root, parent_id| {
+        json!({"operations":[
+            {"action":"restore","id":id,"expect_revision":ws.record(id).unwrap().revision,
+             "parent_id":parent_id,"to_root":to_root,"descendants":true}
+        ]})
+    };
+    assert_eq!(
+        ws.preview_batch(restore(branch, false, None))
+            .unwrap_err()
+            .code,
+        "INVALID_PARENT"
+    );
+    assert_eq!(
+        ws.preview_batch(restore(branch, true, Some(parent)))
+            .unwrap_err()
+            .code,
+        "INVALID_INPUT"
+    );
+    assert_eq!(
+        ws.preview_batch(restore(topic, true, None))
+            .unwrap_err()
+            .code,
+        "INVALID_PARENT"
+    );
+    let mut request = restore(branch, true, None);
+    let preview = ws.preview_batch(request.clone()).unwrap();
+    assert_eq!(ws.record(branch).unwrap(), original);
+    assert!(
+        preview["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(topic))
+    );
+    request["expect_workspace_revision"] = preview["workspace_revision"].clone();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[
+            {"action":"create","kind":"category","fields":{"role":"branch","title":"并发编辑"}}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(
+        ws.apply_batch(Uuid::new_v4(), request).unwrap_err().code,
+        "PLAN_STALE"
+    );
+    assert_eq!(ws.record(branch).unwrap(), original);
+    let mut request = restore(branch, true, None);
+    request["expect_workspace_revision"] =
+        ws.preview_batch(request.clone()).unwrap()["workspace_revision"].clone();
+    let operation = Uuid::new_v4();
+    let result = ws.apply_batch(operation, request.clone()).unwrap();
+    assert_eq!(ws.apply_batch(operation, request).unwrap(), result);
+    assert!(ws.record(parent).unwrap().deleted_at.is_some());
+    assert_eq!(ws.record(branch).unwrap().scope_id, None);
+    assert!(ws.record(branch).unwrap().deleted_at.is_none());
+    assert_eq!(ws.record(direction).unwrap().scope_id, Some(branch));
+    assert_eq!(ws.record(topic).unwrap().scope_id, Some(direction));
+    assert!(ws.record(topic).unwrap().deleted_at.is_none());
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
+fn a_recoverable_attachment_folder_can_change_location_within_its_owner() {
+    let (_root, ws) = setup();
+    let owner = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let parent = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    let foreign = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":owner,"fields":{"role":"direction","title":"资料所属方向"}},
+        {"action":"create","kind":"category","id":other,"fields":{"role":"direction","title":"另一方向"}},
+        {"action":"create","kind":"attachment_folder","id":parent,"fields":{"title":"旧目录","owner_id":owner,"owner_type":"category"}},
+        {"action":"create","kind":"attachment_folder","id":child,"fields":{"title":"待恢复目录","owner_id":owner,"owner_type":"category","parent_folder_id":parent}},
+        {"action":"create","kind":"attachment_folder","id":foreign,"fields":{"title":"另一方向的目录","owner_id":other,"owner_type":"category"}}
+    ]})).unwrap();
+    soft_delete(&ws, parent);
+    let recover = |to_root, parent_id| {
+        json!({"operations":[
+            {"action":"restore","id":child,"expect_revision":ws.record(child).unwrap().revision,
+             "parent_id":parent_id,"to_root":to_root,"descendants":true}
+        ]})
+    };
+    assert_eq!(
+        ws.preview_batch(recover(false, Some(foreign)))
+            .unwrap_err()
+            .code,
+        "INVALID_PARENT"
+    );
+    assert_eq!(
+        ws.preview_batch(recover(false, None)).unwrap_err().code,
+        "INVALID_PARENT"
+    );
+    let mut request = recover(true, None);
+    request["expect_workspace_revision"] =
+        ws.preview_batch(request.clone()).unwrap()["workspace_revision"].clone();
+    ws.apply_batch(Uuid::new_v4(), request).unwrap();
+    let recovered = ws.record(child).unwrap();
+    assert_eq!(recovered.scope_id, None);
+    assert_eq!(recovered.fields["owner_id"], json!(owner));
+    assert!(recovered.deleted_at.is_none());
+    assert!(ws.record(parent).unwrap().deleted_at.is_some());
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn trash_purge_requires_confirmation_and_removes_only_the_reviewed_batch() {
     let (_root, ws) = setup();
     let parent = Uuid::new_v4();

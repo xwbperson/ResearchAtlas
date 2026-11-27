@@ -100,6 +100,8 @@ enum Mutation {
         descendants: bool,
         #[serde(default)]
         parent_id: Option<Uuid>,
+        #[serde(default)]
+        to_root: bool,
     },
 }
 
@@ -484,16 +486,23 @@ impl<'a> Editor<'a> {
         mut first: Record,
         descendants: bool,
         parent_id: Option<Uuid>,
+        to_root: bool,
     ) -> Result<Vec<Record>> {
         let Some(delete_batch) = first.delete_batch_id else {
             return Err(Error::new("INVALID_INPUT", "此对象未在回收站中"));
         };
-        if let Some(parent_id) = parent_id {
+        if to_root && parent_id.is_some() {
+            return Err(Error::new(
+                "INVALID_INPUT",
+                "恢复到根目录时不能同时指定上级",
+            ));
+        }
+        if to_root || parent_id.is_some() {
             let parent_field = match first.kind {
                 Kind::Category => "parent_id",
-                Kind::Topic => "direction_id",
+                Kind::Topic if !to_root => "direction_id",
                 Kind::AttachmentFolder => "parent_folder_id",
-                _ => return Err(Error::new("INVALID_INPUT", "该对象不能指定新上级")),
+                _ => return Err(Error::new("INVALID_PARENT", "该对象不能恢复到所选位置")),
             };
             first.fields.insert(parent_field.into(), json!(parent_id));
         }
@@ -813,9 +822,10 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     expect_revision,
                     descendants,
                     parent_id,
+                    to_root,
                 } => {
                     let record = editor.check_baseline(id, expect_revision)?;
-                    json!(editor.restore(record, descendants, parent_id)?)
+                    json!(editor.restore(record, descendants, parent_id, to_root)?)
                 }
             };
             Ok(value)
