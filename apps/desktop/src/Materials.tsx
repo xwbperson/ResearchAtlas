@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
-import { ArrowUpRight, Download, FileText, FolderOpen, Link2Off, Paperclip, Pencil, Plus, Save } from "lucide-react";
+import { ArrowUpRight, Download, FileText, FileUp, FolderOpen, History, Link2Off, Paperclip, Pencil, Plus, Save } from "lucide-react";
 import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, words, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
-import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, AttachmentUsageDialog, useAttachmentDropTarget } from "./AttachmentTools";
+import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, AttachmentUsageDialog, AttachmentVersionDialog, useAttachmentDropTarget } from "./AttachmentTools";
+import { RecordHistory } from "./RecordManagement";
 
 const Editor=lazy(()=>import("./Editor").then(module=>({default:module.Editor})));
 export const RESOURCE_TYPES=[
@@ -39,6 +40,8 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
   const [editRecord,setEditRecord]=useState(false);
   const [showLocation,setShowLocation]=useState(false);
   const [showUsage,setShowUsage]=useState(false);
+  const [showVersion,setShowVersion]=useState(false);
+  const [showHistory,setShowHistory]=useState(false);
   const [name,setName]=useState(link?field(link,"display_name_override"):"");
   const [purpose,setPurpose]=useState(link?field(link,"purpose"):"");
   const [note,setNote]=useState(link?field(link,"note"):"");
@@ -47,12 +50,14 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
   const [notice,setNotice]=useState("");
   const [failure,setFailure]=useState("");
   const [unlink,setUnlink]=useState(false);
+  const contentHash=field(record,"sha256");
   useEffect(()=>{
     let active=true;
+    setPreview(null);
     void request<Preview>(token,"attachment preview",{id:item.id}).then(asset=>{if(active)setPreview(asset);})
       .catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
-  },[item.id,token]);
+  },[contentHash,item.id,token]);
   useEffect(()=>{
     if(!folderOwner)return;
     let active=true;
@@ -86,13 +91,15 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
     {ownerPath&&<p className="muted">所属对象 · {ownerPath.join(" / ")}</p>}
     {preview?.format==="image"&&preview.data_url&&<img className="attachment-image" alt={label(item)} src={preview.data_url}/>}
     {preview?.format==="text"&&<pre className="attachment-text">{preview.text}</pre>}
-    {preview?.format==="pdf"&&<PdfReader key={token+item.id} token={token} id={item.id}/>}
+    {preview?.format==="pdf"&&<PdfReader key={token+item.id+contentHash} token={token} id={item.id}/>}
     <div className="page-actions attachment-preview-actions">
       {preview?.system_open&&<Button icon={ArrowUpRight} onClick={()=>void openAssociatedAttachment(token,item.id).catch(error=>setFailure(errorText(error)))}>
         {preview.format==="pdf"?"用系统程序打开 PDF":"用系统程序打开副本"}</Button>}
       {available&&<Button icon={FolderOpen} onClick={()=>setShowLocation(true)}>打开存储位置</Button>}
       <Button icon={Pencil} onClick={()=>setEditRecord(true)}>编辑附件资料</Button>
       <Button icon={Paperclip} onClick={()=>setShowUsage(true)}>查看引用</Button>
+      {available&&<Button icon={FileUp} onClick={()=>setShowVersion(true)}>导入新版本</Button>}
+      <Button icon={History} onClick={()=>setShowHistory(true)}>版本历史</Button>
     </div>
     {preview?.format==="pending"&&<Status state="pending">附件待补齐字节</Status>}
     {preview?.format==="fault"&&<Status state="warning">附件字节故障</Status>}
@@ -123,6 +130,15 @@ export function AttachmentPreview({token,item,link,folders,folderOwner,ownerPath
     {showLocation&&<AttachmentLocationDialog token={token} id={item.id} onClose={()=>setShowLocation(false)}/>}
     {showUsage&&<AttachmentUsageDialog token={token} item={record} onClose={()=>setShowUsage(false)}
       onDeleted={()=>{onChanged?.();onClose();}}/>}
+    {showVersion&&<AttachmentVersionDialog token={token} item={record} onClose={()=>setShowVersion(false)}
+      onSaved={saved=>{setRecord(saved);setShowVersion(false);setNotice("附件新版本已保存");onChanged?.();}}/>}
+    {showHistory&&<RecordHistory token={token} record={record} onClose={()=>setShowHistory(false)} onChanged={()=>{
+      onChanged?.();
+      void request<Item>(token,"record get",{id:item.id}).then(current=>{
+        if(current.deleted_at){onClose();return;}
+        setRecord(current);setNotice("附件已按历史记录恢复");
+      }).catch(error=>setFailure(errorText(error)));
+    }}/>}
   </Modal>;
 }
 

@@ -147,6 +147,9 @@ export function exportBibliography(token: string, format: BibliographyFormat, id
 export function chooseAttachments(token: string, owner: string, directory: boolean, folderId: string | null = null) {
   return invoke<BatchResult | null>("choose_attachments", { token, owner, directory, folderId });
 }
+export function chooseAttachmentVersion(token: string) {
+  return invoke<{ticket:string;name:string}|null>("choose_attachment_version", {token});
+}
 export function saveAttachment(token: string, attachment: string) {
   return invoke<boolean>("save_attachment", { token, attachment });
 }

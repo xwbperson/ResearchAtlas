@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { FolderPlus, Save, Trash2 } from "lucide-react";
-import { errorCode, errorText, field, label, request, revealAttachment, saveAttachmentLinks, setAttachmentDropTarget, words, type BatchResult, type Item } from "./api";
+import { FileUp, FolderPlus, Save, Trash2 } from "lucide-react";
+import { chooseAttachmentVersion, errorCode, errorText, field, label, request, revealAttachment, saveAttachmentLinks, setAttachmentDropTarget, words, type BatchResult, type Item } from "./api";
 import { Button, Modal } from "./components";
 import { ancestorIds } from "./TreeOperations";
 
@@ -109,6 +109,94 @@ function usageLabel(owner:UsageOwner){
   return owner.path.join(" / ")+(owner.in_trash?"（在回收站）":owner.archived?"（已归档）":"");
 }
 
+function AttachmentUses({usage}: {usage:AttachmentUsagePreview["attachment_usage"]}) {
+  const markdownCount=usage.markdown.reduce((count,row)=>count+row.lines.length,0);
+  return <>
+    <p role="status">{usage.structured.length+markdownCount} 处引用，含 {usage.structured.length} 处结构化关联和 {markdownCount} 处 Markdown 引用。</p>
+    {usage.structured.length>0&&<details open>
+      <summary>结构化关联</summary>
+      <ul className="task-list">{usage.structured.map(row=><li key={row.id}>
+        {usageLabel(row.owner)} · {row.name}{row.in_trash&&"（关联在回收站）"}
+      </li>)}</ul>
+    </details>}
+    {usage.markdown.length>0&&<details open>
+      <summary>Markdown 引用</summary>
+      <ul className="task-list">{usage.markdown.map(row=><li key={row.path}>
+        {usageLabel(row.owner)} · {row.draft?"草稿":"正文"} · 第 {row.lines.join("、")} 行
+      </li>)}</ul>
+    </details>}
+    {usage.warnings.length>0&&<details>
+      <summary>有 {usage.warnings.length} 处无法确认，请核对</summary>
+      <ul className="task-list">{usage.warnings.map((warning,index)=><li key={index}>
+        {warning.path}{warning.line&&` · 第 ${warning.line} 行`} · {warning.message}
+      </li>)}</ul>
+    </details>}
+  </>;
+}
+
+type VersionContent={name:string;size_bytes:number;sha256:string};
+type AttachmentVersionPreview={
+  plan:{incoming:VersionContent};current:Omit<VersionContent,"name">;current_name:string|null;
+  attachment_usage:AttachmentUsagePreview["attachment_usage"];
+};
+
+export function AttachmentVersionDialog({token,item,onClose,onSaved}: {
+  token:string;item:Item;onClose:()=>void;onSaved:(item:Item)=>void;
+}) {
+  const [selection,setSelection]=useState<{ticket:string;preview:AttachmentVersionPreview;operationId:string}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState("");
+  const close=()=>{if(!busy)onClose();};
+  async function choose(){
+    setBusy(true);setFailure("");
+    try{
+      const source=await chooseAttachmentVersion(token);
+      if(!source)return;
+      setSelection(null);
+      const preview=await request<AttachmentVersionPreview>(token,"attachment version-preview",{id:item.id,ticket:source.ticket});
+      setSelection({ticket:source.ticket,preview,operationId:crypto.randomUUID()});
+    }catch(error){setFailure(errorText(error));}
+    finally{setBusy(false);}
+  }
+  async function apply(){
+    if(!selection||busy)return;
+    setBusy(true);setFailure("");
+    try{
+      const result=await request<{data:{record:Item}}>(token,"attachment version-apply",{
+        ticket:selection.ticket,plan:selection.preview.plan,operation_id:selection.operationId,confirmed:true,
+      });
+      onSaved(result.data.record);
+    }catch(error){
+      if(["PLAN_STALE","ASSET_HASH_MISMATCH","FILE_CHANGED","BODY_CONFLICT","FILE_MISSING","ASSET_UNAVAILABLE","ASSET_FAULT"]
+        .includes(errorCode(error)))setSelection(null);
+      setFailure(errorText(error));
+    }finally{setBusy(false);}
+  }
+  const preview=selection?.preview;
+  return <Modal title={"导入新版本 · "+label(item)} wide onClose={close}>
+    <p className="muted">现有关联及正文引用将使用新内容。旧内容可通过版本历史恢复。</p>
+    {preview&&<>
+      <div className="form-columns">
+        {[{title:"当前文件",name:preview.current_name??label(item),...preview.current},
+          {title:"新版本文件",...preview.plan.incoming}].map(file=><div key={file.title}>
+          <h3>{file.title}</h3><dl className="attachment-metadata">
+            <div><dt>文件名</dt><dd>{file.name}</dd></div>
+            <div><dt>大小</dt><dd>{file.size_bytes.toLocaleString()} 字节</dd></div>
+            <div><dt>SHA-256</dt><dd>{file.sha256}</dd></div>
+          </dl>
+        </div>)}
+      </div>
+      <AttachmentUses usage={preview.attachment_usage}/>
+    </>}
+    {busy&&!preview&&<p className="muted" role="status">正在选择文件或扫描引用</p>}
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    <div className="modal-actions"><Button onClick={close} disabled={busy}>关闭</Button>
+      <Button icon={FileUp} onClick={()=>void choose()} disabled={busy}>{preview?"重新选择文件":"选择新版本文件"}</Button>
+      {preview&&<Button variant="primary" onClick={()=>void apply()} disabled={busy}>确认导入新版本</Button>}
+    </div>
+  </Modal>;
+}
+
 export function AttachmentUsageDialog({token,item,onClose,onDeleted}: {
   token:string;item:Item;onClose:()=>void;onDeleted:()=>void;
 }) {
@@ -142,29 +230,10 @@ export function AttachmentUsageDialog({token,item,onClose,onDeleted}: {
   }
 
   const usage=plan?.preview.attachment_usage;
-  const markdownCount=usage?.markdown.reduce((count,row)=>count+row.lines.length,0)??0;
   const close=()=>{if(!busy)onClose();};
   return <Modal title={"附件引用 · "+label(item)} wide onClose={close}>
     {usage?<>
-      <p role="status">{usage.structured.length+markdownCount} 处引用，含 {usage.structured.length} 处结构化关联和 {markdownCount} 处 Markdown 引用。</p>
-      {usage.structured.length>0&&<details open>
-        <summary>结构化关联</summary>
-        <ul className="task-list">{usage.structured.map(row=><li key={row.id}>
-          {usageLabel(row.owner)} · {row.name}{row.in_trash&&"（关联在回收站）"}
-        </li>)}</ul>
-      </details>}
-      {usage.markdown.length>0&&<details open>
-        <summary>Markdown 引用</summary>
-        <ul className="task-list">{usage.markdown.map(row=><li key={row.path}>
-          {usageLabel(row.owner)} · {row.draft?"草稿":"正文"} · 第 {row.lines.join("、")} 行
-        </li>)}</ul>
-      </details>}
-      {usage.warnings.length>0&&<details>
-        <summary>有 {usage.warnings.length} 处无法确认，请核对</summary>
-        <ul className="task-list">{usage.warnings.map((warning,index)=><li key={index}>
-          {warning.path}{warning.line&&` · 第 ${warning.line} 行`} · {warning.message}
-        </li>)}</ul>
-      </details>}
+      <AttachmentUses usage={usage}/>
       <p className="muted">移到回收站后，这个附件将暂时无法访问。文件字节保留在工作区，恢复后可通过现有引用继续访问。</p>
     </>:!failure&&<p className="muted" role="status">正在扫描关联、正文和草稿</p>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}

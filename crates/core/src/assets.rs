@@ -416,6 +416,21 @@ impl Workspace {
         })
     }
 
+    pub fn attachment_export_filename(&self, id: Uuid) -> Result<String> {
+        self.read(|db, _| {
+            let record = require_record(db, id)?;
+            ensure_active(&record)?;
+            if record.kind != Kind::Attachment {
+                return Err(Error::new("INVALID_INPUT", "请选择附件记录"));
+            }
+            Ok(attachment_export_name(
+                &record,
+                record.title(),
+                &mut HashSet::new(),
+            ))
+        })
+    }
+
     pub fn export_attachment_links(
         &self,
         owner: Uuid,
@@ -456,7 +471,12 @@ impl Workspace {
                             json!({"attachment_id":record.id,"availability":asset.availability}),
                         ));
                 }
-                let name = attachment_export_name(&record, &link, &mut names);
+                let display = link
+                    .fields
+                    .get("display_name_override")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| record.title());
+                let name = attachment_export_name(&record, display, &mut names);
                 let entry = BundleEntry::file(
                     name,
                     self.resolve(&asset.relative_path)?,
@@ -474,12 +494,7 @@ impl Workspace {
     }
 }
 
-fn attachment_export_name(record: &Record, link: &Record, used: &mut HashSet<String>) -> String {
-    let title = link
-        .fields
-        .get("display_name_override")
-        .and_then(Value::as_str)
-        .unwrap_or(record.title());
+fn attachment_export_name(record: &Record, title: &str, used: &mut HashSet<String>) -> String {
     let ext = record
         .fields
         .get("extension")
@@ -568,7 +583,7 @@ fn add_file(
     Ok(record)
 }
 
-fn filename(path: &Path) -> Result<&str> {
+pub(crate) fn filename(path: &Path) -> Result<&str> {
     path.file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.trim().is_empty())

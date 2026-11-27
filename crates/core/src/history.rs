@@ -283,6 +283,18 @@ fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
     for entry in entries {
         let mut current = require_record(editor.db, entry.after.id)?;
         if let Some(mut before) = entry.before {
+            if before.kind == Kind::Attachment
+                && before.fields.get("sha256") != current.fields.get("sha256")
+            {
+                let asset =
+                    crate::assets::info_for_attachment(editor.workspace, editor.db, &before)?;
+                if asset.availability != "available" {
+                    return Err(Error::new("UNDO_CONFLICT", "旧版本附件字节当前不可用"));
+                }
+                editor
+                    .files
+                    .observe(asset.relative_path, Some(asset.sha256));
+            }
             if before.body_hash != current.body_hash {
                 let path = current
                     .body_path

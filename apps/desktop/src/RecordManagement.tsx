@@ -141,6 +141,11 @@ export function RecordHistory({token,record,onClose,onChanged}:{
     {entry&&<div className="output-result">
       <h3>{entry.before?"修订 "+entry.before.revision+" → "+entry.after.revision:"新建对象"}</h3>
       {changes.length>0&&<p className="muted">变更字段 {changes.map(([key])=>key).join("、")}</p>}
+      {entry.before?.kind==="attachment"&&field(entry.before,"sha256")!==field(entry.after,"sha256")&&
+        <dl className="attachment-metadata">
+          <div><dt>旧版本 SHA-256</dt><dd>{field(entry.before,"sha256")}</dd></div>
+          <div><dt>新版本 SHA-256</dt><dd>{field(entry.after,"sha256")}</dd></div>
+        </dl>}
       {beforeBody!==null&&<textarea className="prompt-preview" readOnly aria-label="旧正文" value={beforeBody}/>}
     </div>}
     {preview&&<Changes items={preview.changes}/>}

@@ -4,6 +4,7 @@ mod archive;
 mod asset_reclaim;
 mod assets;
 mod attachment_usage;
+mod attachment_version;
 mod backup;
 mod batch;
 mod bibliography;

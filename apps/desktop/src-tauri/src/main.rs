@@ -510,6 +510,8 @@ async fn research_request(
             | "import apply"
             | "reference bibliography-preview"
             | "reference bibliography-import"
+            | "attachment version-preview"
+            | "attachment version-apply"
     ) {
         let ticket = payload
             .get("ticket")
@@ -963,6 +965,27 @@ async fn choose_bibliography(app: AppHandle, token: Uuid) -> Result<Option<Impor
     .await
 }
 
+#[tauri::command]
+async fn choose_attachment_version(app: AppHandle, token: Uuid) -> Result<Option<ImportSource>> {
+    worker(move || {
+        let state = app.state::<Session>();
+        state.selected(token)?;
+        let Some(selection) = app
+            .dialog()
+            .file()
+            .set_title("选择附件的新版本文件")
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = selection
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地附件文件"))?;
+        grant_import_source(&state, token, path).map(Some)
+    })
+    .await
+}
+
 fn grant_import_source(state: &Session, token: Uuid, path: PathBuf) -> Result<ImportSource> {
     let ticket = Uuid::new_v4();
     let name = path
@@ -1028,14 +1051,7 @@ async fn save_attachment(app: AppHandle, token: Uuid, attachment: Uuid) -> Resul
     worker(move || {
         let session = app.state::<Session>();
         let workspace = session.selected(token)?;
-        let record = workspace.record(attachment)?;
-        if record.kind != research_core::Kind::Attachment {
-            return Err(Error::new("INVALID_INPUT", "请选择附件记录"));
-        }
-        let name = Path::new(record.title())
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("科研附件");
+        let name = workspace.attachment_export_filename(attachment)?;
         let Some(selection) = app
             .dialog()
             .file()
@@ -1415,6 +1431,7 @@ fn main() {
             export_bibliography,
             list_export_history,
             choose_attachments,
+            choose_attachment_version,
             save_attachment,
             save_attachment_links,
             export_research,

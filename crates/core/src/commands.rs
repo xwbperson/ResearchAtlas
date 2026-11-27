@@ -173,6 +173,14 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             "path": workspace.verified_attachment_location(id(&payload,"id")?)?,
         })),
         ("attachment", "references") => workspace.attachment_references(id(&payload, "id")?),
+        ("attachment", "version-preview") => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请选择新版本文件"))?;
+            workspace.preview_attachment_version(id(&payload, "id")?, std::path::Path::new(path))
+        }
+        ("attachment", "version-apply") => workspace.apply_attachment_version(decode(payload)?),
         ("attachment", "reclaim-preview") => workspace.preview_asset_reclaim(),
         ("attachment", "reclaim-apply") => workspace.reclaim_assets(decode(payload)?),
         ("attachment", "folders") => Ok(json!(

@@ -592,6 +592,137 @@ fn attachment_removal_reviews_live_markdown_and_keeps_shared_uses_recoverable() 
 }
 
 #[test]
+fn attachment_version_updates_shared_references_and_can_restore_verified_old_bytes() {
+    use research_core::AttachmentAdd;
+    use std::fs;
+
+    let (root, ws) = setup();
+    let [first, second, shared] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":first,"kind":"category","fields":{"title":"附件方向甲","role":"direction"}},
+        {"action":"create","id":second,"kind":"category","fields":{"title":"附件方向乙","role":"direction"}}
+    ]})).unwrap();
+    let old = root.path().join("初版.txt");
+    let new = root.path().join("实验数据.csv");
+    fs::write(&old, b"original bytes").unwrap();
+    fs::write(&new, b"key,value\nresult,5").unwrap();
+    let attach = |path: &std::path::Path, owner| -> Uuid {
+        let receipt = ws
+            .add_attachments(
+                Uuid::new_v4(),
+                AttachmentAdd {
+                    paths: vec![path.to_path_buf()],
+                    owner_id: owner,
+                    expect_revision: None,
+                    folder_id: None,
+                },
+            )
+            .unwrap();
+        serde_json::from_value(receipt["data"]["results"][0]["id"].clone()).unwrap()
+    };
+    let id = attach(&old, Some(first));
+    let other_asset = attach(&old, None);
+    let already_available = attach(&new, None);
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"relation","id":shared,"fields":{"from_id":second,"from_type":"category",
+            "to_id":id,"to_type":"attachment","relation_type":"attachment_link","display_name_override":"方向乙自己的名称","purpose":"证据"}}
+    ]})).unwrap();
+    let relation = ws.record(shared).unwrap();
+    let original = ws.record(id).unwrap();
+    let original_path = ws.verified_attachment_location(id).unwrap();
+    let shared_new_path = ws.verified_attachment_location(already_available).unwrap();
+    assert_eq!(
+        dispatch(
+            &ws,
+            "attachment version-preview",
+            json!({"id":id,"path":old})
+        )
+        .unwrap_err()
+        .code,
+        "ATTACHMENT_UNCHANGED"
+    );
+    let preview = || {
+        dispatch(
+            &ws,
+            "attachment version-preview",
+            json!({"id":id,"path":new}),
+        )
+        .unwrap()
+    };
+    let first_plan = preview();
+    assert_eq!(
+        first_plan["attachment_usage"]["structured"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(first_plan["plan"]["incoming"]["name"], "实验数据.csv");
+    let operation = Uuid::new_v4();
+    let mut apply =
+        json!({"operation_id":operation,"path":new,"confirmed":false,"plan":first_plan["plan"]});
+    assert_eq!(
+        dispatch(&ws, "attachment version-apply", apply.clone())
+            .unwrap_err()
+            .code,
+        "CONFIRMATION_REQUIRED"
+    );
+    apply["confirmed"] = json!(true);
+    fs::write(&new, b"changed after preview").unwrap();
+    assert_eq!(
+        dispatch(&ws, "attachment version-apply", apply.clone())
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    assert_eq!(ws.record(id).unwrap().revision, original.revision);
+    fs::write(&new, b"key,value\nresult,5").unwrap();
+    let applied = dispatch(&ws, "attachment version-apply", apply.clone()).unwrap();
+    assert_eq!(
+        dispatch(&ws, "attachment version-apply", apply).unwrap(),
+        applied
+    );
+    assert_eq!(
+        ws.verified_attachment_location(id).unwrap(),
+        shared_new_path
+    );
+    assert_eq!(
+        ws.verified_attachment_location(other_asset).unwrap(),
+        original_path
+    );
+    assert_eq!(
+        ws.record(id).unwrap().fields["display_name"],
+        original.fields["display_name"]
+    );
+    assert_eq!(ws.record(id).unwrap().fields["extension"], "csv");
+    assert_eq!(ws.attachment_export_filename(id).unwrap(), "初版.txt.csv");
+    assert_eq!(ws.record(shared).unwrap().fields, relation.fields);
+    assert_eq!(ws.record(shared).unwrap().revision, relation.revision);
+    let saved = root.path().join("另存.csv");
+    ws.export_attachment(id, &saved).unwrap();
+    assert_eq!(fs::read(saved).unwrap(), fs::read(&new).unwrap());
+
+    fs::write(&original_path, b"damaged old bytes").unwrap();
+    assert_eq!(
+        ws.preview_undo(operation).unwrap_err().code,
+        "UNDO_CONFLICT"
+    );
+    fs::write(&original_path, b"original bytes").unwrap();
+    let undo = ws.preview_undo(operation).unwrap();
+    ws.apply_undo(
+        Uuid::new_v4(),
+        operation,
+        undo["workspace_revision"].as_i64().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(ws.verified_attachment_location(id).unwrap(), original_path);
+    assert_eq!(ws.record(id).unwrap().fields, original.fields);
+    assert!(shared_new_path.is_file());
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn asset_reclamation_only_releases_reviewed_orphans_and_keeps_backups_independent() {
     use research_core::AttachmentAdd;
     use std::fs;

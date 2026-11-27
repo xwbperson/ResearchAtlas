@@ -112,6 +112,8 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "folders",
             "location",
             "references",
+            "version-preview",
+            "version-apply",
             "delete",
             "restore",
             "reclaim-preview",

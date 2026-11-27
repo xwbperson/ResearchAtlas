@@ -382,6 +382,32 @@ try {
         throw '安装版附件空间清理结果与预览或共享保护不符。'
     }
 
+    $nextVersion = Join-Path $root '共享附件新版本.csv'
+    Set-Content -LiteralPath $nextVersion -Value @('名称,数量','合成数据,2') -Encoding utf8NoBOM
+    $versionPreview = (Invoke-ResearchCli @('attachment','version-preview','--id',$storedId) @{path=$nextVersion}).data
+    if ($versionPreview.attachment_usage.structured.Count -ne 2 -or
+        $versionPreview.attachment_usage.markdown.Count -ne 1 -or
+        $versionPreview.plan.incoming.extension -ne 'csv') {
+        throw '安装版的新版本预览缺少共享关联、正文引用或文件类型。'
+    }
+    $versionResult = (Invoke-ResearchCli @('attachment','version-apply') @{
+        path=$nextVersion;plan=$versionPreview.plan;confirmed=$true
+    }).data
+    $newStorage = (Invoke-ResearchCli @('attachment','location','--id',$storedId)).data.path
+    $versionLink = (Invoke-ResearchCli @('relation','get','--id',$summaryLink)).data
+    if ($versionResult.data.record.id -ne $storedId -or $newStorage -eq $storedPath -or
+        [IO.File]::ReadAllText($newStorage) -ne [IO.File]::ReadAllText($nextVersion) -or
+        ![IO.File]::Exists($storedPath) -or $versionLink.fields.display_name_override -ne '选题内的共享附件') {
+        throw '安装版替换附件后的共享关联或字节校验失败。'
+    }
+    $undoVersion = (Invoke-ResearchCli @('history','preview-undo','--batch-id',$versionResult.operation_id)).data
+    $null = Invoke-ResearchCli @('history','undo','--batch-id',$versionResult.operation_id) @{
+        expect_workspace_revision=$undoVersion.workspace_revision;confirmed=$true
+    }
+    if ((Invoke-ResearchCli @('attachment','location','--id',$storedId)).data.path -ne $storedPath) {
+        throw '安装版附件版本撤销未恢复原始路径。'
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -445,6 +471,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     ResourceDetailsVerified = $true
     AttachmentUsageVerified = $true
     AssetReclamationVerified = $true
+    AttachmentVersionVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true
