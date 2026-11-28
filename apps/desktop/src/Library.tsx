@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownRight, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
 import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
@@ -10,9 +10,11 @@ import { RecordHistory, RecordManagement } from "./RecordManagement";
 import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog, RESOURCE_TYPES, resourceType } from "./Materials";
 import { AttachmentDirectoryExportDialog, AttachmentFolderDialog, useAttachmentDropTarget } from "./AttachmentTools";
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
-import { ImportantTopics, ResearchChildren, ResearchSnapshot, useResearchOverview } from "./ResearchOverview";
+import { ImportantTopics, ResearchChildren, ResearchSnapshot, useResearchOverview, type ChildListMemory } from "./ResearchOverview";
 import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
 import { TreeMoveDialog, TreeRenameDialog, type TreeDestination } from "./TreeOperations";
+import { ImportDialog } from "./ImportDialog";
+import { ExportDialog } from "./WorkspaceTools";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 export type CreateKind = "branch" | "direction" | "topic";
@@ -41,6 +43,9 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   const [pendingMove,setPendingMove]=useState<{items:Item[];destination?:TreeDestination}|null>(null);
   const [pendingRename,setPendingRename]=useState<Item|null>(null);
   const [pendingManagement,setPendingManagement]=useState<Item|null>(null);
+  const [importTarget, setImportTarget] = useState<string | null>(null);
+  const [exportRoots, setExportRoots] = useState<string[] | null>(null);
+  const [childViews] = useState(() => new Map<string, ChildListMemory>());
   const {width,separator}=useTreeWidth(workspaceId);
   const active = tree.find(({ record }) => record.id === selected)?.record;
   async function afterDraft(action:()=>void|Promise<void>) {
@@ -59,8 +64,11 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       aria-valuemin={170} aria-valuemax={470} aria-valuenow={width??(window.innerWidth<=1150?193:240)}
       {...separator}/>
     <section className="work-area">
-      {active ? <Detail key={active.id} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
+      {active ? <Detail key={active.id + ":" + field(active, "role")} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
         guard={guard} archived={archived} onSelect={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError}
+        childViews={childViews}
+        onImport={item=>void afterDraft(()=>setImportTarget(item.id))}
+        onExport={items=>void afterDraft(()=>setExportRoots(items.map(item=>item.id)))}
         onMove={items=>void afterDraft(()=>setPendingMove({items}))}
         onCreate={(kind) => setCreate({ kind, parent: active })} />
         : <Empty icon={Compass} title="选择一个分类、方向或选题"
@@ -77,17 +85,28 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
     {pendingRename&&<TreeRenameDialog token={token} item={pendingRename} onClose={()=>setPendingRename(null)} onChanged={onChanged}/>}
     {pendingManagement&&<RecordManagement token={token} item={pendingManagement} tree={tree}
       onClose={()=>setPendingManagement(null)} onChanged={onChanged}/>}
+    {importTarget && <ImportDialog token={token} tree={tree} initialParent={importTarget}
+      onClose={()=>setImportTarget(null)} onChanged={onChanged}/>}
+    {exportRoots && <ExportDialog token={token} workspaceId={workspaceId} tree={tree} initialRoots={exportRoots}
+      onClose={()=>setExportRoots(null)}/>}
   </div>;
 }
 
-function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect, onVisit, onChanged, onError, onMove, onCreate }: {
+function Detail({ token, item, tree, sectionId, epoch, guard, archived, childViews, onSelect, onVisit, onChanged, onError,
+  onMove, onCreate, onImport, onExport }: {
   token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard; archived:boolean;
   onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
   onVisit: (item: Item) => void;
   onMove: (items:Item[])=>void;
   onCreate: (kind: CreateKind) => void;
+  childViews: Map<string, ChildListMemory>;
+  onImport: (item: Item) => void;
+  onExport: (items: Item[]) => void;
 }) {
-  const [tab, setTab] = useState<DetailTab>(sectionId ? "content" : "overview");
+  const childViewKey = item.id + ":" + field(item, "role");
+  const [childMemory] = useState<ChildListMemory>(() => childViews.get(childViewKey) ?? {});
+  const [tab, setTab] = useState<DetailTab>(sectionId ? "content" : childMemory.resume ? "children" : "overview");
+  const detailBody = useRef<HTMLDivElement>(null);
   const [jumpSection,setJumpSection]=useState(sectionId);
   const [edit, setEdit] = useState(false);
   const [prompt, setPrompt] = useState(false);
@@ -116,6 +135,17 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
   }, [item.scope_id, tree]);
 
   useEffect(() => { if (sectionId) {setJumpSection(sectionId);setTab("content");} }, [sectionId]);
+
+  useLayoutEffect(() => {
+    if (item.kind === "category") {
+      childMemory.resume = tab === "children";
+      childViews.set(childViewKey, childMemory);
+    }
+    if (tab !== "children") {
+      const viewport = detailBody.current?.closest<HTMLElement>(".work-area");
+      if (viewport) viewport.scrollTop = 0;
+    }
+  }, [item.kind, childMemory, childViewKey, childViews, tab]);
 
   async function changeTab(next: DetailTab) {
     if (next === tab || (guard.current && !await guard.current())) return;
@@ -165,7 +195,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
       {tabs.map(value => <button type="button" key={value} aria-current={value === tab ? "page" : undefined}
         onClick={() => void changeTab(value)}>{value === "children" && branch ? "子分类" : TAB_NAMES[value]}</button>)}
     </nav>
-    <div className="detail-body">
+    <div className="detail-body" ref={detailBody}>
       {tab === "overview" && <div className="overview">
         <section className="overview-text"><h2>研究概述</h2><p>{field(item, "summary") || "尚未填写简介。"}</p></section>
         <ResearchSnapshot item={item} branch={branch} children={directChildren} {...overview}
@@ -178,8 +208,10 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
       </div>}
       {tab === "content" && <Sections token={token} owner={item} chosen={jumpSection} epoch={epoch}
         guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
-      {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} data={overview.data}
-        onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}/>}
+      {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} tree={tree} data={overview.data}
+        loading={!overview.data&&!overview.failure} memory={childMemory}
+        onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}
+        onImport={()=>onImport(item)} onExport={onExport}/>}
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
         guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}

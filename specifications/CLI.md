@@ -21,7 +21,7 @@
 
 在 PowerShell 中用 --input 传入 UTF-8 JSON 文件。--input - 从标准输入读取 JSON。批处理命令使用对象 ID 和修订号。首次登记资源说明需要显式传入空散列。
 
-`workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。默认排除归档子项。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
+`workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。方向概览还返回各直属选题的当前评分、维度原始值和各自直接关联的文献数量。默认排除归档子项。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 
 ```powershell
 $cli = 'C:\路径\到\research-cli.exe'

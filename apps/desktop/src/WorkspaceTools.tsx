@@ -60,13 +60,14 @@ interface ExportPreset {
   incremental?: boolean;
 }
 
-export function ExportDialog({token, workspaceId, item, tree, onClose}: {
-  token: string; workspaceId: string; item?: { id: string; name: string }; tree: TreeEntry[]; onClose: () => void;
+export function ExportDialog({token, workspaceId, item, tree, initialRoots, onClose}: {
+  token: string; workspaceId: string; item?: { id: string; name: string }; tree: TreeEntry[];
+  initialRoots?: string[]; onClose: () => void;
 }) {
   const [format, setFormat] = useState<ExportFormat>("zip");
   const [flags, setFlags] = useState(DEFAULT_EXPORT_FLAGS);
-  const [range, setRange] = useState<ExportRange>(item ? "selected" : "workspace");
-  const [roots, setRoots] = useState<string[]>([]);
+  const [range, setRange] = useState<ExportRange>(initialRoots?.length ? "multiple" : item ? "selected" : "workspace");
+  const [roots, setRoots] = useState<string[]>(initialRoots ?? []);
   const [query, setQuery] = useState("");
   const [limits, setLimits] = useState(DEFAULT_PACKAGE_LIMITS);
   const [directory, setDirectory] = useState("科研数据包");
@@ -134,8 +135,8 @@ export function ExportDialog({token, workspaceId, item, tree, onClose}: {
       if (!preset) return;
       const update = "incremental" in preset;
       if (incremental !== update) {
-        setRange(update ? "multiple" : item ? "selected" : "workspace");
-        setRoots([]); setQuery(""); setDirectory(update ? "AI 增量更新包" : "科研数据包");
+        setRange(update || initialRoots?.length ? "multiple" : item ? "selected" : "workspace");
+        setRoots(update ? [] : initialRoots ?? []); setQuery(""); setDirectory(update ? "AI 增量更新包" : "科研数据包");
       }
       setIncremental(update);
       setFormat(preset.format); setFlags(preset.flags); setFailure(""); invalidate();

@@ -1,4 +1,4 @@
-import { field, label, words, type TreeEntry } from "./api";
+import { decisionStatus, field, label, researchStatus, words, type TreeEntry } from "./api";
 import type { EvaluationOverview } from "./Evaluation";
 
 export interface EvaluationFilters {
@@ -17,6 +17,9 @@ export interface EvaluationFilters {
   includeArchived: boolean;
   order: string;
 }
+
+const statusOrder = Object.keys(researchStatus);
+const decisionOrder = Object.keys(decisionStatus);
 
 export function filterEvaluations(tree: TreeEntry[], overview: EvaluationOverview[], filters: EvaluationFilters) {
   const evaluations = new Map(overview.map(row => [row.id, row]));
@@ -62,7 +65,10 @@ export function filterEvaluations(tree: TreeEntry[], overview: EvaluationOvervie
     if (filters.order === "manual") return 0;
     const score = (row: typeof left) => row.evaluation?.summary.score ?? -1;
     const order = filters.order === "score" && comparable ? score(right) - score(left)
-      : filters.order === "updated" ? right.record.updated_at.localeCompare(left.record.updated_at) : 0;
+      : filters.order === "updated" ? right.record.updated_at.localeCompare(left.record.updated_at)
+      : filters.order === "status" ? statusOrder.indexOf(field(left.record, "research_status")) - statusOrder.indexOf(field(right.record, "research_status"))
+      : filters.order === "decision" ? decisionOrder.indexOf(field(left.record, "decision_status")) - decisionOrder.indexOf(field(right.record, "decision_status"))
+      : 0;
     return order || label(left.record).localeCompare(label(right.record), "zh-CN");
   });
   return { rows, templates, comparable, invalidRange };

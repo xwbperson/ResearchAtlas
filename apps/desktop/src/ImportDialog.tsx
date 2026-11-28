@@ -17,12 +17,28 @@ type PackageDetails = {
 type ImportOutcome = {record_key: string; kind: string; action: string; differences: string[]; selectable_fields: string[]};
 type Preview = { plan: string; report: {intent: string; records: ImportOutcome[]; omitted: unknown[]; asset_changes: string[]; inferred_links: unknown[]; additional_changes: unknown[]} };
 type TemplateMapping = {id: string; version: number};
+function mountRole(details: PackageDetails): "direction" | "branch" | null {
+  const {package_type, roots} = details.manifest;
+  if (package_type === "topic") return "direction";
+  if (package_type === "direction" && roots.some(root => "id" in root && !details.records.some(row=>row.id===root.id))) {
+    return "direction";
+  }
+  if (package_type === "selection") {
+    const byKey = new Map(details.records.map(row=>[row.key,row]));
+    const byId = new Map(details.records.filter(row=>row.id).map(row=>[row.id,row]));
+    const kinds = new Set(roots.map(root=>("local" in root ? byKey.get(root.local) : byId.get(root.id))?.kind));
+    if (kinds.has("topic")) return kinds.has("category") || kinds.has(undefined) ? null : "direction";
+  }
+  return package_type === "update" ? null : "branch";
+}
+
 export const OUTCOMES: Record<string, string> = {
   create: "新增", reuse: "保留并复用本地记录", update: "更新", merge: "快照合并", already_applied: "已导入", skip: "跳过",
 };
 
-export function ImportDialog({token, tree, expectedTaskId, onClose, onChanged}: {
-  token: string; tree: TreeEntry[]; expectedTaskId?: string; onClose: () => void; onChanged: () => void;
+export function ImportDialog({token, tree, expectedTaskId, initialParent, onClose, onChanged}: {
+  token: string; tree: TreeEntry[]; expectedTaskId?: string; initialParent?: string;
+  onClose: () => void; onChanged: () => void;
 }) {
   const [source, setSource] = useState<Source | null>(null);
   const [details, setDetails] = useState<PackageDetails | null>(null);
@@ -56,9 +72,10 @@ export function ImportDialog({token, tree, expectedTaskId, onClose, onChanged}: 
   const type = details?.manifest.package_type;
   const sourceTask = Boolean(details?.manifest.source.task_id);
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
-  const topicScope = type === "topic" || (type === "direction" && externalRoots.length > 0);
+  const parentRole = details && mountRole(details);
+  const topicScope = parentRole === "direction";
   const allPlaces = tree.filter(({ record }) => record.kind === "category");
-  const candidates = allPlaces.filter(({record}) => record.fields.role === (topicScope ? "direction" : "branch"));
+  const candidates = allPlaces.filter(({record}) => record.fields.role === parentRole);
   const returning = sourceTask && !portable;
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
   const clearChoices = scopeRows.filter(record => record.operation === "snapshot" && record.current_evaluation_state === "clear").length;
@@ -78,6 +95,12 @@ export function ImportDialog({token, tree, expectedTaskId, onClose, onChanged}: 
       const result = await request<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits });
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
+      }
+      if (initialParent && result.manifest.package_type !== "workspace_exchange") {
+        const role = mountRole(result);
+        if (allPlaces.some(({record})=>record.id===initialParent && record.fields.role===role)) {
+          setParent(initialParent);
+        }
       }
       setDetails(result);
       if (result.manifest.source.task_id) {
@@ -155,7 +178,7 @@ export function ImportDialog({token, tree, expectedTaskId, onClose, onChanged}: 
   }
 
   const shown = summary ?? ready?.plan.report;
-  const allowedParent = type !== "update" && (!sourceTask || portable);
+  const allowedParent = parentRole !== null && (!sourceTask || portable);
   return <Modal title="导入科研数据" wide onClose={() => { if (!busy) onClose(); }}>
     <div className="import-files">
       <Button icon={FileArchive} onClick={() => void choose(false)} disabled={!!busy}>选择 ZIP</Button>

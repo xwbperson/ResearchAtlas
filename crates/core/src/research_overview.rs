@@ -5,6 +5,7 @@ use crate::{Error, Kind, Record, Result, Workspace};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 impl Workspace {
@@ -25,8 +26,9 @@ impl Workspace {
                 params![id.to_string(), archived], |row| Ok((row.get(0)?,row.get(1)?)),
             )?;
             let (references, resources, attachments): (i64, i64, i64)=db.query_row(
-                "SELECT count(*) FILTER (WHERE target.kind='reference'),count(*) FILTER (WHERE target.kind='resource'),
-                        count(*) FILTER (WHERE target.kind='attachment')
+                "SELECT count(DISTINCT target.id) FILTER (WHERE target.kind='reference'),
+                        count(DISTINCT target.id) FILTER (WHERE target.kind='resource'),
+                        count(DISTINCT target.id) FILTER (WHERE target.kind='attachment')
                  FROM records link JOIN records target ON target.id=json_extract(link.fields,'$.to_id')
                  LEFT JOIN records folder ON folder.id=json_extract(link.fields,'$.folder_id')
                  WHERE link.kind='relation' AND link.scope_id=?1 AND link.deleted_at IS NULL AND target.deleted_at IS NULL
@@ -37,7 +39,25 @@ impl Workspace {
                 params![id.to_string(), archived], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
             )?;
             let mut child_scores=Vec::new();
+            let mut child_reference_counts = BTreeMap::new();
             if owner.role()=="direction" {
+                let mut reference_counts = db.prepare(
+                    "SELECT topic.id, count(DISTINCT reference.id)
+                     FROM records topic
+                     JOIN records link ON link.scope_id=topic.id AND link.kind='relation'
+                     JOIN records reference ON reference.id=json_extract(link.fields,'$.to_id')
+                     WHERE topic.scope_id=?1 AND topic.kind='topic' AND topic.deleted_at IS NULL
+                       AND link.deleted_at IS NULL AND json_extract(link.fields,'$.relation_type')='reference_link'
+                       AND reference.kind='reference' AND reference.deleted_at IS NULL
+                       AND (?2 OR (topic.archived_at IS NULL AND link.archived_at IS NULL AND reference.archived_at IS NULL))
+                     GROUP BY topic.id"
+                )?;
+                for result in reference_counts.query_map(params![id.to_string(), archived], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })? {
+                    let (topic_id, count) = result?;
+                    child_reference_counts.insert(topic_id, count);
+                }
                 for child in active_children(db,Kind::Topic,id)?.into_iter().filter(|child|archived||child.archived_at.is_none()) {
                     if let Some(mut score)=score(db,&child)? {
                         score["id"]=json!(child.id);
@@ -64,7 +84,8 @@ impl Workspace {
                     "verification_status":section.fields.get("verification_status").and_then(Value::as_str).unwrap_or("unverified")})
             }).collect::<Vec<_>>();
             Ok(json!({"directions":directions,"topics":topics,"references":references,"resources":resources,
-                "attachments":attachments,"current":score(db,&owner)?,"child_scores":child_scores,"summaries":summaries}))
+                "attachments":attachments,"current":score(db,&owner)?,"child_scores":child_scores,
+                "child_reference_counts":child_reference_counts,"summaries":summaries}))
         })
     }
 }
@@ -75,8 +96,24 @@ fn score(db: &Connection, owner: &Record) -> Result<Option<Value>> {
     };
     let snapshot = &item.fields["template_snapshot"];
     let template_key = digest(&serde_json::to_vec(&comparison_template(&item)?)?);
+    let summary = evaluation_summary(&item.fields)?;
+    let values: BTreeMap<&str, f64> = item.fields["scores"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|score| Some((score["dimension_key"].as_str()?, score["value"].as_f64()?)))
+        .collect();
+    let dimensions: Vec<_> = snapshot["dimensions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|dimension| {
+            let key = dimension["key"].as_str()?;
+            Some(json!({"key":key,"title":dimension["title"],"value":values.get(key)}))
+        })
+        .collect();
     Ok(Some(
-        json!({"summary":evaluation_summary(&item.fields)?,"template_key":template_key,
+        json!({"summary":summary,"template_key":template_key,"dimensions":dimensions,
         "template_title":snapshot.get("title"),"template_version":snapshot.get("version"),
         "verification_status":item.fields.get("verification_status").and_then(Value::as_str).unwrap_or("unverified")}),
     ))

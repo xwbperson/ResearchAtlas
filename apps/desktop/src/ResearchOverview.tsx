@@ -1,13 +1,18 @@
-import { useEffect, useState } from "react";
-import { ArrowDownRight, FileText, FolderTree, Plus } from "lucide-react";
-import { decisionStatus, errorText, field, itemType, label, request, researchStatus, words, type Item } from "./api";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDownRight, Download, FileText, FolderTree, Plus, Upload } from "lucide-react";
+import { decisionStatus, errorText, field, itemType, label, request, researchStatus, words, type Item, type TreeEntry } from "./api";
 import { Button, Empty } from "./components";
 import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations } from "./evaluationFilters";
 
+interface ChildScore extends EvaluationOverview {
+  dimensions: {key: string; title: string; value: number | null}[];
+}
+
 interface Overview {
   directions:number;topics:number;references:number;resources:number;attachments:number;
-  current:Omit<EvaluationOverview,"id">|null;child_scores:EvaluationOverview[];
+  current:Omit<EvaluationOverview,"id">|null;child_scores:ChildScore[];
+  child_reference_counts:Record<string,number>;
   summaries:{id:string;title:string;state:string;excerpt:string;verification_status:string}[];
 }
 
@@ -62,25 +67,62 @@ export function ResearchSnapshot({item,branch,children,data,failure,retry,onSect
 }
 
 const TOPIC_COLUMNS=[["score","当前评分"],["status","调研状态"],["decision","决策状态"],
-  ["attention","关注度"],["keywords","关键词"],["updated","更新时间"]] as const;
+  ["attention","关注度"],["keywords","关键词"],["references","文献数量"],["asOf","调研截止日期"],["updated","更新时间"]] as const;
 const CLASS_COLUMNS=[["type","类型"],["attention","关注度"],["updated","更新时间"]] as const;
 const PAGE_SIZE=30;
 
-export function ResearchChildren({token,branch,items,data,onOpen,onMove,onCreateBranch}: {
-  token:string;branch:boolean;items:Item[];data:Overview|null;onOpen:(item:Item)=>void;
-  onMove:(items:Item[])=>void;onCreateBranch:()=>void;
+interface ChildListView {
+  query: string;
+  status: string;
+  decision: string;
+  type: string;
+  template: string;
+  order: string;
+  layout: "table" | "list" | "tree";
+  columns: string[];
+  expanded: string[];
+  selected: string[];
+  page: number;
+}
+
+export interface ChildListMemory {
+  view?: ChildListView;
+  scrollTop?: number;
+  resume?: boolean;
+}
+
+export function ResearchChildren({token,branch,items,tree,data,loading,memory,onOpen,onMove,onCreateBranch,onImport,onExport}: {
+  token:string;branch:boolean;items:Item[];tree:TreeEntry[];data:Overview|null;loading:boolean;memory:ChildListMemory;
+  onOpen:(item:Item)=>void;onMove:(items:Item[])=>void;onCreateBranch:()=>void;
+  onImport:()=>void;onExport:(items:Item[])=>void;
 }){
-  const [query,setQuery]=useState("");
-  const [status,setStatus]=useState("");
-  const [decision,setDecision]=useState("");
-  const [type,setType]=useState("");
-  const [template,setTemplate]=useState("");
-  const [order,setOrder]=useState("manual");
-  const [layout,setLayout]=useState<"table"|"list">("table");
-  const [columns,setColumns]=useState<string[]>(branch?["type","attention","updated"]:["score","status","decision","updated"]);
-  const [selected,setSelected]=useState<string[]>([]);
+  const [view, setView] = useState<ChildListView>(() => memory.view ?? {
+    query: "", status: "", decision: "", type: "", template: "", order: "manual", layout: "table",
+    columns: branch ? ["type", "attention", "updated"] : ["score", "status", "decision", "keywords", "updated"],
+    selected: [], expanded: [], page: 0,
+  });
+  const {query, status, decision, type, template, order, layout, columns, selected, page} = view;
   const [compare,setCompare]=useState<string[]|null>(null);
-  const [page,setPage]=useState(0);
+  const list = useRef<HTMLElement>(null);
+  const ready = branch || !loading;
+
+  useLayoutEffect(() => { memory.view = view; }, [memory, view]);
+  useLayoutEffect(() => {
+    const viewport = list.current?.closest<HTMLElement>(".work-area");
+    if (!viewport) return;
+    if (!ready) {
+      viewport.scrollTop = 0;
+      return;
+    }
+    viewport.scrollTop = memory.scrollTop ?? 0;
+    const rememberScroll = () => { memory.scrollTop = viewport.scrollTop; };
+    viewport.addEventListener("scroll", rememberScroll);
+    return () => viewport.removeEventListener("scroll", rememberScroll);
+  }, [memory, ready]);
+
+  function configure(changes: Partial<ChildListView>) {
+    setView(previous => ({...previous, page: 0, ...changes}));
+  }
 
   const search=query.trim().normalize("NFKC").toLocaleLowerCase();
   const shortlist=items.filter(record=>!search||[label(record),field(record,"title_en"),field(record,"summary"),...words(record,"keywords")]
@@ -103,7 +145,18 @@ export function ResearchChildren({token,branch,items,data,onOpen,onMove,onCreate
   const pageCount=Math.max(1,Math.ceil(rows.length/PAGE_SIZE));
   const index=Math.min(page,pageCount-1);
   const visible=rows.slice(index*PAGE_SIZE,(index+1)*PAGE_SIZE);
-  const columnOptions=branch?CLASS_COLUMNS:TOPIC_COLUMNS;
+  const dimensionColumns = new Map<string,{key:string;template:string;title:string}>();
+  for (const evaluation of scores.values()) {
+    for (const dimension of evaluation.dimensions) {
+      dimensionColumns.set(`dimension:${evaluation.template_key}:${dimension.key}`, {
+        key: dimension.key, template: evaluation.template_key,
+        title: evaluations.templates.size>1 ? `${dimension.title}（${evaluations.templates.get(evaluation.template_key)}）` : dimension.title,
+      });
+    }
+  }
+  const columnOptions: ReadonlyArray<readonly [string,string]> = branch ? CLASS_COLUMNS : [
+    ...TOPIC_COLUMNS,...[...dimensionColumns].map(([key,dimension])=>[key,dimension.title] as const),
+  ];
   const shownColumns=columnOptions.filter(([name])=>columns.includes(name));
   const scoreText=(record:Item)=>{
     const current=scores.get(record.id);
@@ -118,50 +171,74 @@ export function ResearchChildren({token,branch,items,data,onOpen,onMove,onCreate
       case "keywords":return words(record,"keywords").join("、")||"—";
       case "updated":return new Date(record.updated_at).toLocaleDateString();
       case "type":return itemType(record);
+      case "references":return data ? data.child_reference_counts[record.id] ?? 0 : "—";
+      case "asOf":return field(record,"research_as_of")||"—";
+      default: {
+        const column = dimensionColumns.get(fieldName);
+        const evaluation = scores.get(record.id);
+        return column && evaluation?.template_key===column.template
+          ? evaluation.dimensions.find(dimension=>dimension.key===column.key)?.value ?? "—" : "—";
+      }
     }
   }
   const check=(record:Item)=><input type="checkbox" aria-label={"选择 "+label(record)} checked={selected.includes(record.id)}
-    onChange={event=>setSelected(ids=>event.target.checked?[...ids,record.id]:ids.filter(id=>id!==record.id))}/>;
-  return <section aria-label={branch?"子分类列表":"具体选题列表"}>
+    onChange={event=>{
+      const checked = event.target.checked;
+      setView(previous=>({...previous,selected:checked?[...previous.selected,record.id]:previous.selected.filter(id=>id!==record.id)}));
+    }}/>;
+  return <section ref={list} aria-label={branch?"子分类列表":"具体选题列表"}>
     <div className="section-title"><h2>{branch?"子分类":"具体选题"}</h2>
-      {branch&&<Button icon={Plus} onClick={onCreateBranch}>添加普通分类</Button>}</div>
+      <div className="page-actions">
+        {branch&&<Button icon={Plus} onClick={onCreateBranch}>添加普通分类</Button>}
+        <Button icon={Upload} onClick={onImport}>{branch?"导入领域或方向":"导入选题"}</Button>
+      </div></div>
     <div className="attachment-controls">
       <input type="search" aria-label={branch?"搜索子分类":"搜索具体选题"} placeholder="搜索名称、简介或关键词" value={query}
-        onChange={event=>{setQuery(event.target.value);setPage(0);}}/>
-      <label className="toolbar-label">排序<select value={order} onChange={event=>{setOrder(event.target.value);setPage(0);}}>
+        onChange={event=>configure({query:event.target.value})}/>
+      <label className="toolbar-label">排序<select value={order} onChange={event=>configure({order:event.target.value})}>
         <option value="manual">当前顺序</option><option value="title">名称</option><option value="updated">更新时间</option>
         {branch?<><option value="type">类型</option><option value="attention">关注度</option></>:
-          <option value="score" disabled={!evaluations.comparable||!data}>当前评分</option>}
+          <><option value="score" disabled={!evaluations.comparable||!data}>当前评分</option>
+            <option value="status">调研状态</option><option value="decision">决策状态</option></>}
       </select></label>
       <div className="segmented" role="group" aria-label="子项布局">
-        <button type="button" aria-pressed={layout==="table"} onClick={()=>setLayout("table")}>表格</button>
-        <button type="button" aria-pressed={layout==="list"} onClick={()=>setLayout("list")}>列表</button>
+        <button type="button" aria-pressed={layout==="table"} onClick={()=>setView(previous=>({...previous,layout:"table"}))}>表格</button>
+        <button type="button" aria-pressed={layout==="list"} onClick={()=>setView(previous=>({...previous,layout:"list"}))}>列表</button>
+        {branch&&<button type="button" aria-pressed={layout==="tree"}
+          onClick={()=>setView(previous=>({...previous,layout:"tree"}))}>树形</button>}
       </div>
     </div>
     <div className="evaluation-controls">
-      {branch?<label className="toolbar-label">分类类型<select value={type} onChange={event=>{setType(event.target.value);setPage(0);}}>
+      {branch?<label className="toolbar-label">分类类型<select value={type} onChange={event=>configure({type:event.target.value})}>
         <option value="">全部</option><option value="branch">普通分类</option><option value="direction">选题方向</option>
       </select></label>:<>
-        <label className="toolbar-label">调研状态<select value={status} onChange={event=>{setStatus(event.target.value);setPage(0);}}>
+        <label className="toolbar-label">调研状态<select value={status} onChange={event=>configure({status:event.target.value})}>
           <option value="">全部</option>{Object.entries(researchStatus).map(([key,title])=><option key={key} value={key}>{title}</option>)}
         </select></label>
-        <label className="toolbar-label">决策状态<select value={decision} onChange={event=>{setDecision(event.target.value);setPage(0);}}>
+        <label className="toolbar-label">决策状态<select value={decision} onChange={event=>configure({decision:event.target.value})}>
           <option value="">全部</option>{Object.entries(decisionStatus).map(([key,title])=><option key={key} value={key}>{title}</option>)}
         </select></label>
-        {evaluations.templates.size>1&&<label className="toolbar-label">评分模板<select value={template} onChange={event=>{setTemplate(event.target.value);setPage(0);}}>
+        {(evaluations.templates.size>1||template)&&<label className="toolbar-label">评分模板<select value={template} onChange={event=>configure({template:event.target.value})}>
           <option value="">全部</option>{[...evaluations.templates].map(([key,title])=><option key={key} value={key}>{title}</option>)}
+          {template&&!evaluations.templates.has(template)&&<option value={template}>原评分模板</option>}
         </select></label>}
       </>}
       <Button disabled={!chosen.length} onClick={()=>onMove(chosen)}>移动已选</Button>
+      <Button icon={Download} disabled={!chosen.length} onClick={()=>onExport(chosen)}>导出已选</Button>
       {!branch&&<Button disabled={chosen.length<2||chosen.length>50} onClick={()=>setCompare(chosen.map(record=>record.id))}>比较已选 {chosen.length} 项</Button>}
     </div>
     {!branch&&!evaluations.comparable&&<p className="muted">筛选同一评分模板后可按当前评分排序。</p>}
     {layout==="table"&&<details className="research-columns"><summary>显示列</summary>
       <div className="evaluation-controls">{columnOptions.map(([name,title])=><label key={name}>
-        <input type="checkbox" checked={columns.includes(name)} onChange={event=>setColumns(current=>
-          event.target.checked?[...current,name]:current.filter(value=>value!==name))}/>{title}</label>)}</div>
+        <input type="checkbox" checked={columns.includes(name)} onChange={event=>{
+          const checked = event.target.checked;
+          setView(previous=>({...previous,columns:checked?[...previous.columns,name]:previous.columns.filter(value=>value!==name)}));
+        }}/>{title}</label>)}</div>
     </details>}
     {!rows.length?<Empty icon={FolderTree} title={items.length?"没有匹配的记录":branch?"还没有子分类":"还没有具体选题"}/>:
+      layout==="tree"?<ChildClassificationTree roots={visible} tree={tree} expanded={view.expanded} checked={check}
+        onOpen={onOpen} onToggle={id=>setView(previous=>({...previous,expanded:previous.expanded.includes(id)
+          ?previous.expanded.filter(value=>value!==id):[...previous.expanded,id]}))}/>:
       layout==="table"?<div className="compare-table"><table className="data-table"><thead><tr><th>选择</th><th>名称</th>
         {shownColumns.map(([name,title])=><th key={name}>{title}</th>)}</tr></thead><tbody>{visible.map(record=><tr key={record.id}>
           <td>{check(record)}</td><td><button type="button" onClick={()=>onOpen(record)}>{label(record)}</button></td>
@@ -170,12 +247,38 @@ export function ResearchChildren({token,branch,items,data,onOpen,onMove,onCreate
           {check(record)}<button type="button" className="record-detail-button" onClick={()=>onOpen(record)}>{label(record)}</button>
           <small>{branch?itemType(record):`${value(record,"status")} · ${scoreText(record)}`}</small>
         </div>)}</div>}
-    {pageCount>1&&<div className="evaluation-controls"><Button disabled={index===0} onClick={()=>setPage(index-1)}>上一页</Button>
+    {pageCount>1&&<div className="evaluation-controls"><Button disabled={index===0} onClick={()=>configure({page:index-1})}>上一页</Button>
       <span className="muted">第 {index+1} 页 / {pageCount} 页</span>
-      <Button disabled={index===pageCount-1} onClick={()=>setPage(index+1)}>下一页</Button></div>}
+      <Button disabled={index===pageCount-1} onClick={()=>configure({page:index+1})}>下一页</Button></div>}
     {compare&&<ComparisonDialog token={token} ids={compare} onClose={()=>setCompare(null)}
       onSelect={record=>{setCompare(null);onOpen(record);}}/>}
   </section>;
+}
+
+function ChildClassificationTree({roots,tree,expanded,checked,onOpen,onToggle}: {
+  roots:Item[];tree:TreeEntry[];expanded:string[];checked:(record:Item)=>ReactNode;
+  onOpen:(record:Item)=>void;onToggle:(id:string)=>void;
+}){
+  const children = new Map<string, Item[]>();
+  const openNodes = new Set(expanded);
+  for (const {record} of tree) {
+    if (record.kind !== "category" || !record.scope_id) continue;
+    const siblings = children.get(record.scope_id) ?? [];
+    siblings.push(record);
+    children.set(record.scope_id, siblings);
+  }
+  const render = (records:Item[], root=false) => <ul>{records.map(record=>{
+    const descendants = children.get(record.id);
+    const open = openNodes.has(record.id);
+    return <li key={record.id}><div className="record-row static">
+      {root&&checked(record)}
+      {descendants&&<Button variant="ghost" aria-expanded={open}
+        aria-label={(open?"收起 ":"展开 ")+label(record)} onClick={()=>onToggle(record.id)}>{open?"▾":"▸"}</Button>}
+      <button type="button" className="record-detail-button" onClick={()=>onOpen(record)}>{label(record)}</button>
+      <small>{itemType(record)}</small>
+    </div>{open&&descendants&&render(descendants)}</li>;
+  })}</ul>;
+  return <div className="child-classification-tree">{render(roots,true)}</div>;
 }
 
 export function ImportantTopics({items,data,onOpen}: {items:Item[];data:Overview|null;onOpen:(item:Item)=>void}){
