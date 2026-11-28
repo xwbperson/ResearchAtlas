@@ -8,6 +8,16 @@ ResearchAtlas 是个人科研选题库。工作区用多级分类组织选题方
 
 需要支持 x64 MSVC 的 Rust 工具链、MSVC 构建工具、Node.js 和 Microsoft Edge WebView2。构建安装包时，Tauri 会获取 NSIS 和 WebView2 离线运行库（本机缓存已存在时可以复用部分依赖）。
 
+本地已有调试构建时，直接运行 `target/debug/research-atlas.exe`。更新依赖后，可在项目根目录执行以下命令生成桌面程序和 CLI：
+
+```powershell
+cargo build --locked -p research-cli
+Set-Location -LiteralPath '.\apps\desktop'
+npm.cmd run tauri -- build --debug --no-bundle -- --locked
+```
+
+需要制作安装包时，在项目根目录执行：
+
 ```powershell
 Set-Location -LiteralPath '.\apps\desktop'
 npm.cmd ci

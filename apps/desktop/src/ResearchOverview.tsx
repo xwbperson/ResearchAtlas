@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownRight, Download, FileText, FolderTree, Plus, Upload } from "lucide-react";
 import { decisionStatus, errorText, field, itemType, label, request, researchStatus, words, type Item, type TreeEntry } from "./api";
-import { Button, Empty } from "./components";
+import { Button, Empty, Modal } from "./components";
 import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations } from "./evaluationFilters";
 
@@ -92,10 +92,10 @@ export interface ChildListMemory {
   resume?: boolean;
 }
 
-export function ResearchChildren({token,branch,items,tree,data,loading,memory,onOpen,onMove,onCreateBranch,onImport,onExport}: {
+export function ResearchChildren({token,branch,items,tree,data,loading,memory,onOpen,onMove,onCreateBranch,onImport,onExport,onChanged}: {
   token:string;branch:boolean;items:Item[];tree:TreeEntry[];data:Overview|null;loading:boolean;memory:ChildListMemory;
   onOpen:(item:Item)=>void;onMove:(items:Item[])=>void;onCreateBranch:()=>void;
-  onImport:()=>void;onExport:(items:Item[])=>void;
+  onImport:()=>void;onExport:(items:Item[])=>void;onChanged:()=>void;
 }){
   const [view, setView] = useState<ChildListView>(() => memory.view ?? {
     query: "", status: "", decision: "", type: "", template: "", order: "manual", layout: "table",
@@ -104,6 +104,7 @@ export function ResearchChildren({token,branch,items,tree,data,loading,memory,on
   });
   const {query, status, decision, type, template, order, layout, columns, selected, page} = view;
   const [compare,setCompare]=useState<string[]|null>(null);
+  const [editing,setEditing]=useState<Item[]|null>(null);
   const list = useRef<HTMLElement>(null);
   const ready = branch || !loading;
 
@@ -142,7 +143,9 @@ export function ResearchChildren({token,branch,items,tree,data,loading,memory,on
   }):[];
   const rows=branch?classes:evaluations.rows.map(({record})=>record);
   const scores=new Map((data?.child_scores??[]).map(evaluation=>[evaluation.id,evaluation]));
-  const chosen=rows.filter(record=>selected.includes(record.id));
+  const selectedIds=new Set(selected);
+  const chosen=rows.filter(record=>selectedIds.has(record.id));
+  const allSelected=rows.length>0&&chosen.length===rows.length;
   const pageCount=Math.max(1,Math.ceil(rows.length/PAGE_SIZE));
   const index=Math.min(page,pageCount-1);
   const visible=rows.slice(index*PAGE_SIZE,(index+1)*PAGE_SIZE);
@@ -182,7 +185,7 @@ export function ResearchChildren({token,branch,items,tree,data,loading,memory,on
       }
     }
   }
-  const check=(record:Item)=><input type="checkbox" aria-label={"选择 "+label(record)} checked={selected.includes(record.id)}
+  const check=(record:Item)=><input type="checkbox" aria-label={"选择 "+label(record)} checked={selectedIds.has(record.id)}
     onChange={event=>{
       const checked = event.target.checked;
       setView(previous=>({...previous,selected:checked?[...previous.selected,record.id]:previous.selected.filter(id=>id!==record.id)}));
@@ -224,7 +227,14 @@ export function ResearchChildren({token,branch,items,tree,data,loading,memory,on
           {template&&!evaluations.templates.has(template)&&<option value={template}>原评分模板</option>}
         </select></label>}
       </>}
+      <Button disabled={!rows.length} aria-pressed={allSelected} onClick={()=>{
+        const matching=new Set(rows.map(record=>record.id));
+        setView(previous=>({...previous,selected:allSelected
+          ?previous.selected.filter(id=>!matching.has(id))
+          :[...new Set([...previous.selected,...matching])]}));
+      }}>{allSelected?"取消全选":"全选筛选结果"}</Button>
       <Button disabled={!chosen.length} onClick={()=>onMove(chosen)}>移动已选</Button>
+      <Button disabled={!chosen.length} onClick={()=>setEditing(chosen)}>批量修改{chosen.length>0?` ${chosen.length} 项`:""}</Button>
       <Button icon={Download} disabled={!chosen.length} onClick={()=>onExport(chosen)}>导出已选</Button>
       {!branch&&<Button disabled={chosen.length<2||chosen.length>50} onClick={()=>setCompare(chosen.map(record=>record.id))}>比较已选 {chosen.length} 项</Button>}
     </div>
@@ -253,7 +263,66 @@ export function ResearchChildren({token,branch,items,tree,data,loading,memory,on
       <Button disabled={index===pageCount-1} onClick={()=>configure({page:index+1})}>下一页</Button></div>}
     {compare&&<ComparisonDialog token={token} ids={compare} onClose={()=>setCompare(null)}
       onSelect={record=>{setCompare(null);onOpen(record);}}/>}
+    {editing&&<BatchResearchEdit token={token} records={editing} onClose={()=>setEditing(null)} onChanged={()=>{
+      const updated=new Set(editing.map(record=>record.id));
+      setView(previous=>({...previous,selected:previous.selected.filter(id=>!updated.has(id))}));
+      setEditing(null);onChanged();
+    }}/>}
   </section>;
+}
+
+function BatchResearchEdit({token,records,onClose,onChanged}: {
+  token:string;records:Item[];onClose:()=>void;onChanged:()=>void;
+}){
+  const [status,setStatus]=useState("");
+  const [decision,setDecision]=useState("");
+  const [attention,setAttention]=useState("");
+  const [failure,setFailure]=useState("");
+  const [busy,setBusy]=useState(false);
+  const topics=records.every(record=>record.kind==="topic");
+  const changed=Boolean(status||decision||attention);
+
+  async function apply(){
+    if(!changed||busy)return;
+    setBusy(true);setFailure("");
+    const fields:Record<string,string|null>={};
+    if(status)fields.research_status=status;
+    if(decision)fields.decision_status=decision;
+    if(attention)fields.attention=attention==="clear"?null:attention;
+    const operation=crypto.randomUUID();
+    try{
+      try{
+        await request(token,"batch apply",{operation_id:operation,operations:records.map(record=>({
+          action:"update",id:record.id,expect_revision:record.revision,fields,
+        }))});
+      }catch(error){
+        const completed=await request<unknown>(token,"batch status",{operation_id:operation}).catch(()=>null);
+        if(!completed)throw error;
+      }
+      onChanged();
+    }catch(error){setFailure(errorText(error));}
+    finally{setBusy(false);}
+  }
+
+  return <Modal title={`批量修改 · ${records.length} 项`} onClose={()=>{if(!busy)onClose();}}>
+    <p className="quiet-note">修改所选{topics?"具体选题":"分类和方向"}的属性。</p>
+    <label>调研状态<select value={status} disabled={busy} onChange={event=>setStatus(event.target.value)}>
+      <option value="">保持各自原值</option>
+      {Object.entries(researchStatus).map(([value,title])=><option key={value} value={value}>{title}</option>)}
+    </select></label>
+    {topics&&<label>决策状态<select value={decision} disabled={busy} onChange={event=>setDecision(event.target.value)}>
+      <option value="">保持各自原值</option>
+      {Object.entries(decisionStatus).map(([value,title])=><option key={value} value={value}>{title}</option>)}
+    </select></label>}
+    <label>关注度<select value={attention} disabled={busy} onChange={event=>setAttention(event.target.value)}>
+      <option value="">保持各自原值</option><option value="clear">清空</option>
+      {Object.entries(attentionNames).map(([value,title])=><option key={value} value={value}>{title}</option>)}
+    </select></label>
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
+      <Button variant="primary" onClick={()=>void apply()} disabled={busy||!changed}>{busy?"正在保存":"保存修改"}</Button>
+    </div>
+  </Modal>;
 }
 
 function ChildClassificationTree({roots,tree,expanded,checked,onOpen,onToggle}: {

@@ -573,11 +573,17 @@ impl Workspace {
                 [],
                 |row| row.get(0),
             )?;
+            let operation_source: Option<String> = transaction.query_row(
+                "SELECT json_extract(result_json, '$.operation_source') FROM committed_operations WHERE operation_id = ?1",
+                [operation.to_string()],
+                |row| row.get(0),
+            )?;
             let result = json!({
                 "operation_id": operation,
                 "workspace_id": manifest.workspace_id,
                 "workspace_revision": revision,
                 "changed": changed,
+                "operation_source": operation_source,
                 "data": data,
             });
             transaction.execute(

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod pdf_preview;
+mod window_state;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
@@ -1614,6 +1615,14 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Session::default())
+        .manage(window_state::WindowState::default())
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                window_state::restore(&window.as_ref().window());
+            }
+            Ok(())
+        })
+        .on_window_event(window_state::handle_event)
         .on_webview_event(|webview, event| {
             if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 add_dropped_files(webview.app_handle(), paths.clone());

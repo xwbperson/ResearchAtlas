@@ -148,6 +148,8 @@ struct ExportedChange {
     kind: Kind,
     operation_id: Uuid,
     committed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_source: Option<String>,
     previous_revision: Option<i64>,
     revision: i64,
     archived: bool,
@@ -783,6 +785,7 @@ fn append_history(
                 kind: change.entry.after.kind,
                 operation_id: change.operation_id,
                 committed_at: change.committed_at,
+                operation_source: change.operation_source,
                 previous_revision: before.map(|record| record.revision),
                 revision: change.entry.after.revision,
                 archived: change.entry.after.archived_at.is_some(),

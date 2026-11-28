@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, X } from "lucide-react";
+import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
 import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { CreateForm, Library, Links, type CreateKind } from "./Library";
@@ -282,7 +282,7 @@ export function App() {
       </div>
       {workspace && <WorkspaceSwitcher workspace={workspace} recents={recents} disabled={opening}
         onOpen={() => void changeWorkspace()} onCreate={() => setCreate(true)}
-        onRecent={path => void changeWorkspace(undefined, path)} />}
+        onRecent={path => void changeWorkspace(undefined, path)} onRemoveRecent={removeRecent} />}
       <div className="topbar-fill"/>
       {workspace && <button type="button" className="global-search" onClick={() => setSearch(true)} disabled={workspace.recovery_required}>
         <Search size={17}/><span>搜索工作区</span><kbd>Ctrl K</kbd>
@@ -356,14 +356,24 @@ export function App() {
   </div>;
 }
 
-function WorkspaceSwitcher({workspace, recents, disabled, onOpen, onCreate, onRecent}: {
+function WorkspaceSwitcher({workspace, recents, disabled, onOpen, onCreate, onRecent, onRemoveRecent}: {
   workspace: ActiveWorkspace; recents: RecentWorkspace[]; disabled: boolean;
   onOpen: () => void; onCreate: () => void; onRecent: (path: string) => void;
+  onRemoveRecent: (path: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const otherWorkspaces = recents.filter(row => row.path !== workspace.path);
+  const recentHeading = useRef<HTMLElement>(null);
+
+  async function removeRecent(path: string) {
+    if (removing) return;
+    recentHeading.current?.focus();
+    setRemoving(true);
+    try { await onRemoveRecent(path); }
+    finally { setRemoving(false); }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -387,16 +397,24 @@ function WorkspaceSwitcher({workspace, recents, disabled, onOpen, onCreate, onRe
       <HardDrive size={16}/><span>{workspace.info.name}</span><ChevronDown size={15}/>
     </button>
     {open && <div className="workspace-menu">
-      <Button icon={FolderOpen} variant="ghost" onClick={() => { setOpen(false); onOpen(); }}>打开其他工作区</Button>
-      <Button icon={Compass} variant="ghost" onClick={() => { setOpen(false); onCreate(); }}>新建工作区</Button>
+      <Button icon={FolderOpen} variant="ghost" disabled={disabled || removing} onClick={() => { setOpen(false); onOpen(); }}>打开其他工作区</Button>
+      <Button icon={Compass} variant="ghost" disabled={disabled || removing} onClick={() => { setOpen(false); onCreate(); }}>新建工作区</Button>
       <details className="workspace-recents">
-        <summary className="button button-ghost"><History size={16}/>最近工作区<ChevronDown size={14} className="workspace-recents-arrow"/></summary>
+        <summary ref={recentHeading} className="button button-ghost"><History size={16}/>最近工作区<ChevronDown size={14} className="workspace-recents-arrow"/></summary>
         <div className="workspace-recents-list">
-          {otherWorkspaces.length === 0 && <p className="muted">没有其他最近工作区</p>}
-          {otherWorkspaces.map(row => <Button key={row.path} icon={HardDrive} variant="ghost" className="workspace-recent-entry"
-            title={row.path} onClick={() => { setOpen(false); onRecent(row.path); }}>
-            <span><strong>{row.name}</strong><small>{row.path}</small></span>
-          </Button>)}
+          {recents.length === 0 && <p className="muted">没有最近工作区</p>}
+          {recents.map(row => <div className="workspace-recent-row" key={row.path}>
+            <Button icon={HardDrive} variant="ghost" className="workspace-recent-entry" title={row.path}
+              disabled={disabled || removing} onClick={() => {
+                setOpen(false);
+                if (row.path !== workspace.path) onRecent(row.path);
+              }}>
+              <span><strong>{row.name}{row.path === workspace.path && "（当前）"}</strong><small>{row.path}</small></span>
+            </Button>
+            <Button icon={Trash2} variant="ghost" className="workspace-recent-remove" disabled={disabled || removing}
+              aria-label={`移除最近工作区记录 ${row.name}，${row.path}`} title="移除最近记录"
+              onClick={() => void removeRecent(row.path)}/>
+          </div>)}
         </div>
       </details>
     </div>}

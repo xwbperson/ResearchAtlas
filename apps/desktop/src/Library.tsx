@@ -236,7 +236,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
       {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} tree={tree} data={overview.data}
         loading={!overview.data&&!overview.failure} memory={childMemory}
         onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}
-        onImport={()=>onImport(item)} onExport={onExport}/>}
+        onImport={()=>onImport(item)} onExport={onExport} onChanged={onChanged}/>}
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
         guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}

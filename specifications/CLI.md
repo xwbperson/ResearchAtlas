@@ -52,7 +52,7 @@ import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或�
 
 `history import-list` 列出已提交导入。可用 `--limit` 控制页长，并在 JSON 中将返回的 `next_cursor` 作为 `before_operation` 请求下一页。`history import-detail --operation-id <UUID>` 返回对应批次的处理结果及本地映射，下一页用 JSON 参数 `offset` 接收返回的 `next_offset`。确认撤销前先执行 `history preview-undo`。
 
-`history list` 可通过 JSON 中的 `record_id` 读取一个对象的历史。使用 `history body` 并在 JSON 中提供 `operation_id` 和 `record_id` 可取回该次变更前经散列校验的正文。恢复单份正文时，先读取当前版本，再将历史 `body` 与当前 `expect_revision` 和 `expect_body_hash` 一并传给对应的 `section set-content`、`resource set-content` 或 `prompt set-content`。
+`history list` 可通过 JSON 中的 `record_id` 读取一个对象的历史。各条记录的 `operation_source` 表示本次操作来源，包括 `manual`、`import`、`ai`、`external_edit`、`undo`、`repair`。早期未记录来源的操作返回 null。使用 `history body` 并在 JSON 中提供 `operation_id` 和 `record_id` 可取回该次变更前经散列校验的正文及操作来源。恢复单份正文时，先读取当前版本，再将历史 `body` 与当前 `expect_revision` 和 `expect_body_hash` 一并传给对应的 `section set-content`、`resource set-content` 或 `prompt set-content`。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 

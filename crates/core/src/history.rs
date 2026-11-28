@@ -30,6 +30,7 @@ pub(crate) struct HistoryEntry {
 pub(crate) struct RecordedChange {
     pub(crate) operation_id: Uuid,
     pub(crate) committed_at: String,
+    pub(crate) operation_source: Option<String>,
     pub(crate) entry: HistoryEntry,
 }
 
@@ -40,7 +41,8 @@ impl Workspace {
             let cursor=query.before_operation.map(|id| id.to_string());
             let record_id=query.record_id.map(|id|id.to_string());
             let mut statement=db.prepare(
-                "SELECT op.operation_id,op.committed_at,count(entry.record_id)
+                "SELECT op.operation_id,op.committed_at,count(entry.record_id),
+                        json_extract(op.result_json,'$.operation_source')
                  FROM committed_operations op JOIN change_entries entry USING(operation_id)
                  WHERE (?1 IS NULL OR entry.record_id=?1)
                    AND (?2 IS NULL OR (op.committed_at,op.operation_id) <
@@ -49,12 +51,12 @@ impl Workspace {
                  ORDER BY op.committed_at DESC,op.operation_id DESC LIMIT ?3"
             )?;
             let rows=statement.query_map(params![record_id,cursor,i64::from(limit)+1],|row|
-                Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?)))?;
+                Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?,row.get::<_,Option<String>>(3)?)))?;
             let mut rows=rows.collect::<std::result::Result<Vec<_>,_>>()?;
             let next=if rows.len()>limit as usize {rows.pop();rows.last().map(|row|row.0.clone())} else {None};
             let mut items=Vec::new();
-            for (id,at,count) in rows {
-                items.push(json!({"operation_id":id,"committed_at":at,"records_changed":count}));
+            for (id,at,count,source) in rows {
+                items.push(json!({"operation_id":id,"committed_at":at,"records_changed":count,"operation_source":source}));
             }
             let mut repairs=Vec::new();
             if query.record_id.is_none() {
@@ -73,7 +75,9 @@ impl Workspace {
             let summary:Option<(String,String)>=db.query_row("SELECT committed_at,result_json FROM committed_operations WHERE operation_id=?1",
                 [id.to_string()],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
             let (time,result)=summary.ok_or_else(||Error::new("RECORD_NOT_FOUND","找不到历史操作"))?;
-            Ok(json!({"operation_id":id,"committed_at":time,"result":serde_json::from_str::<Value>(&result)?,"entries":history_records(db,id)?}))
+            let result = serde_json::from_str::<Value>(&result)?;
+            Ok(json!({"operation_id":id,"committed_at":time,"operation_source":result.get("operation_source"),
+                "result":result,"entries":history_records(db,id)?}))
         })
     }
 
@@ -99,7 +103,11 @@ impl Workspace {
             } else {
                 None
             };
-            Ok(json!({"operation_id":operation,"record_id":record,"body":body,"entry":entry}))
+            let source: Option<String> = db.query_row(
+                "SELECT json_extract(result_json,'$.operation_source') FROM committed_operations WHERE operation_id=?1",
+                [operation.to_string()], |row| row.get(0),
+            )?;
+            Ok(json!({"operation_id":operation,"record_id":record,"operation_source":source,"body":body,"entry":entry}))
         })
     }
 
@@ -172,7 +180,8 @@ fn history_records(db: &Connection, id: Uuid) -> Result<Vec<HistoryEntry>> {
 
 pub(crate) fn record_changes(db: &Connection, record: Uuid) -> Result<Vec<RecordedChange>> {
     let mut statement = db.prepare_cached(
-        "SELECT op.operation_id,op.committed_at,entry.before_json,entry.after_json,entry.before_body_path
+        "SELECT op.operation_id,op.committed_at,entry.before_json,entry.after_json,entry.before_body_path,
+                json_extract(op.result_json,'$.operation_source')
          FROM change_entries entry JOIN committed_operations op USING(operation_id)
          WHERE entry.record_id=?1 ORDER BY op.committed_at,op.operation_id",
     )?;
@@ -183,13 +192,15 @@ pub(crate) fn record_changes(db: &Connection, record: Uuid) -> Result<Vec<Record
             row.get::<_, Option<String>>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(5)?,
         ))
     })?;
     rows.map(|row| {
-        let (operation, committed_at, before, after, body) = row?;
+        let (operation, committed_at, before, after, body, operation_source) = row?;
         Ok(RecordedChange {
             operation_id: parse_id(&operation)?,
             committed_at,
+            operation_source,
             entry: decode_entry(before, &after, body)?,
         })
     })

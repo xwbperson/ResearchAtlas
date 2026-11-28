@@ -158,7 +158,9 @@ textarea { resize: vertical; }
 .workspace-recents[open] .workspace-recents-arrow { rotate: 180deg; }
 .workspace-recents-list { display: grid; max-height: min(320px, 45vh); overflow-y: auto; border-top: 1px solid var(--line); }
 .workspace-recents-list > p { padding: 8px 12px; }
-.workspace-menu .workspace-recent-entry { min-width: 0; padding-block: 6px; text-align: left; }
+.workspace-recent-row { display: flex; align-items: center; min-width: 0; }
+.workspace-menu .workspace-recent-entry { flex: 1; min-width: 0; padding-block: 6px; text-align: left; }
+.workspace-menu .workspace-recent-remove { flex: none; min-width: 36px; padding-inline: 8px; }
 .workspace-recent-entry > svg { flex: none; }
 .workspace-recent-entry > span { min-width: 0; display: grid; gap: 2px; }
 .workspace-recent-entry strong, .workspace-recent-entry small { overflow: hidden; text-overflow: ellipsis; }

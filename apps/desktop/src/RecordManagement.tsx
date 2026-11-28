@@ -7,9 +7,16 @@ import { ancestorIds, UNCLASSIFIED_PARENT } from "./TreeOperations";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
 export interface BatchPreview { workspace_revision:number; changes:Change[] }
-interface HistorySummary { operation_id:string; committed_at:string; records_changed:number }
+interface HistorySummary { operation_id:string; committed_at:string; records_changed:number; operation_source:string|null }
 interface HistoryEntry { before:Item|null; after:Item; before_body_path:string|null }
 type HistoryDetail = {entry:HistoryEntry;body:string|null};
+const operationSources:Record<string,string> = {
+  manual:"手动操作",import:"数据包导入",ai:"调研任务回写或 AI 包导入",
+  external_edit:"外部文件编辑",undo:"撤销操作",repair:"数据修复",
+};
+function operationSource(source:string|null|undefined) {
+  return source ? operationSources[source] ?? source : "早期记录未登记";
+}
 type Mode="move"|"convert"|"archive"|"delete";
 
 export function RecordManagement({token,item,tree,onClose,onChanged,initialMode="move",initialParent}:{
@@ -184,7 +191,7 @@ export function RecordHistory({token,record,onClose,onChanged}:{
     {history?.items.length ? <div className="task-list">{history.items.map(item=><button className={"recent-row"+(batch===item.operation_id?" selected":"")} key={item.operation_id}
       type="button" disabled={busy} onClick={()=>void read(item.operation_id)}>
       <History size={16}/><span><strong>{new Date(item.committed_at).toLocaleString()}</strong>
-        <small>{item.operation_id}</small></span>
+        <small>{operationSource(item.operation_source)} · {item.operation_id}</small></span>
     </button>)}</div> : !listFailure&&<Empty icon={History} title={history?"暂无历史记录":"正在读取历史"}/>}
     {listFailure&&<div className="inline-actions">
       <span role="alert" className="form-error">{listFailure}</span>
@@ -193,7 +200,7 @@ export function RecordHistory({token,record,onClose,onChanged}:{
     {history?.next_cursor&&<Button disabled={busy} onClick={()=>void more()}>加载更早记录</Button>}
     {entry&&<div className="output-result">
       <h3>{entry.before?"修订 "+entry.before.revision+" → "+entry.after.revision:"新建对象"}</h3>
-      <p className="muted">记录来源 {entry.after.source}{selected&&" · "+new Date(selected.committed_at).toLocaleString()}</p>
+      <p className="muted">操作来源 {operationSource(selected?.operation_source)}{selected&&" · "+new Date(selected.committed_at).toLocaleString()}</p>
       {entry.before&&entry.before.scope_id!==entry.after.scope_id&&
         <p>所属范围 {entry.before.scope_id??"根目录"} → {entry.after.scope_id??"根目录"}</p>}
       {entry.before&&entry.before.deleted_at!==entry.after.deleted_at&&

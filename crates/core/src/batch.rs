@@ -677,6 +677,13 @@ impl<'a> Editor<'a> {
     }
 
     pub(crate) fn finish(self) -> Result<Vec<Value>> {
+        // The transaction receipt is finalized after the editor has recorded its changes.
+        // Preview transactions without a receipt simply leave this update with no matching row.
+        self.db.execute(
+            "UPDATE committed_operations SET result_json = json_set(result_json, '$.operation_source', ?2)
+             WHERE operation_id = ?1",
+            params![self.operation.to_string(), self.source],
+        )?;
         let mut changes = Vec::with_capacity(self.before.len());
         for (id, before) in self.before {
             let after = require_record(self.db, id)?;
