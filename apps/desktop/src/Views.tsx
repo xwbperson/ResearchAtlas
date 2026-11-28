@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ArrowRight, BookOpen, CircleDot, Clipboard, Compass, Copy, Database, FileText, Folder, FolderOpen, GitFork, HardDrive, History, Layers, Plus, RefreshCw, Search, Sparkles, Target } from "lucide-react";
+import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, FileText, Folder, FolderOpen, HardDrive, History, Layers, Plus, RefreshCw, Search, Sparkles, Target } from "lucide-react";
 import { decisionStatus, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
@@ -49,49 +49,9 @@ export function Welcome({ rows, onOpen, onRecent, onCreate, onRestore }: {
   </main>;
 }
 
-export function Home({ workspace, tree, onLibrary, onReferences, onSelect, onMap }: {
-  workspace: ActiveWorkspace; tree: TreeEntry[]; onLibrary: () => void; onReferences: () => void;
-  onSelect: (item: Item) => void; onMap: () => void;
-}) {
-  const directions = tree.filter(({ record }) => record.fields.role === "direction");
-  const recent = tree.map(({ record }) => record).sort((left, right) => right.updated_at.localeCompare(left.updated_at)).slice(0, 6);
-  const priorities = tree.filter(({ record }) => record.fields.decision_status === "prioritized");
-  return <main className="general-page home-page">
-    <div className="home-header">
-      <div><div className="type-label">工作区首页</div><h1>{workspace.info.name}</h1>
-        <p>从研究方向入手，用证据和可行性判断推进具体选题。</p></div>
-      <Button variant="primary" icon={Compass} onClick={onLibrary}>打开选题库</Button>
-    </div>
-    <div className="stat-grid">
-      <button type="button" onClick={onLibrary}><span><Target size={19}/> 选题方向</span><strong>{directions.length.toLocaleString()}</strong><ArrowRight size={17}/></button>
-      <button type="button" onClick={onLibrary}><span><FileText size={19}/> 具体选题</span><strong>{workspace.info.topic_count.toLocaleString()}</strong><ArrowRight size={17}/></button>
-      <button type="button" onClick={onReferences}><span><BookOpen size={19}/> 参考文献</span><strong>{workspace.info.reference_count.toLocaleString()}</strong><ArrowRight size={17}/></button>
-    </div>
-    <div className="home-grid">
-      <section className="surface">
-        <div className="section-title"><h2>最近更新</h2><CircleDot size={16}/></div>
-        {recent.length ? recent.map(item => <button type="button" className="recent-row" key={item.id} onClick={() => onSelect(item)}>
-          <FileText size={17}/><span><strong>{label(item)}</strong><small>{itemType(item)}</small></span>
-          <ArrowRight size={16}/>
-        </button>) : <Empty icon={Compass} title="还没有调研记录"
-          action={<Button variant="primary" icon={Plus} onClick={onLibrary}>建立分类</Button>}>
-          添加一个普通分类，再创建该领域下的选题方向。
-        </Empty>}
-      </section>
-      <section className="surface">
-        <div className="section-title"><h2>优先选题</h2><Target size={17}/></div>
-        {priorities.length ? priorities.slice(0, 6).map(({record}) => <button type="button" className="recent-row" key={record.id} onClick={() => onSelect(record)}>
-          <Target size={17}/><span><strong>{label(record)}</strong><small>优先研究</small></span><ArrowRight size={16}/>
-        </button>) : <p className="quiet-note">在具体选题的属性中将决策状态设为「优先研究」，即可在这里查看。</p>}
-        <Button icon={GitFork} variant="ghost" onClick={onMap}>浏览科研地图</Button>
-      </section>
-    </div>
-  </main>;
-}
-
-export function Catalogue({ token, group, selected, sectionId, epoch, guard, tree, onError, onChanged }: {
+export function Catalogue({ token, group, selected, sectionId, epoch, guard, tree, onError, onChanged, onVisit }: {
   token: string; group: "reference" | "prompt"; selected: string | null; sectionId: string | null; epoch: number; guard: NavigationGuard; tree: TreeEntry[];
-  onError: (error: unknown) => void; onChanged: () => void;
+  onError: (error: unknown) => void; onChanged: () => void; onVisit: (item:Item)=>void;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -141,7 +101,7 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
         fields: {...source.record.fields, title: label(source.record) + "（副本）", group: "自定义"}, body: source.body,
       });
       const created = result.data.results[0];
-      if (created) { setActive(created); onChanged(); }
+      if (created) { setActive(created); onChanged(); onVisit(created); }
     } catch (error) { onError(error); }
   }
 
@@ -166,7 +126,7 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
           value={query} onChange={event => {setQuery(event.target.value);setCursor(null);}}/></div>
         {records?.map(item => <button type="button" className={"recent-row" + (active?.id === item.id ? " selected" : "")}
           key={item.id} onClick={() => { void (async () => {
-            if (!guard.current || await guard.current()) {setActive(item);setAttachments(false);}
+            if (!guard.current || await guard.current()) {setActive(item);setAttachments(false);onVisit(item);}
           })(); }}>
           <Icon size={17}/><span><strong>{label(item)}</strong><small>{group === "reference" ? field(item, "doi", "未登记 DOI") : field(item, "group", "提示词")}</small></span>
           <ArrowRight size={15}/>
@@ -188,9 +148,9 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
           <Button onClick={() => void (async () => {if (!guard.current || await guard.current()) setAttachments(value => !value);})()}>
             {attachments ? "返回阅读笔记" : "文献附件"}</Button>
           {attachments ? <Links key={active.id} token={token} owner={active} types={["attachment"]} epoch={epoch} guard={guard}
-            onChanged={onChanged} onError={onError}/>
+            onChanged={onChanged} onError={onError} onVisit={onVisit}/>
             : <Sections key={active.id} token={token} owner={active} chosen={selected === active.id ? sectionId : null} epoch={epoch} guard={guard}
-              onChanged={onChanged} onError={onError}/>}
+              onChanged={onChanged} onError={onError} onVisit={onVisit}/>}
         </> : <>
           <div className="page-actions catalogue-actions">
             {active.source === "builtin" && <Button icon={Copy} onClick={() => void duplicatePrompt(active)}>复制为自定义模板</Button>}
@@ -203,7 +163,7 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
       </div>
     </div>
     {adding && <AddCatalogue token={token} group={group} onClose={() => setAdding(false)}
-      onCreated={item => { setAdding(false); setActive(item); onChanged(); }}/>}
+      onCreated={item => { setAdding(false); setActive(item); onChanged(); onVisit(item); }}/>}
     {editing && active?.kind === "reference" && <EditReference token={token} item={active}
       onClose={() => setEditing(false)} onSave={item => {setActive(item);setEditing(false);onChanged();}}/>}
     {previewing && active && group === "prompt" && <PromptPreview token={token} prompt={active} onClose={() => setPreviewing(false)}/>}

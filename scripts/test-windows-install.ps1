@@ -408,6 +408,15 @@ try {
         throw '安装版附件版本撤销未恢复原始路径。'
     }
 
+    $homepage = (Invoke-ResearchCli @('workspace','home-activity') @{
+        visited_ids=@($moveTarget,$summaryTopic,$otherDirection,$summaryTopic);limit=2
+    }).data
+    if ($homepage.visited.Count -ne 2 -or $homepage.visited[0].record.id -ne $summaryTopic -or
+        $homepage.visited[0].path[-1] -ne '汇总验收选题' -or $homepage.visited[1].record.id -ne $otherDirection -or
+        ($homepage.modified | Where-Object { $_.record.id -eq $moveTarget -or $_.record.source -eq 'builtin' })) {
+        throw '安装版首页活动出现顺序、路径或生命周期错误。'
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -472,6 +481,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     AttachmentUsageVerified = $true
     AssetReclamationVerified = $true
     AttachmentVersionVerified = $true
+    HomeActivityVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

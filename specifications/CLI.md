@@ -6,7 +6,7 @@
 
 | 目标 | 命令 |
 | --- | --- |
-| 创建、查看或检查工作区 | workspace create、workspace info、workspace doctor |
+| 创建、查看或检查工作区 | workspace create、workspace info、workspace home-activity、workspace doctor |
 | 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create |
 | 正文 | section list、section get、section set-content |
 | 搜索 | search query |

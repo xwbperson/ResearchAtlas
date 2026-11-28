@@ -3,6 +3,53 @@ use serde_json::json;
 use uuid::Uuid;
 
 #[test]
+fn home_activity_uses_actual_order_and_hides_archived_branches_and_builtin_content() {
+    use research_core::dispatch;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temporary.path().join("工作区"), "首页活动").unwrap();
+    let empty = dispatch(&ws, "workspace home-activity", json!({})).unwrap();
+    assert_eq!(empty["modified"], json!([]));
+    assert_eq!(empty["visited"], json!([]));
+
+    let [
+        branch,
+        hidden_direction,
+        hidden_topic,
+        visible_direction,
+        visible_topic,
+        reference,
+        archived_reference,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":branch,"kind":"category","fields":{"title":"归档分类","role":"branch"}},
+        {"action":"create","id":hidden_direction,"kind":"category","fields":{"title":"隐藏方向","role":"direction","parent_id":branch}},
+        {"action":"create","id":hidden_topic,"kind":"topic","fields":{"title":"隐藏选题","direction_id":hidden_direction}},
+        {"action":"create","id":visible_direction,"kind":"category","fields":{"title":"可见方向","role":"direction"}},
+        {"action":"create","id":visible_topic,"kind":"topic","fields":{"title":"可见选题","direction_id":visible_direction}},
+        {"action":"create","id":reference,"kind":"reference","fields":{"title":"可见文献","type":"article"}},
+        {"action":"create","id":archived_reference,"kind":"reference","fields":{"title":"旧文献","type":"article"}}
+    ]})).unwrap();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"archive","id":branch,"expect_revision":ws.record(branch).unwrap().revision,"archived":true},
+        {"action":"archive","id":archived_reference,"expect_revision":ws.record(archived_reference).unwrap().revision,"archived":true},
+        {"action":"update","id":visible_direction,"expect_revision":ws.record(visible_direction).unwrap().revision,"fields":{"summary":"最近修改"}}
+    ]})).unwrap();
+    let activity=dispatch(&ws,"workspace home-activity",json!({
+        "visited_ids":[hidden_topic, reference, Uuid::new_v4(), visible_topic, reference, archived_reference]
+    })).unwrap();
+    assert_eq!(activity["reference_count"], 1);
+    let visited = activity["visited"].as_array().unwrap();
+    assert_eq!(visited.len(), 2);
+    assert_eq!(visited[0]["record"]["id"], json!(reference));
+    assert_eq!(visited[1]["path"], json!(["可见方向", "可见选题"]));
+    let edited = activity["modified"].as_array().unwrap();
+    assert_eq!(edited.len(), 3);
+    assert_eq!(edited[0]["record"]["id"], json!(visible_direction));
+    assert!(edited.iter().all(|row| row["record"]["kind"] != "section"));
+}
+
+#[test]
 fn two_workspaces_keep_drafts_assets_templates_and_tasks_bound_to_their_origin() {
     use research_core::{AttachmentAdd, Draft, Kind, RecordQuery};
     use std::fs;

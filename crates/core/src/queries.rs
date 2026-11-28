@@ -47,6 +47,27 @@ pub struct SearchResult {
     pub next_cursor: Option<Uuid>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HomeActivityQuery {
+    #[serde(default)]
+    visited_ids: Vec<Uuid>,
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct ActivityItem {
+    record: Record,
+    path: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct HomeActivity {
+    modified: Vec<ActivityItem>,
+    visited: Vec<ActivityItem>,
+    reference_count: i64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MaterialLinksQuery {
@@ -136,6 +157,37 @@ impl Workspace {
         self.read(|db, _| {
             let record = require_record(db, id)?;
             path_titles(db, &record)
+        })
+    }
+
+    pub(crate) fn home_activity(&self, query: HomeActivityQuery) -> Result<HomeActivity> {
+        const HIDDEN: &str = "WITH RECURSIVE hidden(id) AS (
+            SELECT id FROM records WHERE archived_at IS NOT NULL OR deleted_at IS NOT NULL
+            UNION SELECT child.id FROM records child JOIN hidden parent ON child.scope_id=parent.id
+        )";
+        const SURFACES: &str = "record.kind IN ('category','topic','section','reference','resource','attachment','prompt')
+            AND record.id NOT IN (SELECT id FROM hidden)";
+        let limit = query.limit.unwrap_or(8).clamp(1, 20);
+        let visited_ids: Vec<_> = query.visited_ids.into_iter().take(40).collect();
+        self.read(|db,_|{
+            let modified=format!("{HIDDEN} SELECT record.id FROM records record WHERE {SURFACES}
+                AND record.source <> 'builtin' AND (record.kind <> 'section' OR record.body_hash <> ?2 OR record.revision > 1)
+                ORDER BY record.updated_at DESC, record.id LIMIT ?1");
+            let visited=format!("{HIDDEN} SELECT record.id FROM json_each(?1) visit JOIN records record ON record.id = visit.value
+                WHERE {SURFACES} GROUP BY record.id ORDER BY min(visit.key) LIMIT ?2");
+            let mut recent_query=db.prepare(&modified)?;
+            let mut visit_query=db.prepare(&visited)?;
+            let load=|id:String|{
+                let record=require_record(db,crate::diagnostics::parse_id(&id)?)?;
+                Ok(ActivityItem{path:path_titles(db,&record)?,record})
+            };
+            let modified=recent_query.query_map(params![limit,crate::journal::digest(b"")],|row|row.get(0))?
+                .map(|id|load(id?)).collect::<Result<_>>()?;
+            let visited=visit_query.query_map(params![serde_json::to_string(&visited_ids)?,limit],|row|row.get(0))?
+                .map(|id|load(id?)).collect::<Result<_>>()?;
+            let reference_count=db.query_row(&format!("{HIDDEN} SELECT count(*) FROM records
+                WHERE kind='reference' AND id NOT IN (SELECT id FROM hidden)"),[],|row|row.get(0))?;
+            Ok(HomeActivity{modified,visited,reference_count})
         })
     }
 

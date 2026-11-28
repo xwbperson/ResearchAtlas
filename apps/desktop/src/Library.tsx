@@ -14,14 +14,14 @@ import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
 import { TreeMoveDialog, TreeRenameDialog, type TreeDestination } from "./TreeOperations";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
-type CreateKind = "branch" | "direction" | "topic";
+export type CreateKind = "branch" | "direction" | "topic";
 type DetailTab = "overview" | "content" | "children" | "resources" | "evaluation" | "attachments";
 
 const TAB_NAMES: Record<DetailTab, string> = {
   overview: "概览", content: "调研", children: "具体选题", resources: "科研资源", evaluation: "评估", attachments: "附件",
 };
 
-export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onChanged, onError }: {
+export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onVisit, onChanged, onError }: {
   token: string;
   workspaceId: string;
   tree: TreeEntry[];
@@ -32,6 +32,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   archived: boolean;
   onArchiveToggle: () => void;
   onSelect: (item: Item) => void;
+  onVisit: (item: Item) => void;
   onChanged: () => void;
   onError: (error: unknown) => void;
 }) {
@@ -58,7 +59,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       {...separator}/>
     <section className="work-area">
       {active ? <Detail key={active.id} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
-        guard={guard} archived={archived} onSelect={onSelect} onChanged={onChanged} onError={onError}
+        guard={guard} archived={archived} onSelect={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError}
         onCreate={(kind) => setCreate({ kind, parent: active })} />
         : <Empty icon={Compass} title="选择一个分类、方向或选题"
           action={<Button variant="primary" icon={Plus} onClick={() => setCreate({ kind: "branch", parent: null })}>新建分类</Button>}>
@@ -77,9 +78,10 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   </div>;
 }
 
-function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect, onChanged, onError, onCreate }: {
+function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect, onVisit, onChanged, onError, onCreate }: {
   token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard; archived:boolean;
   onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
+  onVisit: (item: Item) => void;
   onCreate: (kind: CreateKind) => void;
 }) {
   const [tab, setTab] = useState<DetailTab>(sectionId ? "content" : "overview");
@@ -165,7 +167,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
         <RelatedObjects token={token} owner={item} tree={tree} epoch={epoch} onSelect={onSelect} onChanged={onChanged}/>
       </div>}
       {tab === "content" && <Sections token={token} owner={item} chosen={sectionId} epoch={epoch}
-        guard={guard} onChanged={onChanged} onError={onError} />}
+        guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "children" && <div>
         <div className="section-title"><h2>{branch ? "子分类" : "具体选题"}</h2>
           {branch && <Button icon={Plus} onClick={() => onCreate("branch")}>添加普通分类</Button>}
@@ -174,9 +176,9 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
           : <Empty icon={List} title={branch ? "还没有子分类" : "还没有具体选题"} />}
       </div>}
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
-        guard={guard} includeArchived={archived} onChanged={onChanged} onError={onError} />}
+        guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}
-        guard={guard} includeArchived={archived} onChanged={onChanged} onError={onError} />}
+        guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "evaluation" && <EvaluationHistory token={token} owner={item} epoch={epoch} onChanged={onChanged} />}
     </div>
     {edit && <EditItem token={token} item={item} onCancel={() => setEdit(false)} onSaved={() => { setEdit(false); onChanged(); }} />}
@@ -288,9 +290,9 @@ export function RecordRows({ records, onSelect }: { records: Item[]; onSelect: (
   })}</div>;
 }
 
-export function Sections({ token, owner, chosen, epoch, guard, onChanged, onError }: {
+export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChanged, onError }: {
   token: string; owner: Item; chosen: string | null; epoch: number; guard: NavigationGuard;
-  onChanged: () => void; onError: (error: unknown) => void;
+  onVisit?: (item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
   const [current, setCurrent] = useState<string | null>(chosen);
@@ -323,7 +325,9 @@ export function Sections({ token, owner, chosen, epoch, guard, onChanged, onErro
         title: newTitle, key, owner_id: owner.id, owner_type: owner.kind,
         sort_order: (records?.length ?? 0) * 10 + 1000,
       } });
-      setCurrent(result.data.results[0]?.id ?? null);
+      const section=result.data.results[0];
+      setCurrent(section?.id??null);
+      if(section)onVisit?.(section);
       setAdding(false); setNewTitle(""); onChanged();
     } catch (failure) {
       setError(errorText(failure));
@@ -337,7 +341,9 @@ export function Sections({ token, owner, chosen, epoch, guard, onChanged, onErro
       <div className="section-menu-title"><h2>板块目录</h2><Button icon={Plus} variant="ghost" onClick={() => setAdding(true)} aria-label="添加板块" /></div>
       {records?.map(record => <button type="button" key={record.id} className={selected?.id === record.id ? "active" : ""}
         onClick={() => { void (async () => {
-          if (selected?.id !== record.id && (!guard.current || await guard.current())) setCurrent(record.id);
+          if (selected?.id === record.id || !guard.current || await guard.current()) {
+            setCurrent(record.id);onVisit?.(record);
+          }
         })(); }}><FileText size={15}/><span>{label(record)}</span></button>)}
     </aside>
     {selected ? <div className="section-content">
@@ -348,9 +354,9 @@ export function Sections({ token, owner, chosen, epoch, guard, onChanged, onErro
         <summary>本板块的文献、资源和附件</summary>
         {materials && <>
           <Links key={selected.id + "materials"} token={token} owner={selected} types={["reference", "resource"]} epoch={epoch}
-            guard={guard} onChanged={onChanged} onError={onError}/>
+            guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}/>
           <Links key={selected.id + "attachments"} token={token} owner={selected} types={["attachment"]} epoch={epoch}
-            guard={guard} onChanged={onChanged} onError={onError}/>
+            guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}/>
         </>}
       </details>
     </div> : <Empty icon={FileText} title={records === null ? "正在读取板块" : "还没有调研板块"} />}
@@ -365,7 +371,7 @@ export function Sections({ token, owner, chosen, epoch, guard, onChanged, onErro
   </div>;
 }
 
-function CreateForm({ token, initial, parent, tree, onCancel, onCreated }: {
+export function CreateForm({ token, initial, parent, tree, onCancel, onCreated }: {
   token: string; initial: CreateKind; parent: Item | null; tree: TreeEntry[]; onCancel: () => void; onCreated: (item: Item) => void;
 }) {
   const [kind, setKind] = useState(initial);
@@ -376,6 +382,7 @@ function CreateForm({ token, initial, parent, tree, onCancel, onCreated }: {
   const candidates = tree.filter(({ record }) => record.kind === "category" && record.fields.role === (kind === "topic" ? "direction" : "branch"));
   const chosen = candidates.some(({ record }) => record.id === parentId) ? parentId : "";
   async function create() {
+    if(busy||!title.trim()||kind==="topic"&&!chosen)return;
     setBusy(true); setError("");
     try {
       const group = kind === "topic" ? "topic" : "category";
@@ -391,11 +398,12 @@ function CreateForm({ token, initial, parent, tree, onCancel, onCreated }: {
       setBusy(false);
     }
   }
-  return <Modal title="新建科研对象" onClose={onCancel}>
+  return <Modal title="新建科研对象" onClose={()=>{if(!busy)onCancel();}}>
     <form onSubmit={event => { event.preventDefault(); void create(); }}>
       <label>类型<select value={kind} onChange={event => setKind(event.target.value as CreateKind)}>
         <option value="branch">普通分类</option><option value="direction">选题方向</option><option value="topic">具体选题</option>
       </select></label>
+      {kind==="topic"&&!candidates.length&&<p className="muted">请先创建一个选题方向。</p>}
       <label>名称<input required value={title} onChange={event => setTitle(event.target.value)} autoFocus /></label>
       <label>{kind === "topic" ? "主方向" : "上级分类"}<select required={kind === "topic"} value={chosen} onChange={event => setParentId(event.target.value)}>
         <option value="">{kind === "topic" ? "请选择方向" : "工作区根目录"}</option>
@@ -404,8 +412,8 @@ function CreateForm({ token, initial, parent, tree, onCancel, onCreated }: {
         </option>)}
       </select></label>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="modal-actions"><Button onClick={onCancel}>取消</Button>
-        <Button variant="primary" type="submit" disabled={busy || !title.trim()}>创建</Button></div>
+      <div className="modal-actions"><Button onClick={onCancel} disabled={busy}>取消</Button>
+        <Button variant="primary" type="submit" disabled={busy||!title.trim()||kind==="topic"&&!chosen}>创建</Button></div>
     </form>
   </Modal>;
 }
@@ -469,9 +477,9 @@ function attachmentName({link,to}:LinkRow) {
   return field(link,"display_name_override") || label(to);
 }
 
-export function Links({ token, owner, types, epoch, guard, includeArchived=false, onChanged, onError }: {
+export function Links({ token, owner, types, epoch, guard, includeArchived=false, onVisit, onChanged, onError }: {
   token: string; owner: Item; types: ("reference" | "resource" | "attachment")[]; epoch: number;
-  guard: NavigationGuard; includeArchived?:boolean; onChanged: () => void; onError: (error: unknown) => void;
+  guard: NavigationGuard; includeArchived?:boolean; onVisit?:(item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
 }) {
   const [summary,setSummary]=useState(false);
   const [loaded,setLoaded]=useState<{summary:boolean;rows:LinkRow[]}|null>(null);
@@ -644,6 +652,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     if(next===summary)return;
     setSummary(next);setNotice("");setLoadFailure("");setCheckedLinks([]);setActiveItem(null);
   }
+  function openRow(row:LinkRow){setActiveItem(row);onVisit?.(row.to);}
   return <section>
     <div className="section-title"><h2>{attachments ? "附件" : "关联资料"}</h2>
       {supportsSummary&&<div className="segmented" role="group" aria-label={attachments?"附件范围":"科研资源范围"}>
@@ -709,11 +718,11 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
         return <details className="reference-group" key={id}>
           <summary>{label(reference)}<small className="muted">{group.length} 处关联</small></summary>
           {group.map(row=><div className="record-row static" key={row.link.id}>
-            <button type="button" className="record-detail-button" onClick={()=>setActiveItem(row)}>
+            <button type="button" className="record-detail-button" onClick={()=>openRow(row)}>
               {row.owner_path?.join(" / ")}
             </button>
             {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
-            <Button onClick={()=>setActiveItem(row)}>查看文献证据</Button>
+            <Button onClick={()=>openRow(row)}>查看文献证据</Button>
           </div>)}
         </details>;
       })}</div>
@@ -730,7 +739,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
           const selected=event.currentTarget.checked;
           setCheckedLinks(current=>selected?[...current,link.id]:current.filter(id=>id!==link.id));
         }}/>}
-      <Icon size={18}/><button type="button" className="record-detail-button" onClick={()=>setActiveItem(row)}>
+      <Icon size={18}/><button type="button" className="record-detail-button" onClick={()=>openRow(row)}>
         {attachmentName(row)}
         {owner_path&&<small className="material-owner" title={owner_path.join(" / ")}>{owner_path.join(" / ")}</small>}
       </button>
@@ -761,7 +770,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     {activeItem?.to.kind==="resource"&&<ResourceForm token={token} item={activeItem.to} link={activeItem.link}
       ownerPath={activeItem.owner_path??[label(owner)]} guard={guard} onClose={()=>setActiveItem(null)} onChanged={onChanged}>
       <Links token={token} owner={activeItem.to} types={["attachment"]} epoch={epoch}
-        guard={guard} onChanged={onChanged} onError={onError}/>
+        guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}/>
     </ResourceForm>}
     {resourceForm&&<ResourceForm token={token} owner={owner} guard={guard} onClose={()=>setResourceForm(false)} onChanged={onChanged}/>}
     {folderDialog&&<AttachmentFolderDialog token={token} owner={owner} folders={folders} folder={folderDialog.folder}

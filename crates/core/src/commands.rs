@@ -12,6 +12,7 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
         .ok_or_else(|| unsupported(command))?;
     match (group, action) {
         ("workspace", "info") => Ok(json!(workspace.info()?)),
+        ("workspace", "home-activity") => Ok(json!(workspace.home_activity(decode(payload)?)?)),
         ("workspace", "doctor") => Ok(json!(workspace.doctor()?)),
         ("workspace", "constraints") => Ok(json!(workspace.research_constraints()?)),
         ("workspace", "save-constraints") => {

@@ -4,10 +4,11 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, X } from "lucide-react";
 import { cloneWorkspace, errorCode, errorText, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
-import { Library, Links } from "./Library";
+import { CreateForm, Library, Links, type CreateKind } from "./Library";
+import { Home, visibleResearchTree } from "./Home";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
-import { Catalogue, Evaluations, Home, Settings, Welcome } from "./Views";
+import { Catalogue, Evaluations, Settings, Welcome } from "./Views";
 import { ResearchMap } from "./ResearchMap";
 import { GlobalSearch } from "./GlobalSearch";
 import type { NavigationGuard } from "./Editor";
@@ -19,6 +20,15 @@ const NAVIGATION = [
   ["evaluation", "评估", Target], ["map", "科研地图", GitFork], ["prompt", "提示词", Sparkles],
   ["settings", "设置", SettingsIcon],
 ] as const;
+
+const visitStorageKey=(id:string)=>`researchatlas.visited.v1.${id}`;
+function readVisits(workspaceId:string):string[] {
+  try{
+    const saved:unknown=JSON.parse(localStorage.getItem(visitStorageKey(workspaceId))??"[]");
+    if(Array.isArray(saved))return saved.filter((id):id is string=>typeof id==="string"&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)).slice(0,40);
+  }catch{ /* Local visit history is optional. */ }
+  return [];
+}
 
 export function App() {
   const [workspace, setWorkspace] = useState<ActiveWorkspace | null>(null);
@@ -41,12 +51,23 @@ export function App() {
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [material, setMaterial] = useState<Item | null>(null);
+  const [homeCreate,setHomeCreate]=useState<CreateKind|null>(null);
+  const [visitedIds,setVisitedIds]=useState<string[]>([]);
+  const visits=useRef<{workspaceId:string;ids:string[]}|null>(null);
   const guard: NavigationGuard = useRef(null);
   const token = workspace?.token;
   const recoveryRequired = workspace?.recovery_required;
+  const workspaceId=workspace?.info.workspace_id;
 
   const changed = useCallback(() => setEpoch(current => current + 1), []);
   const report = useCallback((error: unknown) => setError(errorText(error)), []);
+  const rememberVisit=useCallback((item:Item)=>{
+    const previous=visits.current;
+    if(!workspaceId||previous?.workspaceId!==workspaceId||item.deleted_at||previous.ids[0]===item.id)return;
+    const ids=[item.id,...previous.ids.filter(id=>id!==item.id)].slice(0,40);
+    visits.current={workspaceId,ids};setVisitedIds(ids);
+    try{localStorage.setItem(visitStorageKey(workspaceId),JSON.stringify(ids));}catch{ /* Keep the current session's visits. */ }
+  },[workspaceId]);
 
   useEffect(() => {
     let active = true;
@@ -158,6 +179,9 @@ export function App() {
   function activate(next: ActiveWorkspace) {
     setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false);setScreen(next.recovery_required ? "settings" : "home");
     setWorkspace(next); setCreate(false); setRestore(false); setClone(false); setSearch(false); setImporting(false); setExporting(false); setMaterial(null);
+    setHomeCreate(null);
+    const ids=readVisits(next.info.workspace_id);
+    visits.current={workspaceId:next.info.workspace_id,ids};setVisitedIds(ids);
     void recentWorkspaces().then(setRecents).catch(report);
   }
 
@@ -200,11 +224,12 @@ export function App() {
         if (owner.kind !== "reference" && (revealArchived || owner.archived_at)) setIncludeArchived(true);
         setScreen(owner.kind === "reference" ? "reference" : "library");
       } catch (error) {
-        report(error);
+        report(error);return;
       }
     } else {
       return;
     }
+    rememberVisit(item);
     setSearch(false);
   }
 
@@ -247,14 +272,17 @@ export function App() {
             aria-current={screen === value ? "page" : undefined} disabled={workspace.recovery_required && value !== "settings"}
             onClick={() => void navigate(value)}><Icon size={20} strokeWidth={1.65}/><span>{name}</span></button>)}
         </nav>
-        {screen === "home" && <Home workspace={workspace} tree={tree} onLibrary={() => void navigate("library")}
-          onReferences={() => void navigate("reference")} onMap={() => void navigate("map")} onSelect={item => void openItem(item)} />}
+        {screen === "home" && <Home workspace={workspace} tree={tree} visitedIds={visitedIds} epoch={epoch} loading={loading}
+          onLibrary={() => void navigate("library")} onReferences={() => void navigate("reference")}
+          onMap={() => void navigate("map")} onPrompts={()=>void navigate("prompt")} onImport={()=>setImporting(true)}
+          onCreate={setHomeCreate} onSelect={item => void openItem(item)} />}
         {screen === "library" && <Library key={workspace.token} token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} selected={selected} sectionId={sectionId} epoch={epoch}
           guard={guard} archived={includeArchived} onArchiveToggle={()=>setIncludeArchived(value=>!value)}
-          onSelect={item => void openItem(item)} onChanged={changed} onError={report} />}
+          onSelect={item => void openItem(item)} onVisit={rememberVisit} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token}
-          group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree} onChanged={changed} onError={report}/>}
+          group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree}
+          onVisit={rememberVisit} onChanged={changed} onError={report}/>}
         {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
         {screen === "map" && <ResearchMap token={workspace.token} workspaceId={workspace.info.workspace_id} tree={tree} onSelect={item => void openItem(item)} />}
@@ -271,6 +299,8 @@ export function App() {
     {create && <CreateWorkspace busy={opening} onClose={() => setCreate(false)} onCreate={name => void changeWorkspace(name)} />}
     {restore && <CreateWorkspace operation="restore" busy={opening} onClose={() => setRestore(false)} onCreate={name => void recover(name)} />}
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={name => void createIndependentCopy(name)} />}
+    {workspace&&homeCreate&&<CreateForm token={workspace.token} initial={homeCreate} parent={null} tree={visibleResearchTree(tree)}
+      onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>}
     {search && workspace && <GlobalSearch token={workspace.token} epoch={epoch} tree={tree} onClose={() => setSearch(false)}
       onSelect={hit => void openItem(hit.record,hit.archived)} />}
     {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)} onChanged={changed} />}
@@ -282,7 +312,7 @@ export function App() {
     {workspace && material?.kind === "resource" && <ResourceForm key={workspace.token+material.id}
       token={workspace.token} item={material} guard={guard} onClose={() => setMaterial(null)} onChanged={changed}>
       <Links token={workspace.token} owner={material} types={["attachment"]} epoch={epoch}
-        guard={guard} onChanged={changed} onError={report}/>
+        guard={guard} onVisit={rememberVisit} onChanged={changed} onError={report}/>
     </ResourceForm>}
   </div>;
 }
