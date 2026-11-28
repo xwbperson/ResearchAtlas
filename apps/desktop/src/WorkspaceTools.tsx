@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArchiveRestore, ClipboardCheck, Copy, Download, HardDrive, ScanLine } from "lucide-react";
-import { applyRepair, backupWorkspace, chooseRepair, DEFAULT_PACKAGE_LIMITS, errorText, exportResearch, label, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
+import { applyRepair, backupWorkspace, chooseRepair, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, exportResearch, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { UpdateTargets } from "./UpdateTargets";
@@ -41,9 +41,9 @@ const BUILT_IN_EXPORTS = [
     resources: false, evaluations: false, prompts: false}},
 ] as const;
 
-type ExportPreview = {records: number; entries: number; bytes: number; largest_file_bytes: number; omitted: unknown[];
-  includes_personal_notes: boolean; default_limits_supported: boolean;
-  report_files?: number; attachment_files?: number;
+type ExportPreview = {plan:string;format:ExportFormat;records: number; entries: number; bytes: number; largest_file_bytes: number;
+  omitted:unknown[];includes_personal_notes: boolean; default_limits_supported?:boolean; approximate?:boolean;
+  report_files?: number; attachment_files: number;attachment_bytes:number;files:{path:string;size_bytes:number}[];
   history?: {changes:number; body_versions:number; omitted:number};
   includes_specifications?: boolean;
   update_targets?: Array<{id:string;title:string;owner_title:string|null;expect_revision:number;expect_body_hash:string|null}>;
@@ -68,7 +68,6 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   const [flags, setFlags] = useState(DEFAULT_EXPORT_FLAGS);
   const [range, setRange] = useState<ExportRange>(initialRoots?.length ? "multiple" : item ? "selected" : "workspace");
   const [roots, setRoots] = useState<string[]>(initialRoots ?? []);
-  const [query, setQuery] = useState("");
   const [limits, setLimits] = useState(DEFAULT_PACKAGE_LIMITS);
   const [directory, setDirectory] = useState("科研数据包");
   const [failure, setFailure] = useState("");
@@ -79,19 +78,15 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   const exchange = format === "zip" || format === "directory";
   const splitMarkdown = format === "markdown_objects" || format === "markdown_sections";
   const directoryOutput = format === "directory" || splitMarkdown;
+  const supportsAssetBytes=format!=="csv"&&format!=="json";
   const scope = incremental ? {roots,update_bodies:true,personal:flags.personal,archived:false}
     : {...flags,history:exchange&&flags.history===true,specifications:exchange&&flags.specifications===true,
+      asset_bytes:supportsAssetBytes&&flags.attachments===true&&flags.asset_bytes===true,
       roots:range === "selected" && item ? [item.id] : range === "multiple" ? roots : []};
   const validLimits = validPackageLimits(limits);
-  const selectedRoots = new Set(roots);
-  const knownRoots = range === "multiple" && !incremental ? new Set(tree.map(({record}) => record.id)) : null;
-  const missingRoots = knownRoots ? roots.filter(id => !knownRoots.has(id)) : [];
-  const validRange = (!incremental && range === "workspace") || (scope.roots.length > 0 && !missingRoots.length);
-  const search = query.trim().toLowerCase();
-  const choiceList = range === "multiple" ? [
-    ...tree.filter(({record}) => selectedRoots.has(record.id)),
-    ...tree.filter(({record}) => !selectedRoots.has(record.id) && label(record).toLowerCase().includes(search)).slice(0, 150),
-  ] : [];
+  const exportLimits=exchange?limits:DEFAULT_PACKAGE_LIMITS;
+  const validRange = (!incremental && range === "workspace") || scope.roots.length > 0;
+  const canPreview=validRange&&(!exchange||validLimits);
   const invalidate = () => { setPreview(null); setOutput(null); };
 
   function capturePreset(): ExportPreset {
@@ -108,7 +103,7 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       || (preset.incremental === true && (!["zip","directory"].includes(preset.format) || preset.range !== "multiple"))) {
       throw new Error("导出预设格式无效");
     }
-    setFormat(preset.format); setRange(preset.range); setRoots(preset.roots); setQuery("");
+    setFormat(preset.format); setRange(preset.range); setRoots(preset.roots);
     setIncremental(preset.incremental === true);
     setFlags(Object.fromEntries([...EXPORT_FLAGS,...PACKAGE_EXTRAS].map(([key]) => [key, preset.flags[key] === true])));
     setLimits(preset.limits); setDirectory(preset.directory);
@@ -116,17 +111,19 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   }
 
   async function perform(write: boolean) {
-    if (!validRange) return;
+    if (!canPreview || busy || (write&&!preview)) return;
     setBusy(true); setFailure("");
     try {
       if (write) {
-        const result = await exportResearch(token, format, scope, directoryOutput ? directory : null, limits);
+        const result = await exportResearch(token, format, scope, directoryOutput ? directory : null, exportLimits, preview?.plan);
         if (result) setOutput(result);
       } else {
-        setPreview(await request(token, "export preview", { scope, limits, ...(splitMarkdown ? {format} : {}) }));
+        setPreview(null);
+        setPreview(await request<ExportPreview>(token, "export preview", { scope, limits:exportLimits, format }));
       }
     } catch (error) {
       setFailure(errorText(error));
+      if(["PLAN_STALE","FILE_CHANGED","BODY_CONFLICT"].includes(errorCode(error)))setPreview(null);
     } finally { setBusy(false); }
   }
   return <Modal title="导出科研资料" wide onClose={() => { if (!busy) onClose(); }}>
@@ -137,7 +134,7 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       if (incremental !== update) {
         setRange(update || initialRoots?.length ? "multiple" : item ? "selected" : "workspace");
         setRoots(update ? item?.kind==="section" ? [item.id] : [] : initialRoots ?? []);
-        setQuery(""); setDirectory(update ? "AI 增量更新包" : "科研数据包");
+        setDirectory(update ? "AI 增量更新包" : "科研数据包");
       }
       setIncremental(update);
       setFormat(preset.format); setFlags(preset.flags); setFailure(""); invalidate();
@@ -153,27 +150,18 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       <label className="check-field"><input type="checkbox" checked={flags.personal===true} disabled={busy}
         onChange={event=>{setFlags(previous=>({...previous,personal:event.target.checked}));invalidate();}}/>允许导出所选个人板块</label>
       <UpdateTargets token={token} tree={tree} initialOwner={item?.kind==="section"?item.scopeId??undefined:item?.id}
-        selected={roots} includePersonal={flags.personal===true}
+        selected={roots} includePersonal={flags.personal===true} initialKind={item?.kind}
         disabled={busy} onChange={ids=>{setRoots(ids);invalidate();}}/>
     </> : <>
     <label>范围<select value={range} disabled={busy} onChange={event => {
       setRange(event.target.value as ExportRange); invalidate();
     }}>
       {item && <option value="selected">{item.name}</option>}<option value="workspace">整个工作区</option>
-      <option value="multiple">选择多个分类、方向或选题</option>
+      <option value="multiple">选择多个对象</option>
     </select></label>
-    {range === "multiple" && <fieldset disabled={busy} className="import-options">
-      <label>查找对象<input value={query} onChange={event => setQuery(event.target.value)}/></label>
-      <p className="muted">已选 {roots.length} 项</p>
-      {!!missingRoots.length && <div>
-        <p className="form-error" role="alert">{missingRoots.length} 个预设对象当前不可用。请移除这些对象或重新选择范围。</p>
-        <Button onClick={() => {setRoots(roots.filter(id => knownRoots?.has(id))); invalidate();}}>移除不可用对象</Button>
-      </div>}
-      <div className="export-choices">{choiceList.map(({record}) => <label key={record.id} className="check-field">
-        <input type="checkbox" checked={roots.includes(record.id)} onChange={event => {
-          setRoots(current => event.target.checked ? [...current, record.id] : current.filter(id => id !== record.id)); invalidate();
-        }}/>{label(record)}</label>)}</div>
-    </fieldset>}
+    {range==="multiple"&&<UpdateTargets token={token} tree={tree} mode="export" initialKind={item?.kind}
+      selected={roots} includePersonal={flags.personal===true} includeArchived={flags.archived===true}
+      disabled={busy} onChange={ids=>{setRoots(ids);invalidate();}}/>}
     </>}
     <label>格式<select value={format} disabled={busy} onChange={event => {
       const next = event.target.value as ExportFormat;
@@ -188,27 +176,20 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
     </select></label>
     {directoryOutput && <label>新目录名称<input value={directory} disabled={busy} onChange={event => setDirectory(event.target.value)}/></label>}
     {!incremental&&<div className="export-options">{(exchange?[...EXPORT_FLAGS,...PACKAGE_EXTRAS]:EXPORT_FLAGS).map(([key, title]) => (
-      <label className="check-field" key={key}><input type="checkbox" checked={flags[key]}
-        disabled={busy || (key === "asset_bytes" && !flags.attachments)
+      <label className="check-field" key={key}><input type="checkbox" checked={flags[key]&&(key!=="asset_bytes"||supportsAssetBytes&&flags.attachments)}
+        disabled={busy || (key === "asset_bytes" && (!flags.attachments||!supportsAssetBytes))
           || (key === "evaluation_details" && (!flags.evaluations
             || (!splitMarkdown && format !== "markdown" && format !== "html" && format !== "csv")))}
         onChange={event => { setFlags(previous => ({...previous, [key]:event.target.checked})); invalidate(); }}/>{title}</label>
     ))}</div>}
     {exchange && <PackageLimitFields limits={limits} disabled={busy} onChange={value => { setLimits(value); invalidate(); }}/>}
-    {preview && <p className="quiet-note">
-      {preview.records.toLocaleString()} 条记录 · {splitMarkdown
-        ? `${preview.report_files ?? 0} 份 Markdown · ${preview.attachment_files ?? 0} 份附件`
-        : `${preview.entries.toLocaleString()} 个包条目`} · {(preview.bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB
-      {preview.omitted.length > 0 && " · " + preview.omitted.length.toLocaleString() + " 项省略记录"}
-      {preview.includes_personal_notes && " · 包含个人笔记"}
-      {exchange && ` · 最大单文件 ${(preview.largest_file_bytes / 1024 ** 2).toFixed(2)} MiB`}
-    </p>}
+    {preview&&<ExportPreviewDetails preview={preview} exchange={exchange} splitMarkdown={splitMarkdown}/>}
     {preview?.history && <p className="quiet-note">
       {preview.history.changes.toLocaleString()} 条修订 · {preview.history.body_versions.toLocaleString()} 份历史正文
       {preview.history.omitted>0 && ` · 排除 ${preview.history.omitted.toLocaleString()} 项历史内容`}
     </p>}
     {preview?.includes_specifications && <p className="muted">包内附带接口说明与 Schema。</p>}
-    {exchange && preview && !preview.default_limits_supported && <p className="inline-alert">此范围超过默认导入限额。再次导入时需要显式设置相应限额。</p>}
+    {exchange && preview?.default_limits_supported===false && <p className="inline-alert">此范围超过默认导入限额。可缩小范围或分批导出。保持当前范围时，导入需显式设置相应限额。</p>}
     {preview?.update_targets&&<div className="export-choices">{preview.update_targets.map(target=><div className="diagnostic-row" key={target.id}>
       <strong>{[target.owner_title,target.title].filter(Boolean).join(" / ")}</strong>
       <small>修订 {target.expect_revision} · {target.expect_body_hash ?? "首次登记正文"}</small>
@@ -219,12 +200,60 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       {output.attachment_directory && <p>随行附件 {output.attachment_files} 项 · {output.attachment_directory}</p>}</div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>{output ? "完成" : "关闭"}</Button>
       {!output && <>
-        <Button onClick={() => void perform(false)} disabled={busy || !validRange}>预览范围</Button>
+        <Button onClick={() => void perform(false)} disabled={busy || !canPreview}>预览范围</Button>
         <Button icon={Download} variant="primary" onClick={() => void perform(true)}
-          disabled={busy || !validRange || !preview || (directoryOutput && !directory.trim())}>选择位置并导出</Button>
+          disabled={busy || !canPreview || !preview || (directoryOutput && !directory.trim())}>选择位置并导出</Button>
       </>}
     </div>
   </Modal>;
+}
+
+function exportSize(bytes:number) {
+  if(bytes<1024)return bytes.toLocaleString()+" 字节";
+  const units=["KiB","MiB","GiB"];
+  const step=Math.min(units.length,Math.floor(Math.log(bytes)/Math.log(1024)));
+  return (bytes/1024**step).toLocaleString(undefined,{maximumFractionDigits:2})+" "+units[step-1];
+}
+
+function exportOmission(entry:unknown) {
+  if(!entry||typeof entry!=="object")return String(entry);
+  const item=entry as {object?:{id?:string};kind?:string;field?:string;reason?:string;sha256?:string};
+  const fields:Record<string,string>={sections:"板块集合",current_evaluation:"当前评估",asset_bytes:"附件字节"};
+  const reasons:Record<string,string>={partial_selection:"选区仅包含部分内容",excluded_by_selection:"被选区或内容选项排除",
+    dependency_outside_scope:"必要的关联对象位于导出范围之外",pending:"工作区的附件字节待补齐"};
+  return [item.object?.id,item.field?fields[item.field]??item.field:item.kind,item.reason?reasons[item.reason]??item.reason:"",item.sha256]
+    .filter(Boolean).join(" · ")||JSON.stringify(item);
+}
+
+function ExportPreviewDetails({preview,exchange,splitMarkdown}:{
+  preview:ExportPreview;exchange:boolean;splitMarkdown:boolean;
+}){
+  const [omissionLimit,setOmissionLimit]=useState(30);
+  const [fileLimit,setFileLimit]=useState(20);
+  return <section className="export-preview-detail" aria-label="导出预览">
+    <h3>导出预览</h3>
+    <dl className="metadata-grid">
+      <div><dt>记录数</dt><dd>{preview.records.toLocaleString()}</dd></div>
+      <div><dt>{exchange?"包条目":splitMarkdown?"Markdown 文件":"报告文件"}</dt>
+        <dd>{(exchange?preview.entries:preview.report_files??1).toLocaleString()}</dd></div>
+      <div><dt>{exchange?"解压总量":preview.approximate?"总量上限估算":"输出总量"}</dt><dd>{exportSize(preview.bytes)}</dd></div>
+      <div><dt>最大单文件</dt><dd>{exportSize(preview.largest_file_bytes)}</dd></div>
+      <div><dt>附件文件</dt><dd>{preview.attachment_files.toLocaleString()} 份 · {exportSize(preview.attachment_bytes)}</dd></div>
+      <div><dt>个人笔记</dt><dd>{preview.includes_personal_notes?"包含":"未纳入"}</dd></div>
+    </dl>
+    {preview.approximate&&<p className="muted">报告内的附件链接会使用实际文件名，主文件体积按最长文件名估算。</p>}
+    {preview.omitted.length>0&&<details className="export-preview-list">
+      <summary>排除及遗漏 · {preview.omitted.length.toLocaleString()} 项</summary>
+      <ol>{preview.omitted.slice(0,omissionLimit).map((entry,index)=><li key={index}>{exportOmission(entry)}</li>)}</ol>
+      {preview.omitted.length>omissionLimit&&<Button onClick={()=>setOmissionLimit(value=>value+30)}>更多遗漏项</Button>}
+    </details>}
+    {preview.files.length>0&&<details className="export-preview-list">
+      <summary>文件清单预览</summary>
+      <ol>{preview.files.slice(0,fileLimit).map(file=><li key={file.path}>{file.path} · {exportSize(file.size_bytes)}</li>)}</ol>
+      {preview.files.length>fileLimit&&<Button onClick={()=>setFileLimit(value=>value+20)}>更多文件</Button>}
+      {preview.files.length===100&&<p className="muted">文件清单预览最多显示 100 项，体积和条目数覆盖实际范围。</p>}
+    </details>}
+  </section>;
 }
 
 const LIMIT_FIELDS: Array<[keyof PackageLimits, string, number, number]> = [

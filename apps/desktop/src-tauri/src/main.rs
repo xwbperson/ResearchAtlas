@@ -669,6 +669,7 @@ async fn export_research(
     scope: ExportScope,
     limits: PackageLimits,
     directory_name: Option<String>,
+    plan: Option<String>,
 ) -> Result<Option<Value>> {
     worker(move || {
         let session = app.state::<Session>();
@@ -708,12 +709,15 @@ async fn export_research(
             return Ok(None);
         };
         session.selected(token)?;
-        let result = ws.export_data(ExportRequest {
-            path,
-            format,
-            scope,
-            limits,
-        })?;
+        let result = ws.export_reviewed(
+            ExportRequest {
+                path,
+                format,
+                scope,
+                limits,
+            },
+            plan.as_deref(),
+        )?;
         remember_export(&app, &ws, token, &result);
         Ok(Some(result))
     })

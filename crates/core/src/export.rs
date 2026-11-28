@@ -1,4 +1,4 @@
-use crate::archive::{BundleEntry, preflight, write_bundle, write_report, write_single};
+use crate::archive::{BundleEntry, preflight, write_bundle, write_report};
 use crate::assets::{asset_by_hash, inspect_asset, outside_workspace};
 use crate::domain::is_content_owner;
 use crate::history::record_changes;
@@ -108,6 +108,9 @@ struct ExportPreview {
     entries: u64,
     bytes: u64,
     largest_file_bytes: u64,
+    attachment_files: usize,
+    attachment_bytes: u64,
+    files: Vec<ExportFilePreview>,
     omitted: Vec<Value>,
     includes_personal_notes: bool,
     default_limits_supported: bool,
@@ -117,6 +120,19 @@ struct ExportPreview {
     history: Option<HistoryExportSummary>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     includes_specifications: bool,
+}
+
+#[derive(Serialize)]
+struct ExportFilePreview {
+    path: String,
+    size_bytes: u64,
+}
+
+fn file_previews(entries: &[BundleEntry]) -> impl Iterator<Item = ExportFilePreview> {
+    entries.iter().map(|entry| ExportFilePreview {
+        path: entry.path.clone(),
+        size_bytes: entry.size,
+    })
 }
 
 #[derive(Serialize, Default)]
@@ -182,28 +198,45 @@ impl Workspace {
         limits: PackageLimits,
     ) -> Result<Value> {
         self.read(|db, manifest| {
+            let scope = output_scope(scope, format);
             let data = gather(
                 self,
                 db,
                 manifest.workspace_id,
                 &manifest.name,
                 &scope,
-                format.is_split_markdown(),
+                format.is_reading_output(),
             )?;
-            if format.is_split_markdown() {
-                let report = markdown_directory(data, format, &limits)?;
-                return Ok(report.details);
-            }
-            let (_, preview) = package_contents(data, &limits)?;
-            Ok(json!(preview))
+            let plan = export_plan(&data, format, &scope, &limits)?;
+            let mut preview = if format.is_split_markdown() {
+                markdown_directory(data, format, &limits)?.details
+            } else if format.is_reading_output() {
+                reading_artifact(data, format, "preview.assets", true)?.details
+            } else {
+                let (_, preview) = package_contents(data, &limits)?;
+                json!(preview)
+            };
+            preview["format"] = json!(format);
+            preview["plan"] = json!(plan);
+            Ok(preview)
         })
     }
 
     pub fn export_data(&self, request: ExportRequest) -> Result<Value> {
+        self.export_reviewed(request, None)
+    }
+
+    pub fn export_reviewed(&self, request: ExportRequest, plan: Option<&str>) -> Result<Value> {
         let output = outside_workspace(self, &request.path)?;
         self.read(|db, workspace| {
             let reader_output = request.format.is_reading_output();
-            let data = gather(self, db, workspace.workspace_id, &workspace.name, &request.scope, reader_output)?;
+            let scope=output_scope(request.scope,request.format);
+            let data = gather(self, db, workspace.workspace_id, &workspace.name, &scope, reader_output)?;
+            if let Some(expected)=plan {
+                if export_plan(&data,request.format,&scope,&request.limits)?!=expected {
+                    return Err(Error::new("PLAN_STALE","所选内容或导出配置已变化，请重新预览"));
+                }
+            }
             if request.format.is_split_markdown() {
                 let report = markdown_directory(data, request.format, &request.limits)?;
                 write_bundle(&report.entries, &output, true, report.bytes)?;
@@ -215,22 +248,8 @@ impl Workspace {
                 }
                 return Ok(details);
             }
-            if matches!(request.format, ExportFormat::Markdown | ExportFormat::Html) {
-                return export_reading_report(data, &output, request.format);
-            }
             if reader_output {
-                let bytes = match request.format {
-                    ExportFormat::Csv => csv_report(&data)?.into_bytes(),
-                    ExportFormat::Json => serde_json::to_vec_pretty(&json!({
-                        "workspace_id": workspace.workspace_id, "title": data.manifest.title,
-                        "records": data.records, "omitted": data.manifest.omitted,
-                        "markdown": data.report.iter().filter_map(|row| row.body.as_ref().map(|body| (row.record.id, body))).collect::<BTreeMap<_, _>>(),
-                    }))?,
-                    _ => unreachable!(),
-                };
-                let entry = BundleEntry::bytes("report", bytes);
-                write_single(&entry, &output)?;
-                return Ok(json!({"path": output, "format": request.format, "size_bytes": entry.size, "sha256": entry.sha256, "records": data.included.len(), "omitted": data.manifest.omitted}));
+                return export_reading_report(data, &output, request.format);
             }
             let package_id = data.manifest.package_id;
             let (files, preview) = package_contents(data, &request.limits)?;
@@ -238,6 +257,37 @@ impl Workspace {
             Ok(json!({"path": output, "format": request.format, "package_id": package_id, "preview": preview}))
         })
     }
+}
+
+fn output_scope(mut scope: ExportScope, format: ExportFormat) -> ExportScope {
+    if matches!(format, ExportFormat::Csv | ExportFormat::Json) {
+        scope.asset_bytes = false;
+    }
+    scope
+}
+
+fn export_plan(
+    data: &ExportData,
+    format: ExportFormat,
+    scope: &ExportScope,
+    limits: &PackageLimits,
+) -> Result<String> {
+    let records = crate::journal::digest(&serde_json::to_vec(&data.records)?);
+    let files = data
+        .files
+        .values()
+        .map(BundleEntry::declaration)
+        .collect::<Vec<_>>();
+    let report_paths = data
+        .report
+        .iter()
+        .map(|row| (row.record.id, &row.path))
+        .collect::<Vec<_>>();
+    Ok(crate::journal::digest(&serde_json::to_vec(&json!({
+        "format":format,"scope":scope,"limits":limits,"workspace_id":data.manifest.source_workspace_id,
+        "title":data.manifest.title,"type":data.manifest.package_type,"roots":data.manifest.roots,
+        "omitted":data.manifest.omitted,"records":records,"files":files,"report_paths":report_paths,
+    }))?))
 }
 
 fn all_records(db: &Connection) -> Result<BTreeMap<Uuid, Record>> {
@@ -546,6 +596,7 @@ fn gather(
             let source = workspace.resolve(path)?;
             let name = format!("content/{}.md", record.id);
             let byte_count = fs::metadata(&source)?.len();
+            check_decoded_size(&name, byte_count, BODY_BYTES)?;
             if for_report {
                 let bytes = fs::read(&source)?;
                 if crate::journal::digest(&bytes) != *hash {
@@ -559,6 +610,12 @@ fn gather(
                     String::from_utf8(bytes)
                         .map_err(|_| Error::new("INVALID_UTF8", "阅读报告包含无法解码的正文"))?,
                 );
+            } else if crate::journal::current_hash(&source)?.as_ref() != Some(hash) {
+                return Err(Error::new(
+                    "BODY_CONFLICT",
+                    "正文与已登记版本不同，请先同步工作区正文",
+                )
+                .with_details(json!({"id":id})));
             }
             files.insert(
                 name.clone(),
@@ -1115,6 +1172,16 @@ fn package_contents(
         entries,
         bytes,
         largest_file_bytes: files.iter().map(|file| file.size).max().unwrap_or(0),
+        attachment_files: files
+            .iter()
+            .filter(|file| file.path.starts_with("assets/"))
+            .count(),
+        attachment_bytes: files
+            .iter()
+            .filter(|file| file.path.starts_with("assets/"))
+            .map(|file| file.size)
+            .sum(),
+        files: file_previews(&files).take(100).collect(),
         omitted: data.manifest.omitted,
         includes_personal_notes: data.personal,
         default_limits_supported: data.records.len() <= default.records
@@ -1141,11 +1208,7 @@ fn local_title_path(records: &BTreeMap<Uuid, Record>, record: &Record) -> String
     found.join(" / ")
 }
 
-fn export_reading_report(
-    mut data: ExportData,
-    output: &Path,
-    format: ExportFormat,
-) -> Result<Value> {
+fn export_reading_report(data: ExportData, output: &Path, format: ExportFormat) -> Result<Value> {
     let companion_name = match format {
         ExportFormat::Html => output.file_name(),
         _ => output.file_stem(),
@@ -1154,23 +1217,97 @@ fn export_reading_report(
     .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "报告需要合法文件名"))?;
     let companion = output.with_file_name(format!("{companion_name}.assets"));
     let companion_uri = uri_segment(&format!("{companion_name}.assets"));
-    let (assets, links) = take_report_assets(&mut data, &companion_uri)?;
-    let report = match format {
-        ExportFormat::Html => html_report(&data, &links)?,
-        _ => markdown_report(&data, &links)?,
-    };
-    let entry = BundleEntry::bytes("report", report.into_bytes());
+    let ReadingArtifact {
+        entry,
+        assets,
+        mut details,
+    } = reading_artifact(data, format, &companion_uri, false)?;
     let companion = (!assets.is_empty()).then_some(companion);
     write_report(
         &entry,
         output,
         companion.as_deref().map(|path| (path, assets.as_slice())),
     )?;
-    Ok(
-        json!({"path": output, "format": format, "size_bytes": entry.size,
-        "sha256": entry.sha256, "records": data.included.len(), "omitted": data.manifest.omitted,
-        "attachment_directory": companion, "attachment_files": assets.len()}),
-    )
+    details["path"] = json!(output);
+    details["size_bytes"] = json!(entry.size);
+    details["sha256"] = json!(entry.sha256);
+    details["attachment_directory"] = json!(companion);
+    Ok(details)
+}
+
+struct ReadingArtifact {
+    entry: BundleEntry,
+    assets: Vec<BundleEntry>,
+    details: Value,
+}
+
+fn reading_artifact(
+    mut data: ExportData,
+    format: ExportFormat,
+    asset_uri: &str,
+    preview: bool,
+) -> Result<ReadingArtifact> {
+    let (filename, bytes, assets, extra) = match format {
+        ExportFormat::Markdown | ExportFormat::Html => {
+            let (assets, links) = take_report_assets(&mut data, asset_uri)?;
+            let content = if format == ExportFormat::Html {
+                html_report(&data, &links)?
+            } else {
+                markdown_report(&data, &links)?
+            };
+            // A Windows component has at most 255 UTF-16 units. Percent-encoding each unit
+            // takes no more than nine bytes, so the final companion prefix cannot exceed this bound.
+            let max_prefix: usize = 9 * 255;
+            let count = if preview && !assets.is_empty() {
+                content.matches(asset_uri).count()
+            } else {
+                0
+            };
+            let extra =
+                (count as u64).saturating_mul(max_prefix.saturating_sub(asset_uri.len()) as u64);
+            (
+                if format == ExportFormat::Html {
+                    "report.html"
+                } else {
+                    "report.md"
+                },
+                content.into_bytes(),
+                assets,
+                extra,
+            )
+        }
+        ExportFormat::Csv => ("report.csv", csv_report(&data)?.into_bytes(), Vec::new(), 0),
+        ExportFormat::Json => {
+            for record in &mut data.records {
+                if let Some(fields) = record["fields"].as_object_mut() {
+                    fields.remove("body_file");
+                }
+            }
+            let bytes = serde_json::to_vec_pretty(&json!({
+                "workspace_id":data.manifest.source_workspace_id,"title":data.manifest.title,
+                "records":data.records,"omitted":data.manifest.omitted,
+                "markdown":data.report.iter().filter_map(|row|row.body.as_ref().map(|body|(row.record.id,body))).collect::<BTreeMap<_,_>>(),
+            }))?;
+            ("records.json", bytes, Vec::new(), 0)
+        }
+        _ => return Err(Error::new("INVALID_EXPORT", "请选择单文件阅读格式")),
+    };
+    let entry = BundleEntry::bytes(filename, bytes);
+    let attachment_bytes = assets.iter().map(|asset| asset.size).sum::<u64>();
+    let main_size = entry.size.saturating_add(extra);
+    let details = json!({
+        "format":format,"records":data.included.len(),"entries":assets.len()+1,"report_files":1,
+        "bytes":main_size.saturating_add(attachment_bytes),"largest_file_bytes":assets.iter().map(|asset|asset.size).fold(main_size,u64::max),
+        "attachment_files":assets.len(),"attachment_bytes":attachment_bytes,"approximate":extra>0,
+        "omitted":data.manifest.omitted,"includes_personal_notes":data.personal,
+        "files":std::iter::once(ExportFilePreview{path:filename.into(),size_bytes:main_size})
+            .chain(file_previews(&assets)).take(100).collect::<Vec<_>>(),
+    });
+    Ok(ReadingArtifact {
+        entry,
+        assets,
+        details,
+    })
 }
 
 fn take_report_assets(
@@ -1232,6 +1369,7 @@ fn markdown_directory(
 ) -> Result<MarkdownDirectory> {
     let (mut entries, asset_links) = take_report_assets(&mut data, "../assets")?;
     let attachment_files = entries.len();
+    let attachment_bytes = entries.iter().map(|entry| entry.size).sum::<u64>();
     for entry in &mut entries {
         entry.path = format!("assets/{}", entry.path);
     }
@@ -1296,6 +1434,8 @@ fn markdown_directory(
         details: json!({
             "format":format, "records":data.included.len(), "entries":entry_count,
             "report_files":report_files, "attachment_files":attachment_files, "bytes":bytes,
+            "attachment_bytes":attachment_bytes,"largest_file_bytes":entries.iter().map(|entry|entry.size).max().unwrap_or(0),
+            "files":file_previews(&entries).take(100).collect::<Vec<_>>(),
             "omitted":data.manifest.omitted, "includes_personal_notes":data.personal,
         }),
         entries,

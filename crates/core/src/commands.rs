@@ -170,7 +170,13 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             if action != "package" {
                 payload["format"] = json!(action.replace('-', "_"));
             }
-            workspace.export_data(decode(payload)?)
+            let plan = payload
+                .as_object_mut()
+                .expect("checked payload")
+                .remove("plan")
+                .map(decode::<String>)
+                .transpose()?;
+            workspace.export_reviewed(decode(payload)?, plan.as_deref())
         }
         ("task", "list") => Ok(json!(workspace.research_tasks()?)),
         ("task", "get") => Ok(json!(workspace.research_task(id(&payload, "id")?)?)),

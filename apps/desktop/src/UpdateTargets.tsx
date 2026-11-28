@@ -1,77 +1,107 @@
 import { useEffect, useState } from "react";
-import { errorText, label, request, type Item, type List, type TreeEntry } from "./api";
+import { errorText, itemType, label, request, type Item, type List, type SearchHit, type TreeEntry } from "./api";
 import { Button } from "./components";
 
-type TargetKind = "section" | "resource" | "prompt";
+const UPDATE_KINDS = [["section","调研板块"],["resource","科研资源说明"],["prompt","自定义提示词"]] as const;
+const EXPORT_KINDS = [["category","分类或方向"],["topic","选题"],["section","调研板块"],
+  ["reference","参考文献"],["resource","科研资源"],["attachment","附件"],["prompt","提示词"]] as const;
 
-export function UpdateTargets({token,tree,initialOwner,selected,includePersonal,disabled,onChange}: {
-  token:string; tree:TreeEntry[]; initialOwner?:string; selected:string[];
-  includePersonal:boolean; disabled:boolean; onChange:(ids:string[])=>void;
+export function UpdateTargets({token,tree,initialOwner,initialKind,selected,includePersonal,includeArchived=false,mode="update",
+  disabled,onChange}: {
+  token:string; tree:TreeEntry[]; initialOwner?:string; initialKind?:string; selected:string[];
+  includePersonal:boolean; includeArchived?:boolean; mode?:"update"|"export";
+  disabled:boolean; onChange:(ids:string[])=>void;
 }) {
-  const [kind,setKind]=useState<TargetKind>("section");
-  const [owner,setOwner]=useState(initialOwner ?? "");
+  const kinds=mode==="update"?UPDATE_KINDS:EXPORT_KINDS;
+  const [kind,setKind]=useState<string>(kinds.find(([value])=>value===initialKind)?.[0]??kinds[0][0]);
+  const [owner,setOwner]=useState(initialOwner??"");
+  const [query,setQuery]=useState("");
+  const [pages,setPages]=useState<(string|null)[]>([null]);
   const [page,setPage]=useState<List<Item>|null>(null);
-  const [labels,setLabels]=useState<Record<string,string>>({});
+  const [known,setKnown]=useState<Record<string,Item|null>>(()=>Object.fromEntries(tree.map(({record})=>[record.id,record])));
   const [failure,setFailure]=useState("");
   const [loading,setLoading]=useState(false);
   const [retry,setRetry]=useState(0);
-  const scope=kind==="section" && owner ? owner : null;
+  const scope=kind==="section"&&owner?owner:null;
+  const cursor=pages.at(-1)??null;
 
   useEffect(()=>{
     let active=true;
-    setPage(null); setFailure(""); setLoading(true);
-    void request<List<Item>>(token,"record list",{kind,scope_id:scope,limit:50}).then(result=>{
-      if (!active) return;
-      setPage(result);
-      setLabels(current=>({...current,...Object.fromEntries(result.items.map(item=>[item.id,label(item)]))}));
-    }).catch(error=>{if(active)setFailure(errorText(error));})
-      .finally(()=>{if(active)setLoading(false);});
-    return ()=>{active=false;};
-  },[token,kind,scope,retry]);
+    setPage(null);setFailure("");setLoading(true);
+    const search=query.trim();
+    const options={kind,scope_id:scope,cursor,limit:40,include_archived:includeArchived};
+    const timer=window.setTimeout(()=>{
+      const read=search
+        ?request<List<SearchHit>>(token,"search query",{...options,query:search})
+          .then(result=>({items:result.items.map(hit=>hit.record),next_cursor:result.next_cursor}))
+        :request<List<Item>>(token,"record list",options);
+      void read.then(result=>{
+        if(!active)return;
+        setPage(result);
+        setKnown(previous=>({...previous,...Object.fromEntries(result.items.map(item=>[item.id,item]))}));
+      }).catch(error=>{if(active)setFailure(errorText(error));})
+        .finally(()=>{if(active)setLoading(false);});
+    },search?160:0);
+    return()=>{active=false;window.clearTimeout(timer);};
+  },[token,kind,scope,includeArchived,query,cursor,retry]);
 
-  async function more() {
-    if (!page?.next_cursor) return;
-    setLoading(true); setFailure("");
-    try {
-      const next=await request<List<Item>>(token,"record list",{kind,scope_id:scope,cursor:page.next_cursor,limit:50});
-      setPage({items:[...page.items,...next.items],next_cursor:next.next_cursor});
-      setLabels(current=>({...current,...Object.fromEntries(next.items.map(item=>[item.id,label(item)]))}));
-    } catch(error) { setFailure(errorText(error)); }
-    finally { setLoading(false); }
+  useEffect(()=>{
+    const unresolved=selected.filter(id=>!(id in known)).slice(0,20);
+    if(!unresolved.length)return;
+    let active=true;
+    void Promise.all(unresolved.map(id=>request<Item>(token,"record get",{id}).catch(()=>null))).then(items=>{
+      if(active)setKnown(previous=>({...previous,...Object.fromEntries(unresolved.map((id,index)=>[id,items[index]??null]))}));
+    });
+    return()=>{active=false;};
+  },[token,known,selected]);
+
+  function changePage(next:(string|null)[]){
+    setPage(null);setPages(next);
   }
 
-  const items=page?.items.filter(item=>item.source!=="builtin")??[];
+  const items=page?.items.filter(item=>!selected.includes(item.id)&&
+    (mode==="export"||item.source!=="builtin")&&(!scope||item.scope_id===scope))??[];
   return <fieldset disabled={disabled} className="import-options">
-    <legend>更新目标</legend>
+    <legend>{mode==="update"?"更新目标":"导出对象"}</legend>
     <div className="form-columns">
-      <label>正文类型<select value={kind} disabled={loading} onChange={event=>setKind(event.target.value as TargetKind)}>
-        <option value="section">调研板块</option><option value="resource">科研资源说明</option><option value="prompt">自定义提示词</option>
+      <label>{mode==="update"?"正文类型":"对象类型"}<select value={kind} onChange={event=>{setKind(event.target.value);changePage([null]);}}>
+        {kinds.map(([value,title])=><option value={value} key={value}>{title}</option>)}
       </select></label>
-      {kind==="section"&&<label>板块所属对象<select value={owner} disabled={loading} onChange={event=>setOwner(event.target.value)}>
+      {kind==="section"&&<label>板块所属对象<select value={owner} onChange={event=>{setOwner(event.target.value);changePage([null]);}}>
         <option value="">全部所属对象</option>
+        {owner&&!tree.some(({record})=>record.id===owner)&&<option value={owner}>{known[owner]?label(known[owner]):owner}</option>}
         {tree.map(({record,depth})=><option key={record.id} value={record.id}>
           {"　".repeat(Math.min(depth,6))}{label(record)}
         </option>)}
       </select></label>}
+      <label>查找对象<input type="search" value={query} onChange={event=>{setQuery(event.target.value);changePage([null]);}}/></label>
     </div>
     {selected.length>0&&<details open><summary>已选 {selected.length} 项</summary>
-      <div className="export-choices">{selected.map(id=><label key={id} className="check-field">
-        <input type="checkbox" checked onChange={()=>onChange(selected.filter(value=>value!==id))}/>
-        {labels[id]??id}
-      </label>)}</div>
+      <div className="export-choices">{selected.map(id=>{
+        const item=known[id];
+        return <label key={id} className="check-field">
+          <input type="checkbox" checked onChange={()=>onChange(selected.filter(value=>value!==id))}/>
+          {item?label(item):id}{item?.fields.personal===true?"（个人）":""}
+          {item?.deleted_at||item===null?" · 当前不可用":item?.archived_at?" · 已归档":""}
+        </label>;
+      })}</div>
     </details>}
-    <div className="export-choices">{items.filter(item=>!selected.includes(item.id)).map(item=>{
+    <div className="export-choices">{items.map(item=>{
       const personal=item.fields.personal===true;
       return <label key={item.id} className="check-field">
         <input type="checkbox" checked={false} disabled={personal&&!includePersonal}
           onChange={()=>onChange([...selected,item.id])}/>
-        {label(item)}{personal?"（个人）":""}
+        {label(item)} · {itemType(item)}{personal?"（个人）":""}{item.archived_at?"（已归档）":""}
       </label>;
     })}</div>
-    {loading&&<p className="muted" role="status">正在读取候选正文</p>}
-    {!loading&&!failure&&page&&items.length===0&&<p className="muted">此页没有可选正文</p>}
+    {loading&&<p className="muted" role="status">正在读取候选对象</p>}
+    {!loading&&!failure&&page&&items.length===0&&<p className="muted">此页没有其他可选对象</p>}
     {failure&&<><p className="form-error" role="alert">{failure}</p>
-      {page===null&&<Button onClick={()=>setRetry(value=>value+1)}>重试读取</Button>}</>}
-    {page?.next_cursor&&<Button onClick={()=>void more()} disabled={loading}>加载更多正文</Button>}
+      <Button onClick={()=>setRetry(value=>value+1)}>重试读取</Button></>}
+    {page&&(pages.length>1||page.next_cursor)&&<div className="evaluation-controls">
+      <Button disabled={loading||pages.length===1} onClick={()=>changePage(pages.slice(0,-1))}>上一页</Button>
+      <span className="muted">第 {pages.length} 页</span>
+      <Button disabled={loading||!page.next_cursor} onClick={()=>changePage([...pages,page.next_cursor])}>下一页</Button>
+    </div>}
   </fieldset>;
 }
