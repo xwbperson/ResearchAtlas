@@ -244,6 +244,9 @@ kbd {
 .recent-row small { font-size: .79rem; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-row svg { color: var(--accent); }
 .recent-row:hover, .recent-row.selected { background: var(--accent-wash); }
+.recent-workspace { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.recent-workspace .recent-row { flex: 1; min-width: 0; border-bottom: 0; }
+.recent-workspace .recent-remove { min-width: 36px; padding-inline: 8px; margin-inline: 4px; }
 
 .general-page { min-width: 0; flex: 1; overflow: auto; padding: 30px clamp(23px, 4vw, 66px) 36px; }
 .page-header, .home-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 15px; margin-bottom: 24px; }

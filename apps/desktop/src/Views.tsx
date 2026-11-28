@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Link2, Plus, RefreshCw, Search, Sparkles, Target, Upload } from "lucide-react";
+import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Link2, Plus, RefreshCw, Search, Sparkles, Target, Trash2, Upload } from "lucide-react";
 import { decisionStatus, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
@@ -24,8 +24,9 @@ import { DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, Refere
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 
-export function Welcome({ rows, onOpen, onRecent, onCreate, onRestore }: {
-  rows: RecentWorkspace[]; onOpen: () => void; onRecent: (path: string) => void; onCreate: () => void; onRestore: () => void;
+export function Welcome({ rows, onOpen, onRecent, onRemoveRecent, onCreate, onRestore }: {
+  rows: RecentWorkspace[]; onOpen: () => void; onRecent: (path: string) => void;
+  onRemoveRecent: (path: string) => void; onCreate: () => void; onRestore: () => void;
 }) {
   return <main className="welcome">
     <div className="welcome-content">
@@ -39,10 +40,15 @@ export function Welcome({ rows, onOpen, onRecent, onCreate, onRestore }: {
       </div>
       {rows.length > 0 && <section className="recent">
         <h2>最近工作区</h2>
-        {rows.map(row => <button type="button" className="recent-row" key={row.path} onClick={() => onRecent(row.path)}>
-          <Folder size={18}/><span><strong>{row.name}</strong><small title={row.path}>{row.path.replace(/^\\\\\?\\/, "")}</small></span>
-          <ArrowRight size={17}/>
-        </button>)}
+        {rows.map(row => <div className="recent-workspace" key={row.path}>
+          <button type="button" className="recent-row" onClick={() => onRecent(row.path)}>
+            <Folder size={18}/><span><strong>{row.name}</strong><small title={row.path}>{row.path.replace(/^\\\\\?\\/, "")}</small></span>
+            <ArrowRight size={17}/>
+          </button>
+          <Button icon={Trash2} variant="ghost" className="recent-remove"
+            aria-label={"移除最近记录 " + row.path.replace(/^\\\\\?\\/, "")}
+            title="从最近工作区移除" onClick={() => onRemoveRecent(row.path)} />
+        </div>)}
       </section>}
     </div>
     <div className="welcome-side" aria-hidden="true">

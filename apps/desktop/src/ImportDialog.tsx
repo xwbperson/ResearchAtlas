@@ -266,7 +266,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       : context && <p className="muted">从「{label(context)}」打开导入</p>}
     <div className="import-files">
       <Button icon={FileArchive} onClick={() => void choose(false)} disabled={!!busy}>选择 JSON 或 ZIP</Button>
-      <Button icon={FolderOpen} onClick={() => void choose(true)} disabled={!!busy}>选择目录包</Button>
+      {!topicTarget && <Button icon={FolderOpen} onClick={() => void choose(true)} disabled={!!busy}>选择目录包</Button>}
       {source && <span className="muted">{source.name}</span>}
       {source && !details && <Button onClick={() => void choose()} disabled={!!busy}>按当前限额读取</Button>}
     </div>

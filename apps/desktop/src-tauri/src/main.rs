@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 #[derive(Default)]
 struct Session {
+    recent_updates: Mutex<()>,
     active: Mutex<Option<(Uuid, Workspace)>>,
     imports: Mutex<BTreeMap<Uuid, (Uuid, PathBuf)>>,
     repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
@@ -193,6 +194,38 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn forgetting_one_recent_workspace_only_updates_the_saved_list() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let parent = sandbox.path().join("ResearchAtlas");
+        let nested = parent.join("ResearchAtlas");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(parent.join("workspace.json"), b"parent").unwrap();
+        fs::write(nested.join("workspace.json"), b"nested").unwrap();
+        let config = sandbox.path().join("config").join("recent-workspaces.json");
+        write_recents(
+            &config,
+            &[
+                RecentWorkspace {
+                    path: nested.clone(),
+                    name: "ResearchAtlas".into(),
+                },
+                RecentWorkspace {
+                    path: parent.clone(),
+                    name: "ResearchAtlas".into(),
+                },
+            ],
+        )
+        .unwrap();
+        forget_recent(&config, &parent).unwrap();
+        forget_recent(&config, &parent).unwrap();
+        let rows = read_recents(&config).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, nested);
+        assert_eq!(fs::read(parent.join("workspace.json")).unwrap(), b"parent");
+        assert_eq!(fs::read(nested.join("workspace.json")).unwrap(), b"nested");
+    }
+
+    #[test]
     fn map_image_publication_keeps_existing_files_and_cleans_up_staging() {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("科研图谱.svg");
@@ -345,18 +378,41 @@ fn recent_file(app: &AppHandle) -> Result<PathBuf> {
         .map_err(|error| Error::new("APP_CONFIG", error.to_string()))
 }
 
-fn read_recents(app: &AppHandle) -> Result<Vec<RecentWorkspace>> {
-    let path = recent_file(app)?;
-    match fs::read(path) {
+fn read_recents(file: &Path) -> Result<Vec<RecentWorkspace>> {
+    match fs::read(file) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
 }
 
+fn write_recents(file: &Path, rows: &[RecentWorkspace]) -> Result<()> {
+    let parent = file
+        .parent()
+        .ok_or_else(|| Error::new("APP_CONFIG", "找不到最近工作区的配置目录"))?;
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(&mut temporary, rows)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(file).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn forget_recent(file: &Path, path: &Path) -> Result<()> {
+    let mut recents = read_recents(file)?;
+    let previous_len = recents.len();
+    recents.retain(|entry| entry.path != path);
+    if recents.len() != previous_len {
+        write_recents(file, &recents)?;
+    }
+    Ok(())
+}
+
 fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
     let file = recent_file(app)?;
-    let mut recents = read_recents(app).unwrap_or_default();
+    let session = app.state::<Session>();
+    let _lock = session.recent_updates.lock().map_err(|_| session_error())?;
+    let mut recents = read_recents(&file).unwrap_or_default();
     let canonical = workspace.root().to_path_buf();
     recents.retain(|entry| entry.path != canonical);
     recents.insert(
@@ -367,11 +423,7 @@ fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
         },
     );
     recents.truncate(12);
-    if let Some(parent) = file.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(file, serde_json::to_vec(&recents)?)?;
-    Ok(())
+    write_recents(&file, &recents)
 }
 
 fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
@@ -520,13 +572,26 @@ fn validate_name(name: &str) -> Result<&str> {
 
 #[tauri::command]
 async fn recent_workspaces(app: AppHandle) -> Result<Vec<RecentWorkspace>> {
-    worker(move || read_recents(&app)).await
+    worker(move || read_recents(&recent_file(&app)?)).await
+}
+
+#[tauri::command]
+async fn forget_recent_workspace(app: AppHandle, path: PathBuf) -> Result<()> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let _lock = session.recent_updates.lock().map_err(|_| session_error())?;
+        forget_recent(&recent_file(&app)?, &path)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn open_recent(app: AppHandle, path: PathBuf) -> Result<ActiveWorkspace> {
     worker(move || {
-        if !read_recents(&app)?.iter().any(|entry| entry.path == path) {
+        if !read_recents(&recent_file(&app)?)?
+            .iter()
+            .any(|entry| entry.path == path)
+        {
             return Err(Error::new("INVALID_INPUT", "该目录不在最近工作区列表中"));
         }
         activate(&app, Workspace::inspect(path)?)
@@ -1557,6 +1622,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             select_workspace,
             recent_workspaces,
+            forget_recent_workspace,
             open_recent,
             research_request,
             preview_trash_purge,

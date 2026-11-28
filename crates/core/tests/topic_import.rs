@@ -269,3 +269,29 @@ fn selected_topics_stay_under_the_requested_direction() {
     assert_eq!(workspace.info().unwrap().category_count, 2);
     assert!(workspace.doctor().unwrap().healthy);
 }
+
+#[test]
+fn directory_packages_are_available_through_general_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "格式验收").unwrap();
+    let direction = add_direction(&workspace);
+    let directory = temp.path().join("目录数据包");
+    fs::create_dir(&directory).unwrap();
+    fs::write(
+        directory.join("package.json"),
+        serde_json::to_vec(&example()).unwrap(),
+    )
+    .unwrap();
+    let scoped = request(&directory, direction);
+    let error = workspace.preview_import(scoped.clone()).unwrap_err();
+    assert_eq!(error.code, "INVALID_TOPIC_PACKAGE");
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+    apply(
+        &workspace,
+        ImportRequest {
+            topics_only: false,
+            ..scoped
+        },
+    );
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
+}

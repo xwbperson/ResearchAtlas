@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, X } from "lucide-react";
-import { cloneWorkspace, errorCode, errorText, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
+import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { CreateForm, Library, Links, type CreateKind } from "./Library";
 import { Home, visibleResearchTree } from "./Home";
@@ -196,6 +196,15 @@ export function App() {
     }
   }
 
+  async function removeRecent(path: string) {
+    try {
+      await forgetRecentWorkspace(path);
+      setRecents(rows => rows.filter(row => row.path !== path));
+    } catch (error) {
+      report(error);
+    }
+  }
+
   function activate(next: ActiveWorkspace) {
     setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false);setScreen(next.recovery_required ? "settings" : "home");
     setComparisonOwner(null);
@@ -284,7 +293,8 @@ export function App() {
     {error && <div className="application-error" role="alert"><span>{error}</span>
       <Button icon={X} variant="ghost" aria-label="关闭提示" onClick={() => setError("")}/></div>}
     {!workspace ? <Welcome rows={recents} onCreate={() => setCreate(true)} onRestore={() => setRestore(true)}
-      onOpen={() => void changeWorkspace()} onRecent={path => void changeWorkspace(undefined, path)} />
+      onOpen={() => void changeWorkspace()} onRecent={path => void changeWorkspace(undefined, path)}
+      onRemoveRecent={path => void removeRecent(path)} />
       : <div className="app-content" key={workspace.token}>
         <nav className="navigation" aria-label="主导航">
           {NAVIGATION.map(([value, name, Icon]) => <button type="button" key={value} title={name}

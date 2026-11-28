@@ -928,6 +928,12 @@ fn verify_topic_import(
     request: &ImportRequest,
     intent: ImportIntent,
 ) -> Result<()> {
+    if request.path.is_dir() {
+        return Err(Error::new(
+            "INVALID_TOPIC_PACKAGE",
+            "导入具体选题请选择 JSON 或 ZIP 文件",
+        ));
+    }
     let package = graph.package;
     let roots = package.topic_import_roots().ok_or_else(|| {
         Error::new(

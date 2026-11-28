@@ -42,7 +42,7 @@ $workspace = 'D:\科研工作区'
 
 import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或目录。单文件布局以 manifest 和 records 为根字段，ZIP 中采用此布局时文件名为 package.json。内嵌正文使用记录顶层的 body。携带 PDF 时用 attachment 及 attachment_link 关联至 reference，再通过 reference_link 将文献和具体选题关联。
 
-在已有方向下导入纯新增选题时，JSON 参数可传 topics_only: true 和目标方向 UUID target_parent_id。如需选择部分选题或通用包中的部分方向，可在 selected_roots 数组填写包内 record_key。预览和确认提交使用同一组参数。
+在已有方向下从 JSON 或 ZIP 导入纯新增选题时，JSON 参数可传 topics_only: true 和目标方向 UUID target_parent_id。如需选择部分选题或通用包中的部分方向，可在 selected_roots 数组填写包内 record_key。预览和确认提交使用同一组参数。
 
 普通分类和选题方向未指定内容模板时默认使用目录结构模板。标准包若只包含这些节点的 create 记录，预览与提交只建立节点和归属。包内选题、板块和正文按记录导入。具体选题的默认空板块和刚应用模板的空板块没有正文文件。首次写正文时，在当前 expect_revision 外显式传入 expect_body_hash 为 null。
 
