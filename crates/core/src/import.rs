@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
+mod papers;
+pub use papers::ReferenceChoice;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImportIntent {
@@ -53,6 +56,8 @@ pub struct ImportRequest {
     pub skip_records: BTreeSet<String>,
     #[serde(default)]
     pub rename: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reference_choices: BTreeMap<String, ReferenceChoice>,
     #[serde(default)]
     pub snapshot_fields: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -660,6 +665,7 @@ struct Importer<'a, 'b> {
     root_indices: HashSet<usize>,
     inferred: Vec<(Uuid, Kind, Uuid)>,
     review_key: Option<String>,
+    papers: papers::Plan,
 }
 
 fn execute_import(
@@ -676,6 +682,11 @@ fn execute_import(
     let package = graph.package;
     if request.topics_only {
         verify_topic_import(db, graph, request, intent)?;
+    } else if !request.reference_choices.is_empty() {
+        return Err(Error::new(
+            "INVALID_IMPORT_OPTIONS",
+            "文献及 PDF 冲突处理适用于方向页的具体选题导入",
+        ));
     }
     for key in request.snapshot_fields.keys() {
         if graph
@@ -751,7 +762,24 @@ fn execute_import(
          ON CONFLICT(package_id) DO UPDATE SET last_operation_id=excluded.last_operation_id",
         params![package.manifest.package_id.to_string(), package.fingerprint, operation.to_string()],
     )?;
-    let (order, root_indices, roots) = graph.selected(request)?;
+    let (mut order, mut root_indices, mut roots) = graph.selected(request)?;
+    let papers = if request.topics_only {
+        papers::plan(db, graph, &order, request)?
+    } else {
+        papers::Plan::default()
+    };
+    let effective_request;
+    let request = if papers.skipped.is_empty() {
+        request
+    } else {
+        let mut effective = request.clone();
+        effective
+            .skip_records
+            .extend(papers.skipped.iter().cloned());
+        (order, root_indices, roots) = graph.selected(&effective)?;
+        effective_request = effective;
+        &effective_request
+    };
     let selected: HashSet<_> = order.iter().copied().collect();
     if let Some(task) = &task {
         if request.selected_roots.is_none() {
@@ -799,6 +827,7 @@ fn execute_import(
         root_indices,
         inferred: Vec::new(),
         review_key: review_key.map(str::to_owned),
+        papers,
     };
     for root in roots {
         if graph.internal(&root, None)?.is_none() {
@@ -907,7 +936,9 @@ fn execute_import(
         importer
             .report
             .omitted
-            .push(json!({"record_key": record.record_key, "reason": "outside_selection"}));
+            .push(json!({"record_key": record.record_key,
+                "reason": if importer.papers.skipped.contains(&record.record_key) { "reference_conflict_skipped" } else { "outside_selection" }
+            }));
     }
     let changed =
         importer.template_or_asset_changed || !importer.report.additional_changes.is_empty();
@@ -1130,10 +1161,51 @@ impl Importer<'_, '_> {
             false
         };
         let read_body = || package.record_body(raw);
-        let mut candidate = record_by_id(self.editor.db, id)?;
-        if candidate.is_none() && raw.op != Operation::Update {
-            candidate = self.semantic_match(kind, &fields, renamed)?;
-        }
+        let candidate = if let Some(choice) = self.papers.references.get(&raw.record_key) {
+            if let Some(target) = choice {
+                Some(require_record(self.editor.db, *target)?)
+            } else {
+                id = derived_uuid(&[
+                    b"separate-reference",
+                    id.as_bytes(),
+                    package.manifest.package_id.as_bytes(),
+                ]);
+                record_by_id(self.editor.db, id)?
+            }
+        } else if let Some(target) = self.papers.attachments.get(&raw.record_key) {
+            Some(require_record(self.editor.db, *target)?)
+        } else {
+            let mut candidate = record_by_id(self.editor.db, id)?;
+            if self.request.topics_only
+                && let Some(existing) = candidate.as_ref()
+                && existing.kind == kind
+                && existing.deleted_at.is_none()
+            {
+                let changed_asset = kind == Kind::Attachment
+                    && existing.fields.get("sha256") != fields.get("sha256");
+                let remapped_link = kind == Kind::Relation
+                    && matches!(
+                        fields.get("relation_type").and_then(Value::as_str),
+                        Some("attachment_link" | "reference_link")
+                    )
+                    && ["from_id", "to_id", "relation_type"]
+                        .iter()
+                        .any(|field| existing.fields.get(*field) != fields.get(*field));
+                if changed_asset || remapped_link {
+                    id = derived_uuid(&[
+                        b"scoped-topic-import",
+                        id.as_bytes(),
+                        package.manifest.package_id.as_bytes(),
+                    ]);
+                    candidate = record_by_id(self.editor.db, id)?;
+                }
+            }
+            if candidate.is_none() && raw.op != Operation::Update {
+                self.semantic_match(kind, &fields, renamed)?
+            } else {
+                candidate
+            }
+        };
         if let Some(existing) = &candidate {
             if existing.kind != kind || existing.deleted_at.is_some() {
                 return Err(
@@ -1429,7 +1501,11 @@ impl Importer<'_, '_> {
         {
             return Err(format_error("所有者快照需要实际内容模板版本及板块完整标志"));
         }
-        let mut fields = raw.fields.clone();
+        let mut fields = if kind == Kind::Attachment {
+            self.graph.package.attachment_fields(raw)?
+        } else {
+            raw.fields.clone()
+        };
         for (wire, internal) in [
             ("parent", "parent_id"),
             ("direction", "direction_id"),

@@ -50,7 +50,7 @@ pub use exchange_history::{ExportHistory, ImportHistoryQuery};
 pub use export::{ExportFormat, ExportRequest, ExportScope};
 pub use graph::GraphQuery;
 pub use history::HistoryQuery;
-pub use import::{ImportIntent, ImportRequest};
+pub use import::{ImportIntent, ImportRequest, ReferenceChoice};
 pub use package::PackageLimits;
 pub use prompts::{PromptRequest, ResearchConstraints};
 pub use queries::{SearchHit, SearchQuery, SearchResult, TreeEntry, TreeQuery};

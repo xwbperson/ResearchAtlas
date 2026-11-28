@@ -354,7 +354,7 @@ pub(crate) fn persist_record(connection: &Connection, record: &Record) -> Result
     Ok(())
 }
 
-fn reference_keys(fields: &Fields) -> Vec<String> {
+pub(crate) fn reference_keys(fields: &Fields) -> Vec<String> {
     let mut identifiers = Vec::new();
     if let Some(doi) = fields.get("doi").and_then(Value::as_str) {
         let canonical = normalize(doi);

@@ -4,6 +4,7 @@ import { chooseImport, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, label, requ
 import { Button, Modal, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
+import { ReferenceImportReview, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
 
 type Source = { ticket: string; name: string };
 type WireRoot = { local: string } | { id: string };
@@ -95,6 +96,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [templateConflict, setTemplateConflict] = useState<TemplateConflict | null>(null);
   const [personal, setPersonal] = useState<string[]>([]);
   const [personalConflict, setPersonalConflict] = useState<string | null>(null);
+  const [referenceChoices, setReferenceChoices] = useState<Record<string, ReferenceChoice>>({});
+  const [referenceConflicts, setReferenceConflicts] = useState<ReferenceConflict[]>([]);
   const recordByKey = new Map(details?.records.map(record => [record.key, record]));
   const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
   const topicTarget = context?.kind === "category" && context.fields.role === "direction" ? context : null;
@@ -138,6 +141,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
       setDecisionSearch("");setDecisionPage(0);
       setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);setExternalQuery("");
+      setReferenceChoices({}); setReferenceConflicts([]);
       const result = await request<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits });
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
@@ -181,6 +185,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         adopt_current_evaluation: !returning && adoptEvaluation,
         skip_records: skip,
         rename: returning ? {} : Object.fromEntries(Object.entries(rename).filter(([, title]) => title.trim())),
+        reference_choices: referenceChoices,
         snapshot_fields: returning ? {} : merge,
         template_map: returning ? {} : templateMap,
         copy_templates: returning ? [] : copyTemplates,
@@ -192,6 +197,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setDecisions(plan.report.records.filter(record => record.selectable_fields.length > 0 || (record.action === "reuse" && details.only_create)));
       setMissing(null);
       setTemplateConflict(null); setPersonalConflict(null);
+      setReferenceConflicts([]);
     } catch (error) {
       setFailure(errorText(error));
       if (error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object") {
@@ -211,6 +217,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             equivalents:"equivalent_templates" in detail&&Array.isArray(detail.equivalent_templates)?detail.equivalent_templates:[]});
         }
         if (errorCode(error) === "PERSONAL_UPDATE_REQUIRED" && "id" in detail) setPersonalConflict(String(detail.id));
+        if (errorCode(error) === "REFERENCE_REVIEW_REQUIRED" && "conflicts" in detail && Array.isArray(detail.conflicts)) {
+          setReferenceConflicts(detail.conflicts as ReferenceConflict[]);
+        }
       }
     } finally {
       setBusy("");
@@ -367,6 +376,16 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         </div>}
         {personalConflict && !returning && <label className="check-field"><input type="checkbox" checked={personal.includes(personalConflict)}
           onChange={event => { setPersonal(current => event.target.checked ? [...current, personalConflict] : current.filter(id => id !== personalConflict)); setReady(null); }}/>允许更新此个人板块 {personalConflict}</label>}
+        {referenceConflicts.length > 0 && <ReferenceImportReview conflicts={referenceConflicts} choices={referenceChoices}
+          onChange={(key, choice) => {
+            setReferenceChoices(current => {
+              const next = {...current};
+              if (choice) next[key] = choice;
+              else delete next[key];
+              return next;
+            });
+            setReady(null);
+          }}/>}
         <details><summary>排除指定记录{skip.length ? `（${skip.length}）` : ""}</summary>
           <label>查找记录<input value={skipQuery} onChange={event => setSkipQuery(event.target.value)}/></label>
           <div className="export-choices">{details.records.filter(record => skip.includes(record.key) ||
@@ -385,6 +404,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             {record.selectable_fields.map(field => <label key={field} className="check-field"><input type="checkbox" checked={Boolean(merge[record.record_key]?.includes(field))}
               onChange={event => {setMerge(current => ({...current, [record.record_key]: event.target.checked ? [...(current[record.record_key] ?? []), field] : (current[record.record_key] ?? []).filter(value => value !== field)})); setReady(null);}}/>采用来源 {field}</label>)}
             {details.only_create && ["category", "topic", "reference", "resource"].includes(record.kind) &&
+              !(topicTarget && record.kind === "reference") &&
               <label>新名称（另建）<input value={rename[record.record_key] ?? ""} onChange={event => {setRename(current => ({...current, [record.record_key]: event.target.value})); setReady(null);}}/></label>}
           </div>)}
           {lastDecisionPage>0&&<div className="evaluation-controls">

@@ -385,6 +385,31 @@ impl Package {
         path_below(&self.root, name)
     }
 
+    pub(crate) fn attachment_fields(&self, record: &ExchangeRecord) -> Result<Fields> {
+        let mut fields = record.fields.clone();
+        let Some(name) = fields.get("asset_file").and_then(Value::as_str) else {
+            return Ok(fields);
+        };
+        let file = self
+            .entries_by_name
+            .get(name)
+            .ok_or_else(|| format_error(format!("数据包未携带文件 {name}")))?;
+        let hash = json!(file.hash);
+        let size = json!(file.size);
+        if fields.get("sha256").is_some_and(|value| value != &hash)
+            || fields.get("size_bytes").is_some_and(|value| value != &size)
+        {
+            return Err(Error::new(
+                "ASSET_HASH_MISMATCH",
+                "附件的 SHA-256 或字节数与实际文件不符",
+            )
+            .with_details(json!({"record_key":record.record_key,"path":name})));
+        }
+        fields.insert("sha256".into(), hash);
+        fields.insert("size_bytes".into(), size);
+        Ok(fields)
+    }
+
     pub(crate) fn markdown(&self, name: &str) -> Result<String> {
         let path = self.file(name)?;
         let entry = self

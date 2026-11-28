@@ -20,6 +20,7 @@ const FIELDS:Record<string,string>={
   abstract:"摘要",note:"备注",role:"角色",source_note:"来源说明",locator:"定位",purpose:"用途",
 };
 const REASONS:Record<string,string>={outside_selection:"选区之外",cross_scope_relation:"跨出所选范围的关系",
+  reference_conflict_skipped:"按文献处理选项排除",
   excluded_by_selection:"因选区排除",not_exported:"来源包未提供"};
 const OPENABLE=new Set(["category","topic","section","reference","resource","attachment","prompt"]);
 

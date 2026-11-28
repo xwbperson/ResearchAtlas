@@ -1684,7 +1684,9 @@
                   },
                   {
                     "required": [
-                      "omitted"
+                      "omitted",
+                      "sha256",
+                      "size_bytes"
                     ],
                     "properties": {
                       "omitted": {
@@ -1794,9 +1796,7 @@
             "properties": {
               "fields": {
                 "required": [
-                  "display_name",
-                  "sha256",
-                  "size_bytes"
+                  "display_name"
                 ]
               }
             }

@@ -1,4 +1,4 @@
-use research_core::{ImportRequest, Kind, RecordQuery, Workspace, dispatch};
+use research_core::{ImportRequest, Kind, RecordQuery, ReferenceChoice, Workspace, dispatch};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
@@ -120,7 +120,22 @@ fn json_and_zip_import_topics_and_reuse_a_reference_with_its_pdf() {
         .unwrap();
     zip.write_all(pdf).unwrap();
     zip.finish().unwrap();
-    let result = apply(&workspace, request(&archive, direction));
+    let mut request = request(&archive, direction);
+    let conflict = workspace.preview_import(request.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(
+        conflict.details["conflicts"][0]["candidates"][0]["id"],
+        json!(reference.id)
+    );
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
+    request.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: reference.id,
+            keep_incoming_pdfs: true,
+        },
+    );
+    let result = apply(&workspace, request);
     let report = result["data"]["report"]["records"].as_array().unwrap();
     assert!(
         report
@@ -179,6 +194,190 @@ fn json_and_zip_import_topics_and_reuse_a_reference_with_its_pdf() {
             .any(|link| link.fields["to_id"] == json!(attachment.id))
     );
     assert!(workspace.doctor().unwrap().healthy);
+}
+
+fn paper_zip(path: &Path, topic: &str, fields: Value, name: &str, pdf: &[u8], sha: Option<&str>) {
+    let mut document = example();
+    document["manifest"]["package_id"] = json!(Uuid::new_v4());
+    document["records"][0]["fields"]["title"] = json!(topic);
+    document["records"][2]["fields"] = fields;
+    document["records"][3]["id"] = json!(Uuid::from_u128(103));
+    let asset_file = format!("assets/{name}");
+    let mut attachment = json!({"display_name":name,"asset_file":asset_file});
+    if let Some(sha) = sha {
+        attachment["sha256"] = json!(sha);
+    }
+    document["records"].as_array_mut().unwrap().extend([
+        json!({"record_key":"pdf","kind":"attachment","op":"create","id":Uuid::from_u128(101),"fields":attachment}),
+        json!({"record_key":"paper_pdf","kind":"relation","op":"create","id":Uuid::from_u128(102),"fields":{
+            "relation_type":"attachment_link","from":{"local":"paper"},"from_type":"reference",
+            "to":{"local":"pdf"},"to_type":"attachment"}}),
+    ]);
+    let mut zip = ZipWriter::new(fs::File::create(path).unwrap());
+    zip.start_file("package.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    zip.start_file(asset_file, SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(pdf).unwrap();
+    zip.finish().unwrap();
+}
+
+#[test]
+fn papers_without_doi_match_by_bytes_and_pdf_version_choices_are_explicit() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "文献冲突验收").unwrap();
+    let direction = add_direction(&workspace);
+    let metadata =
+        json!({"title":"无 DOI 的论文","type":"article","authors":["示例作者"],"year":2024});
+    let pdf = b"%PDF-1.4\n% synthetic version one\n%%EOF\n";
+    let newer_pdf = b"%PDF-1.4\n% synthetic version two\n%%EOF\n";
+    let original = temp.path().join("original.zip");
+    paper_zip(
+        &original,
+        "第一个选题",
+        metadata.clone(),
+        "paper.pdf",
+        pdf,
+        None,
+    );
+    apply(&workspace, request(&original, direction));
+    let reference = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let attachments = || {
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Attachment),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+    };
+    let renamed = temp.path().join("renamed.zip");
+    paper_zip(
+        &renamed,
+        "第二个选题",
+        metadata.clone(),
+        "different-name.pdf",
+        pdf,
+        None,
+    );
+    apply(&workspace, request(&renamed, direction));
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+    assert_eq!(attachments().len(), 1);
+    assert_eq!(
+        attachments()[0].fields["sha256"],
+        format!("{:x}", Sha256::digest(pdf))
+    );
+
+    for (index, keep_incoming_pdfs) in [false, true].into_iter().enumerate() {
+        let source = temp.path().join(format!("version-{index}.zip"));
+        paper_zip(
+            &source,
+            &format!("版本选题 {index}"),
+            metadata.clone(),
+            "version-two.pdf",
+            newer_pdf,
+            None,
+        );
+        let mut request = request(&source, direction);
+        let conflict = workspace.preview_import(request.clone()).unwrap_err();
+        assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+        assert_eq!(
+            conflict.details["conflicts"][0]["candidates"][0]["pdf_differs"],
+            true
+        );
+        request.reference_choices.insert(
+            "paper".into(),
+            ReferenceChoice::Reuse {
+                id: reference.id,
+                keep_incoming_pdfs,
+            },
+        );
+        apply(&workspace, request.clone());
+        apply(&workspace, request);
+        assert_eq!(workspace.info().unwrap().reference_count, 1);
+        assert_eq!(attachments().len(), if keep_incoming_pdfs { 2 } else { 1 });
+    }
+
+    for (index, choice) in [ReferenceChoice::Separate, ReferenceChoice::Skip]
+        .into_iter()
+        .enumerate()
+    {
+        let source = temp.path().join(format!("conflict-{index}.zip"));
+        let mut conflict_metadata = metadata.clone();
+        conflict_metadata["title"] = json!("同文件的另一份书目");
+        paper_zip(
+            &source,
+            &format!("冲突选题 {index}"),
+            conflict_metadata,
+            "paper.pdf",
+            pdf,
+            None,
+        );
+        let mut request = request(&source, direction);
+        assert_eq!(
+            workspace.preview_import(request.clone()).unwrap_err().code,
+            "REFERENCE_REVIEW_REQUIRED"
+        );
+        request.reference_choices.insert("paper".into(), choice);
+        apply(&workspace, request);
+    }
+    assert_eq!(workspace.info().unwrap().topic_count, 6);
+    assert_eq!(workspace.info().unwrap().reference_count, 2);
+    let paths: std::collections::BTreeSet<_> = attachments()
+        .into_iter()
+        .map(|record| workspace.attachment_info(record.id).unwrap().relative_path)
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert!(workspace.doctor().unwrap().healthy);
+}
+
+#[test]
+fn paper_pdfs_require_identifying_metadata_and_verify_declared_sha256() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "书目与散列校验").unwrap();
+    let direction = add_direction(&workspace);
+    let source = temp.path().join("paper.zip");
+    let pdf = b"%PDF-1.4\n% synthetic sample\n%%EOF\n";
+    paper_zip(
+        &source,
+        "资料不全",
+        json!({"title":"无出处的论文","type":"article"}),
+        "paper.pdf",
+        pdf,
+        None,
+    );
+    assert_eq!(
+        workspace
+            .preview_import(request(&source, direction))
+            .unwrap_err()
+            .code,
+        "REFERENCE_METADATA_REQUIRED"
+    );
+    paper_zip(
+        &source,
+        "散列错误",
+        json!({"title":"题名","type":"article","url":"https://example.org/paper"}),
+        "paper.pdf",
+        pdf,
+        Some(&"0".repeat(64)),
+    );
+    assert_eq!(
+        workspace
+            .preview_import(request(&source, direction))
+            .unwrap_err()
+            .code,
+        "ASSET_HASH_MISMATCH"
+    );
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
 }
 
 #[test]
