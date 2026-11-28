@@ -4,9 +4,9 @@ mod pdf_preview;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
-    BibliographyFormat, Error, ExportFormat, ExportHistory, ExportRequest, ExportScope,
-    PackageLimits, RepairOptions, RepairPlan, Result, TrashPurgePreview, Workspace, WorkspaceInfo,
-    dispatch,
+    BackupPreview, BibliographyFormat, Error, ExportFormat, ExportHistory, ExportRequest,
+    ExportScope, PackageLimits, RepairOptions, RepairPlan, RestoreDestination, Result,
+    TrashPurgePreview, Workspace, WorkspaceInfo, dispatch,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,6 +25,7 @@ struct Session {
     active: Mutex<Option<(Uuid, Workspace)>>,
     imports: Mutex<BTreeMap<Uuid, (Uuid, PathBuf)>>,
     repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
+    restore: Mutex<Option<RestoreGrant>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     drop_targets: Mutex<Vec<(Uuid, Option<AttachmentDropTarget>)>>,
 }
@@ -56,6 +57,22 @@ struct ImportSource {
     name: String,
 }
 
+#[derive(Clone)]
+struct RestoreGrant {
+    ticket: Uuid,
+    session: Option<Uuid>,
+    source: PathBuf,
+    preview: BackupPreview,
+    destination: Option<RestoreDestination>,
+}
+
+#[derive(Serialize)]
+struct RestoreSource {
+    ticket: Uuid,
+    path: PathBuf,
+    preview: BackupPreview,
+}
+
 impl Session {
     fn selected(&self, token: Uuid) -> Result<Workspace> {
         self.with_selected(token, |workspace| Ok(workspace.clone()))
@@ -83,6 +100,7 @@ impl Session {
         let mut active = self.active.lock().map_err(|_| session_error())?;
         self.imports.lock().map_err(|_| session_error())?.clear();
         self.repairs.lock().map_err(|_| session_error())?.clear();
+        *self.restore.lock().map_err(|_| session_error())? = None;
         self.drop_targets
             .lock()
             .map_err(|_| session_error())?
@@ -90,6 +108,45 @@ impl Session {
         *self.watcher.lock().map_err(|_| session_error())? = watcher;
         *active = Some((token, workspace));
         Ok(())
+    }
+
+    fn current_token(&self) -> Result<Option<Uuid>> {
+        Ok(self
+            .active
+            .lock()
+            .map_err(|_| session_error())?
+            .as_ref()
+            .map(|(token, _)| *token))
+    }
+
+    fn save_restore(&self, grant: RestoreGrant, refresh: bool) -> Result<()> {
+        let active = self.active.lock().map_err(|_| session_error())?;
+        let mut restore = self.restore.lock().map_err(|_| session_error())?;
+        if active.as_ref().map(|(token, _)| *token) != grant.session
+            || refresh
+                && restore
+                    .as_ref()
+                    .is_none_or(|previous| previous.ticket != grant.ticket)
+        {
+            return Err(Error::new(
+                "SESSION_CHANGED",
+                "工作区或备份选择已改变，请重新选择备份",
+            ));
+        }
+        *restore = Some(grant);
+        Ok(())
+    }
+
+    fn selected_restore(&self, ticket: Uuid) -> Result<RestoreGrant> {
+        let active = self.active.lock().map_err(|_| session_error())?;
+        let restore = self.restore.lock().map_err(|_| session_error())?;
+        restore
+            .as_ref()
+            .filter(|grant| {
+                grant.ticket == ticket && grant.session == active.as_ref().map(|(token, _)| *token)
+            })
+            .cloned()
+            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "备份选择已失效，请重新选择备份"))
     }
 
     fn set_drop_target(
@@ -764,9 +821,10 @@ async fn back_up_workspace(app: AppHandle, token: Uuid) -> Result<Option<Value>>
 }
 
 #[tauri::command]
-async fn restore_workspace(app: AppHandle, name: String) -> Result<Option<ActiveWorkspace>> {
+async fn inspect_restore_backup(app: AppHandle) -> Result<Option<RestoreSource>> {
     worker(move || {
-        let name = validate_name(&name)?;
+        let session = app.state::<Session>();
+        let current = session.current_token()?;
         let Some(backup) = app
             .dialog()
             .file()
@@ -776,6 +834,40 @@ async fn restore_workspace(app: AppHandle, name: String) -> Result<Option<Active
         else {
             return Ok(None);
         };
+        let source = backup
+            .into_path()
+            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地备份文件"))?;
+        let preview = Workspace::inspect_backup(&source)?;
+        let ticket = Uuid::new_v4();
+        session.save_restore(
+            RestoreGrant {
+                ticket,
+                session: current,
+                source: source.clone(),
+                preview: preview.clone(),
+                destination: None,
+            },
+            false,
+        )?;
+        Ok(Some(RestoreSource {
+            ticket,
+            path: source,
+            preview,
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn choose_restore_destination(
+    app: AppHandle,
+    ticket: Uuid,
+    name: String,
+) -> Result<Option<RestoreDestination>> {
+    worker(move || {
+        let name = validate_name(&name)?;
+        let session = app.state::<Session>();
+        let mut grant = session.selected_restore(ticket)?;
         let Some(parent) = app
             .dialog()
             .file()
@@ -784,14 +876,34 @@ async fn restore_workspace(app: AppHandle, name: String) -> Result<Option<Active
         else {
             return Ok(None);
         };
-        let backup = backup
-            .into_path()
-            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地备份文件"))?;
         let target = parent
             .into_path()
             .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件夹"))?
             .join(name);
-        activate(&app, Workspace::restore_backup(&backup, &target)?).map(Some)
+        let destination =
+            Workspace::preview_restore_destination(&grant.source, &target, grant.preview.bytes)?;
+        grant.destination = Some(destination.clone());
+        session.save_restore(grant, true)?;
+        Ok(Some(destination))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_workspace(app: AppHandle, ticket: Uuid) -> Result<ActiveWorkspace> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let grant = session.selected_restore(ticket)?;
+        let destination = grant
+            .destination
+            .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "请先选择并预览恢复位置"))?;
+        let workspace = Workspace::restore_reviewed_backup(
+            &grant.source,
+            &destination.path,
+            Some(&grant.preview.plan),
+        )?;
+        session.selected_restore(ticket)?;
+        activate(&app, workspace)
     })
     .await
 }
@@ -1442,6 +1554,8 @@ fn main() {
             export_research,
             export_task_archive,
             back_up_workspace,
+            inspect_restore_backup,
+            choose_restore_destination,
             restore_workspace,
             clone_workspace,
             synchronize_workspace,

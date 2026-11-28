@@ -341,6 +341,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
       <Button icon={Copy} onClick={onClone} disabled={Boolean(busy) || journalBlocked}>克隆独立副本</Button>
       {journalBlocked && <Button variant="primary" icon={ClipboardCheck} onClick={() => void prepare(null, null)} disabled={Boolean(busy)}>保全现场并预览处置</Button>}
     </div>
+    <p className="quiet-note">请先保存要纳入完整备份的正文。编辑草稿单独保留。</p>
     {busy && <p className="quiet-note" role="status">{busy}</p>}
     {notice && <p className="quiet-note" role="status">{notice}</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}

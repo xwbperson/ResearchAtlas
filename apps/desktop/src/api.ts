@@ -175,8 +175,20 @@ export function exportResearch(token: string, format: ExportFormat, scope: Recor
 export function backupWorkspace(token: string) {
   return invoke<{path: string} | null>("back_up_workspace", { token });
 }
-export function restoreWorkspace(name: string) {
-  return invoke<ActiveWorkspace | null>("restore_workspace", { name });
+export interface RestoreSource {
+  ticket:string;path:string;
+  preview:{plan:string;name:string;workspace_id:string;workspace_schema_version:number;workspace_revision:number;
+    created_at:string;files:number;bytes:number;body_files:number;asset_files:number;history_files:number};
+}
+export interface RestoreDestination {path:string;existing_empty:boolean}
+export function inspectRestoreBackup() {
+  return invoke<RestoreSource|null>("inspect_restore_backup");
+}
+export function chooseRestoreDestination(ticket:string,name:string) {
+  return invoke<RestoreDestination|null>("choose_restore_destination",{ticket,name});
+}
+export function restoreWorkspace(ticket:string) {
+  return invoke<ActiveWorkspace>("restore_workspace", {ticket});
 }
 export function cloneWorkspace(token: string, name: string) {
   return invoke<ActiveWorkspace | null>("clone_workspace", { token, name });

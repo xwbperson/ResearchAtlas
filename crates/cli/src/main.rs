@@ -21,6 +21,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "constraints",
             "save-constraints",
             "backup",
+            "backup-inspect",
             "restore",
             "clone",
         ],
@@ -483,6 +484,17 @@ fn run(arguments: &ArgMatches) -> Result<Value> {
             json!({"ok":true,"data":value,"warnings":[],"workspace_id":null,"workspace_revision":null,"next_cursor":null}),
         );
     }
+    if group == "workspace" && action == "backup-inspect" {
+        let input = request
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::new("INVALID_INPUT", "请使用 --path 指定完整备份"))?;
+        let data = Workspace::inspect_backup(std::path::Path::new(input))?;
+        return Ok(
+            json!({"ok":true,"data":data,"warnings":[],"workspace_id":data.workspace_id,
+            "workspace_revision":data.workspace_revision,"next_cursor":null}),
+        );
+    }
     let workspace_path = arguments.get_one::<PathBuf>("workspace");
     if group == "workspace" && action == "restore" {
         let input = arguments
@@ -504,7 +516,15 @@ fn run(arguments: &ArgMatches) -> Result<Value> {
                     .map(PathBuf::from)
             })
             .ok_or_else(|| Error::new("INVALID_INPUT", "请指定恢复目标 --workspace"))?;
-        let workspace = Workspace::restore_backup(&input, &target)?;
+        let plan = request
+            .get("plan")
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| Error::new("INVALID_INPUT", "备份预览指纹应为字符串"))
+            })
+            .transpose()?;
+        let workspace = Workspace::restore_reviewed_backup(&input, &target, plan)?;
         return response(&workspace, "workspace info", json!({}));
     }
     let workspace = if group == "workspace" && action == "create" {

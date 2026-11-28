@@ -277,19 +277,7 @@ fn verify_manifest(connection: &Connection, manifest_path: PathBuf) -> Result<Ma
     })?;
     let manifest: Manifest = serde_json::from_reader(manifest_file)
         .map_err(|_| Error::new("WORKSPACE_CORRUPT", "工作区清单无法解析"))?;
-    if manifest.format != FORMAT {
-        return Err(Error::new(
-            "NOT_A_WORKSPACE",
-            "文件夹格式不属于 ResearchAtlas 工作区",
-        ));
-    }
-    if manifest.schema_version != SCHEMA_VERSION {
-        return Err(Error::new(
-            "WORKSPACE_VERSION_UNSUPPORTED",
-            "工作区数据版本不受当前程序支持",
-        )
-        .with_details(json!({"found": manifest.schema_version, "supported": SCHEMA_VERSION})));
-    }
+    ensure_manifest_supported(&manifest)?;
     let metadata: (String, u32, String, String) = connection.query_row(
             "SELECT workspace_id, schema_version, name, created_at FROM workspace_meta WHERE singleton = 1",
             [],
@@ -309,6 +297,23 @@ fn verify_manifest(connection: &Connection, manifest_path: PathBuf) -> Result<Ma
         ));
     }
     Ok(manifest)
+}
+
+pub(crate) fn ensure_manifest_supported(manifest: &Manifest) -> Result<()> {
+    if manifest.format != FORMAT {
+        return Err(Error::new(
+            "NOT_A_WORKSPACE",
+            "文件夹格式不属于 ResearchAtlas 工作区",
+        ));
+    }
+    if manifest.schema_version != SCHEMA_VERSION {
+        return Err(Error::new(
+            "WORKSPACE_VERSION_UNSUPPORTED",
+            "工作区数据版本不受当前程序支持",
+        )
+        .with_details(json!({"found": manifest.schema_version, "supported": SCHEMA_VERSION})));
+    }
+    Ok(())
 }
 
 pub(crate) fn now() -> String {

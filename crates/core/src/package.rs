@@ -571,7 +571,7 @@ pub(crate) fn count_limit(
     Ok(())
 }
 
-fn path_key(relative: &str) -> Result<String> {
+pub(crate) fn path_key(relative: &str) -> Result<String> {
     if !relative.split('/').all(valid_component) {
         return Err(Error::new(
             "UNSAFE_PATH",
@@ -629,7 +629,7 @@ fn list_files(
     Ok((files, paths.len(), total))
 }
 
-pub(crate) fn unpack_zip(zip: &Path, root: &Path, limits: &PackageLimits) -> Result<()> {
+pub(crate) fn checked_zip(zip: &Path, limits: &PackageLimits) -> Result<(ZipArchive<File>, u64)> {
     let mut archive = ZipArchive::new(File::open(zip)?)
         .map_err(|error| format_error(format!("不能读取 ZIP：{error}")))?;
     let mut names = HashSet::new();
@@ -667,6 +667,11 @@ pub(crate) fn unpack_zip(zip: &Path, root: &Path, limits: &PackageLimits) -> Res
             ));
         }
     }
+    Ok((archive, total))
+}
+
+pub(crate) fn unpack_zip(zip: &Path, root: &Path, limits: &PackageLimits) -> Result<()> {
+    let (mut archive, total) = checked_zip(zip, limits)?;
     available_space(root, total)?;
     for index in 0..archive.len() {
         let entry = archive

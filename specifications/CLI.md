@@ -15,8 +15,8 @@
 | 附件和关联 | attachment add、attachment export、relation graph |
 | 评分 | evaluation add、evaluation history、evaluation detail、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
 | 调研提示词和任务 | prompt render、task preview、task create、task export、task list |
-| 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace restore |
-| 历史与维修 | history import-list、history import-detail、history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
+| 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace backup-inspect、workspace restore |
+| 历史与维修 | history list、history get、history body、history import-list、history import-detail、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
 | 接口规范 | schema version、schema export --name records |
 
 在 PowerShell 中用 --input 传入 UTF-8 JSON 文件。--input - 从标准输入读取 JSON。批处理命令使用对象 ID 和修订号。首次登记资源说明需要显式传入空散列。
@@ -45,6 +45,8 @@ $workspace = 'D:\科研工作区'
 如需核对单条预览，给 `import preview` 传同一份导入选项、原 `plan` 和 `review`（包内记录键）。结果提供字段值、正文片段及散列和当前评估差异。它不会改变预览选区。遇到同 ID 和版本的模板冲突时，错误会列出本地等价版本。可通过 `template_map` 选择等价版本，或在 `copy_templates` 中指定要以独立身份保存的来源模板记录键。分类或方向包可用 `mount_at_root: true` 把选中根挂到工作区根目录。
 
 `history import-list` 列出已提交导入。可用 `--limit` 控制页长，并在 JSON 中将返回的 `next_cursor` 作为 `before_operation` 请求下一页。`history import-detail --operation-id <UUID>` 返回对应批次的处理结果及本地映射，下一页用 JSON 参数 `offset` 接收返回的 `next_offset`。确认撤销前先执行 `history preview-undo`。
+
+`history list` 可通过 JSON 中的 `record_id` 读取一个对象的历史。使用 `history body` 并在 JSON 中提供 `operation_id` 和 `record_id` 可取回该次变更前经散列校验的正文。恢复单份正文时，先读取当前版本，再将历史 `body` 与当前 `expect_revision` 和 `expect_body_hash` 一并传给对应的 `section set-content`、`resource set-content` 或 `prompt set-content`。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 
@@ -88,6 +90,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 `reference catalogue` 在分页前应用 `query`、`type`、`year`、`reading_status`、`verification_status`、`owner_id` 及 `include_archived` 筛选。所有者筛选针对直接关联。`reference connections --id <文献 UUID>` 返回每处关联的真实所有者、路径及独立证据数。两个查询均可传入 `cursor` 继续读取。
 
-工作区完整备份保留身份和调研任务。恢复完整备份时指定新位置。选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
+工作区完整备份保留身份、已保存正文和调研任务。`workspace backup-inspect --path <备份 ZIP>` 读取备份清单，返回工作区身份、修订、文件数、解压体积和 `plan`，无需指定工作区。用 `workspace restore --backup-file <备份 ZIP>` 恢复时，通过全局 `--workspace` 指定尚未创建或已有的空目录。可用 `--input` 提供含 `plan` 的 JSON，确认恢复的是预览过的备份。正式恢复会校验文件和数据库。
+
+选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
 
 协议结构见同目录的 manifest.schema.json、records.schema.json 和 task.schema.json。应用在结构校验后检查对象关系、工作区身份、文件路径和散列。examples 目录中的名称、研究文本和评分是合成数据。

@@ -5,12 +5,13 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
-import { Clipboard, Columns2, FileDown, FilePenLine, FileText, FileUp, Save, Search, Settings2, Undo2 } from "lucide-react";
+import { Clipboard, Columns2, FileDown, FilePenLine, FileText, FileUp, History, Save, Search, Settings2, Undo2 } from "lucide-react";
 import { chooseMarkdown, errorCode, errorText, exportResearch, field, label, openResearchLink, request, saveRescue, type BatchResult, type Draft, type Item, type Markdown } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { AssetImage, AttachmentPreview, ReferenceView } from "./Materials";
 import { useInterfacePreferences, type EditorMode } from "./InterfacePreferences";
 import { MarkdownFindReplace } from "./MarkdownFindReplace";
+import { RecordHistory } from "./RecordManagement";
 import "katex/dist/katex.min.css";
 
 export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
@@ -105,6 +106,7 @@ export function Editor({ token, item, guard, onSaved }: {
   const [conflict, setConflict] = useState<Markdown | null>(null);
   const [saving, setSaving] = useState(false);
   const [properties, setProperties] = useState(false);
+  const [history, setHistory] = useState(false);
   const [fileBusy, setFileBusy] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const active = useRef(true);
@@ -375,7 +377,7 @@ export function Editor({ token, item, guard, onSaved }: {
             onClick={() => {if (value === "read") setFindOpen(false); setMode(value);}} title={title}><Icon size={15}/>{title}</button>)}
       </div>
     </div>
-    {(group === "section" || canEdit) && <div className="editor-tools">
+    {(group !== "prompt" || canEdit) && <div className="editor-tools">
       {group === "section" && <>
         <Button icon={Settings2} disabled={!canEdit || saving} onClick={() => { void (async () => {
           if (!dirty || await save(true)) setProperties(true);
@@ -383,6 +385,9 @@ export function Editor({ token, item, guard, onSaved }: {
         <Button icon={FileUp} disabled={!canEdit || fileBusy || saving} onClick={() => void importBody()}>导入 Markdown</Button>
         <Button icon={FileDown} disabled={!bodyAvailable || fileBusy || saving} onClick={() => void exportBody()}>导出板块</Button>
       </>}
+      {group !== "prompt" && <Button icon={History} disabled={saving || fileBusy} onClick={() => { void (async () => {
+        if (!dirty || await save(true)) setHistory(true);
+      })(); }}>历史记录</Button>}
       {canEdit && <Button icon={Search} aria-expanded={findOpen} onClick={openFindReplace}>查找替换</Button>}
     </div>}
     {failure && <div className="inline-alert" role="alert">
@@ -424,6 +429,8 @@ export function Editor({ token, item, guard, onSaved }: {
     </footer>
     {properties && <SectionProperties token={token} record={loaded.record} onClose={() => setProperties(false)}
       onSaved={record => { setLoaded({...loaded, record}); setProperties(false); setNote("板块属性已保存"); onSaved(); }}/>}
+    {history && <RecordHistory token={token} record={loaded.record} onClose={() => setHistory(false)}
+      onChanged={() => { void load().catch(error => setFailure(errorText(error))); onSaved(); }}/>}
   </section>;
 }
 

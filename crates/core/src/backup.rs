@@ -1,16 +1,20 @@
 use crate::archive::{BundleEntry, preflight, write_bundle};
 use crate::assets::{asset_by_hash, inspect_asset, outside_workspace};
 use crate::diagnostics::{BoundFile, asset_hashes, body_files, history_files, observed_file, scan};
-use crate::journal::file_digest;
-use crate::package::{FileDeclaration, PackageLimits, unpack_zip};
+use crate::domain::valid_hash;
+use crate::journal::{digest, file_digest};
+use crate::package::{
+    FileDeclaration, PackageLimits, available_space, checked_zip, path_key, unpack_zip,
+};
 use crate::paths::{durable_rename, is_reparse_point, path_below};
-use crate::workspace::{DB_PATH, now, write_new};
+use crate::workspace::{DB_PATH, Manifest, ensure_manifest_supported, now, write_new};
 use crate::{Error, Result, Workspace};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
@@ -30,6 +34,27 @@ struct BackupManifest {
     workspace_revision: i64,
     created_at: String,
     files: Vec<FileDeclaration>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct BackupPreview {
+    pub plan: String,
+    pub name: String,
+    pub workspace_id: Uuid,
+    pub workspace_schema_version: u32,
+    pub workspace_revision: i64,
+    pub created_at: String,
+    pub files: usize,
+    pub bytes: u64,
+    pub body_files: usize,
+    pub asset_files: usize,
+    pub history_files: usize,
+}
+
+#[derive(Clone, Serialize)]
+pub struct RestoreDestination {
+    pub path: PathBuf,
+    pub existing_empty: bool,
 }
 
 pub(crate) fn backup_limits() -> PackageLimits {
@@ -103,7 +128,110 @@ impl Workspace {
     }
 
     pub fn restore_backup(input: &Path, target: &Path) -> Result<Self> {
-        Self::restore_into(input, &workspace_destination(target)?, false)
+        Self::restore_reviewed_backup(input, target, None)
+    }
+
+    pub fn inspect_backup(input: &Path) -> Result<BackupPreview> {
+        let metadata = fs::symlink_metadata(input)?;
+        if !metadata.is_file() || is_reparse_point(&metadata) {
+            return Err(Error::new("UNSAFE_PATH", "请选择完整备份的普通 ZIP 文件"));
+        }
+        let (mut archive, bytes) = checked_zip(input, &backup_limits()).map_err(|error| {
+            if error.code == "INVALID_PACKAGE" {
+                Error::new("INVALID_BACKUP", error.message)
+            } else {
+                error
+            }
+        })?;
+        let backup = read_backup_header(&mut archive)?;
+        let plan = backup_plan(&backup)?;
+        let expected = archive_files(&backup)?;
+        let mut actual = HashSet::new();
+        for index in 0..archive.len() {
+            let entry = archive
+                .by_index(index)
+                .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
+            if entry.is_dir() || entry.name() == HEADER {
+                continue;
+            }
+            if expected.get(entry.name()).and_then(|file| file.size_bytes) != Some(entry.size()) {
+                return Err(Error::new(
+                    "INVALID_BACKUP",
+                    "归档文件大小或路径与备份清单不符",
+                ));
+            }
+            actual.insert(entry.name().to_owned());
+        }
+        if actual.len() != expected.len() {
+            return Err(Error::new("INVALID_BACKUP", "归档文件集合与备份清单不一致"));
+        }
+        let identity = archive
+            .by_name("workspace.json")
+            .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
+        if identity.size() > (1 << 20) {
+            return Err(Error::new("INVALID_BACKUP", "备份中的工作区清单过大"));
+        }
+        let mut raw = Vec::new();
+        identity.take((1 << 20) + 1).read_to_end(&mut raw)?;
+        if expected["workspace.json"].sha256.as_deref() != Some(&digest(&raw)) {
+            return Err(Error::new("INVALID_BACKUP", "备份中的工作区清单散列不符"));
+        }
+        let manifest: Manifest = serde_json::from_slice(&raw)
+            .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
+        ensure_manifest_supported(&manifest)?;
+        if manifest.workspace_id != backup.workspace_id
+            || manifest.schema_version != backup.workspace_schema_version
+        {
+            return Err(Error::new(
+                "INVALID_BACKUP",
+                "备份清单与工作区清单的身份或版本不一致",
+            ));
+        }
+        let count = |prefix: &str| {
+            expected
+                .keys()
+                .filter(|path| path.starts_with(prefix))
+                .count()
+        };
+        Ok(BackupPreview {
+            plan,
+            name: manifest.name,
+            workspace_id: backup.workspace_id,
+            workspace_schema_version: backup.workspace_schema_version,
+            workspace_revision: backup.workspace_revision,
+            created_at: backup.created_at.clone(),
+            files: expected.len() + 1,
+            bytes,
+            body_files: count("content/") + count("prompts/"),
+            asset_files: count("assets/sha256/"),
+            history_files: count("history/"),
+        })
+    }
+
+    pub fn preview_restore_destination(
+        input: &Path,
+        target: &Path,
+        bytes: u64,
+    ) -> Result<RestoreDestination> {
+        let path = workspace_destination(target)?;
+        let existing_empty = check_restore_target(input, &path)?;
+        available_space(
+            path.parent()
+                .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "恢复位置缺少上级目录"))?,
+            bytes,
+        )?;
+        Ok(RestoreDestination {
+            path,
+            existing_empty,
+        })
+    }
+
+    pub fn restore_reviewed_backup(
+        input: &Path,
+        target: &Path,
+        plan: Option<&str>,
+    ) -> Result<Self> {
+        Self::restore_into(input, &workspace_destination(target)?, false, plan)
     }
 
     pub fn clone_to(&self, target: &Path) -> Result<Self> {
@@ -123,28 +251,27 @@ impl Workspace {
             .tempdir_in(parent)?;
         let snapshot = stage.path().join("workspace.zip");
         self.backup(&snapshot)?;
-        Self::restore_into(&snapshot, &target, true)
+        Self::restore_into(&snapshot, &target, true, None)
     }
 
-    fn restore_into(input: &Path, target: &Path, independent: bool) -> Result<Self> {
+    fn restore_into(
+        input: &Path,
+        target: &Path,
+        independent: bool,
+        plan: Option<&str>,
+    ) -> Result<Self> {
         let parent = target
             .parent()
             .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "恢复位置缺少上级目录"))?;
         let input = input.canonicalize()?;
-        if input.starts_with(target) {
-            return Err(Error::new(
-                "INVALID_OUTPUT_PATH",
-                "备份文件不能位于待恢复目录",
-            ));
-        }
-        ensure_empty_target(target)?;
+        check_restore_target(&input, target)?;
+        precheck_format(&input, plan)?;
         let stage = tempfile::Builder::new()
             .prefix(".researchatlas-restore-")
             .tempdir_in(parent)?;
         let root = stage.path().join("workspace");
         fs::create_dir(&root)?;
         let limits = backup_limits();
-        precheck_format(&input)?;
         unpack_zip(&input, &root, &limits)?;
         let header = root.join(HEADER);
         let backup: BackupManifest = serde_json::from_reader(File::open(&header)?)
@@ -152,6 +279,7 @@ impl Workspace {
         if backup.format != BACKUP_FORMAT || backup.schema_version != 1 {
             return Err(Error::new("INVALID_BACKUP", "备份格式或版本不受支持"));
         }
+        check_backup_plan(&backup, plan)?;
         verify_archive(&root, &backup)?;
         let workspace = Self::restored_layout(&root)?;
         let info = workspace.info()?;
@@ -202,6 +330,16 @@ impl Workspace {
         durable_rename(&root, target, false)?;
         Workspace::open(target)
     }
+}
+
+fn check_restore_target(input: &Path, target: &Path) -> Result<bool> {
+    if input.canonicalize()?.starts_with(target) {
+        return Err(Error::new(
+            "INVALID_OUTPUT_PATH",
+            "备份文件不能位于待恢复目录",
+        ));
+    }
+    ensure_empty_target(target)
 }
 
 fn workspace_destination(path: &Path) -> Result<PathBuf> {
@@ -301,10 +439,14 @@ pub(crate) fn directory_files(root: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
-fn precheck_format(input: &Path) -> Result<()> {
+fn precheck_format(input: &Path, plan: Option<&str>) -> Result<()> {
     let archive = File::open(input)?;
     let mut archive = zip::ZipArchive::new(archive)
         .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
+    check_backup_plan(&read_backup_header(&mut archive)?, plan)
+}
+
+fn read_backup_header(archive: &mut zip::ZipArchive<File>) -> Result<BackupManifest> {
     let headers = archive.file_names().filter(|name| *name == HEADER).count();
     if headers != 1 {
         return Err(Error::new("INVALID_BACKUP", "只能恢复完整工作区备份"));
@@ -320,11 +462,25 @@ fn precheck_format(input: &Path) -> Result<()> {
     if manifest.format != BACKUP_FORMAT || manifest.schema_version != 1 {
         return Err(Error::new("INVALID_BACKUP", "只能恢复完整工作区备份"));
     }
+    Ok(manifest)
+}
+
+fn backup_plan(backup: &BackupManifest) -> Result<String> {
+    Ok(digest(&serde_json::to_vec(backup)?))
+}
+
+fn check_backup_plan(backup: &BackupManifest, plan: Option<&str>) -> Result<()> {
+    if let Some(expected) = plan {
+        if backup_plan(backup)? != expected {
+            return Err(Error::new("PLAN_STALE", "备份清单已变化，请重新选择备份"));
+        }
+    }
     Ok(())
 }
 
-fn verify_archive(root: &Path, backup: &BackupManifest) -> Result<()> {
-    let mut declared = HashSet::new();
+fn archive_files(backup: &BackupManifest) -> Result<BTreeMap<&str, &FileDeclaration>> {
+    let mut declared = BTreeMap::new();
+    let mut names = HashSet::new();
     for file in &backup.files {
         let allowed = matches!(file.path.as_str(), "workspace.json" | "AGENTS.md" | DB_PATH)
             || [
@@ -336,9 +492,28 @@ fn verify_archive(root: &Path, backup: &BackupManifest) -> Result<()> {
             ]
             .iter()
             .any(|prefix| file.path.starts_with(prefix));
-        if !allowed || !declared.insert(file.path.as_str()) {
+        if !allowed
+            || !names.insert(path_key(&file.path)?)
+            || declared.insert(file.path.as_str(), file).is_some()
+        {
             return Err(Error::new("INVALID_BACKUP", "备份包含重复或未受管的文件"));
         }
+        if file.size_bytes.is_none() || !file.sha256.as_deref().is_some_and(valid_hash) {
+            return Err(Error::new("INVALID_BACKUP", "备份缺少有效的文件大小或散列"));
+        }
+    }
+    if ["workspace.json", "AGENTS.md", DB_PATH]
+        .iter()
+        .any(|path| !declared.contains_key(path))
+    {
+        return Err(Error::new("INVALID_BACKUP", "备份缺少必要的工作区文件"));
+    }
+    Ok(declared)
+}
+
+fn verify_archive(root: &Path, backup: &BackupManifest) -> Result<()> {
+    let declared = archive_files(backup)?;
+    for file in declared.values() {
         let path = path_below(root, &file.path)?;
         let (hash, size) = file_digest(&path)?;
         if file.sha256.as_deref() != Some(&hash) || file.size_bytes != Some(size) {
@@ -352,10 +527,7 @@ fn verify_archive(root: &Path, backup: &BackupManifest) -> Result<()> {
     if declared.len() + 1 != actual.len()
         || actual
             .iter()
-            .any(|path| path != HEADER && !declared.contains(path.as_str()))
-        || ["workspace.json", "AGENTS.md", DB_PATH]
-            .iter()
-            .any(|path| !declared.contains(path))
+            .any(|path| path != HEADER && !declared.contains_key(path.as_str()))
     {
         return Err(Error::new("INVALID_BACKUP", "备份实际文件集合与清单不一致"));
     }

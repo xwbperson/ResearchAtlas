@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Archive, ArrowLeftRight, FolderTree, History, RotateCcw, Trash2 } from "lucide-react";
 import { applyTrashPurge, errorCode, errorText, field, itemType, label, previewTrashPurge, request,
-  type BatchResult, type Item, type List, type TrashPurgePreview, type TreeEntry } from "./api";
+  type BatchResult, type Item, type List, type Markdown, type TrashPurgePreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { ancestorIds } from "./TreeOperations";
 
@@ -9,6 +9,7 @@ interface Change { id:string; title:string; kind:string; previous_revision:numbe
 export interface BatchPreview { workspace_revision:number; changes:Change[] }
 interface HistorySummary { operation_id:string; committed_at:string; records_changed:number }
 interface HistoryEntry { before:Item|null; after:Item; before_body_path:string|null }
+type HistoryDetail = {entry:HistoryEntry;body:string|null};
 type Mode="move"|"convert"|"archive"|"delete";
 
 export function RecordManagement({token,item,tree,onClose,onChanged,initialMode="move",initialParent}:{
@@ -100,61 +101,154 @@ export function Changes({items}:{items:Change[]}) {
 export function RecordHistory({token,record,onClose,onChanged}:{
   token:string;record:Item;onClose:()=>void;onChanged:()=>void;
 }) {
-  const [history,setHistory]=useState<HistorySummary[]|null>(null);
+  const [history,setHistory]=useState<List<HistorySummary>|null>(null);
   const [batch,setBatch]=useState<string|null>(null);
-  const [entry,setEntry]=useState<HistoryEntry|null>(null);
-  const [beforeBody,setBeforeBody]=useState<string|null>(null);
-  const [preview,setPreview]=useState<BatchPreview|null>(null);
+  const [detail,setDetail]=useState<HistoryDetail|null>(null);
+  const [undoPlan,setUndoPlan]=useState<{preview:BatchPreview;operation:string}|null>(null);
+  const [bodyPlan,setBodyPlan]=useState<{current:Markdown;operation:string}|null>(null);
+  const [listFailure,setListFailure]=useState("");
   const [failure,setFailure]=useState("");
+  const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
   const [refresh,setRefresh]=useState(0);
+  const selected=history?.items.find(item=>item.operation_id===batch);
+  const group=record.kind==="section"||record.kind==="resource"||record.kind==="prompt" ? record.kind : null;
+  const {entry,body:beforeBody}=detail??{entry:null,body:null};
+  const canRestore=group&&record.source!=="builtin"&&!record.deleted_at&&beforeBody!==null;
   useEffect(()=>{
     let active=true;
-    void request<List<HistorySummary>>(token,"history list",{record_id:record.id,limit:100}).then(result=>{
-      if(active)setHistory(result.items);
-    }).catch(error=>{if(active)setFailure(errorText(error));});
+    setListFailure("");
+    void request<List<HistorySummary>>(token,"history list",{record_id:record.id,limit:30}).then(result=>{
+      if(active)setHistory(result);
+    }).catch(error=>{if(active)setListFailure(errorText(error));});
     return()=>{active=false;};
   },[record.id,refresh,token]);
-  async function read(operation:string){
-    setBusy(true);setFailure("");setPreview(null);setBatch(operation);
+  async function more(){
+    if(!history?.next_cursor)return;
+    setBusy(true);setListFailure("");
     try{
-      const result=await request<{entry:HistoryEntry;body:string|null}>(token,"history body",{operation_id:operation,record_id:record.id});
-      setEntry(result.entry);setBeforeBody(result.body);
+      const next=await request<List<HistorySummary>>(token,"history list",{
+        record_id:record.id,before_operation:history.next_cursor,limit:30,
+      });
+      setHistory({items:[...history.items,...next.items],next_cursor:next.next_cursor});
+    }catch(error){setListFailure(errorText(error));}finally{setBusy(false);}
+  }
+  async function read(operation:string){
+    setBusy(true);setFailure("");setNotice("");setUndoPlan(null);setBodyPlan(null);setDetail(null);setBatch(operation);
+    try{
+      setDetail(await request<HistoryDetail>(token,"history body",{operation_id:operation,record_id:record.id}));
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
+  }
+  function finish(message:string){
+    setUndoPlan(null);setBodyPlan(null);setDetail(null);setBatch(null);
+    setHistory(null);setRefresh(current=>current+1);setNotice(message);onChanged();
   }
   async function undo(apply:boolean){
     if(!batch)return;
-    setBusy(true);setFailure("");
+    setBusy(true);setFailure("");setNotice("");setBodyPlan(null);
     try{
-      if(apply&&preview){
-        await request(token,"history undo",{batch_id:batch,expect_workspace_revision:preview.workspace_revision,confirmed:true});
-        setPreview(null);setEntry(null);setBatch(null);setRefresh(current=>current+1);onChanged();
-      }else setPreview(await request(token,"history preview-undo",{batch_id:batch}));
+      if(apply&&undoPlan){
+        await request(token,"history undo",{
+          batch_id:batch,expect_workspace_revision:undoPlan.preview.workspace_revision,
+          operation_id:undoPlan.operation,confirmed:true,
+        });
+        finish("已撤销批次");
+      }else{
+        setUndoPlan(null);
+        const preview=await request<BatchPreview>(token,"history preview-undo",{batch_id:batch});
+        setUndoPlan({preview,operation:crypto.randomUUID()});
+      }
+    }catch(error){
+      setFailure(errorText(error));
+      if(["REVISION_CONFLICT","PLAN_STALE"].includes(errorCode(error)))setUndoPlan(null);
+    }finally{setBusy(false);}
+  }
+  async function reviewBody(){
+    if(!group||!canRestore)return;
+    setBusy(true);setFailure("");setNotice("");setUndoPlan(null);setBodyPlan(null);
+    try{
+      const current=await request<Markdown>(token,group+" get",{id:record.id});
+      if(current.record.deleted_at||!["available","unregistered"].includes(current.state)){
+        setFailure("当前正文需要先在编辑器中同步或通过诊断修复。");
+      }else if(current.body===beforeBody){
+        setNotice("当前正文已与所选历史正文一致。");
+      }else setBodyPlan({current,operation:crypto.randomUUID()});
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
+  async function restoreBody(){
+    if(!group||!bodyPlan||beforeBody===null)return;
+    setBusy(true);setFailure("");
+    try{
+      const result=await request<BatchResult>(token,group+" set-content",{
+        id:record.id,expect_revision:bodyPlan.current.record.revision,
+        expect_body_hash:bodyPlan.current.record.body_hash,body:beforeBody,operation_id:bodyPlan.operation,
+      });
+      const saved=result.data.results[0];
+      finish(saved?"已恢复正文 · 修订 "+saved.revision:"已恢复正文");
+    }catch(error){
+      setFailure(errorText(error));
+      if(["REVISION_CONFLICT","BODY_CONFLICT","PLAN_STALE"].includes(errorCode(error)))setBodyPlan(null);
+    }finally{setBusy(false);}
+  }
   const previous=entry?.before?.fields??{};
-  const changes=entry?Object.entries(entry.after.fields).filter(([key,value])=>JSON.stringify(value)!==JSON.stringify(previous[key])):[];
-  return <Modal title={"历史记录 · "+label(record)} wide onClose={onClose}>
-    {history?.length ? <div className="task-list">{history.map(item=><button className={"recent-row"+(batch===item.operation_id?" selected":"")} key={item.operation_id}
-      type="button" onClick={()=>void read(item.operation_id)}>
+  const current=entry?.after.fields??{};
+  const fields=[...new Set([...Object.keys(previous),...Object.keys(current)])]
+    .filter(key=>JSON.stringify(previous[key])!==JSON.stringify(current[key]));
+  const valueText=(value:unknown)=>value===undefined?"（无）":typeof value==="string"?value:JSON.stringify(value);
+  return <Modal title={"历史记录 · "+label(record)} wide onClose={()=>{if(!busy)onClose();}}>
+    {history?.items.length ? <div className="task-list">{history.items.map(item=><button className={"recent-row"+(batch===item.operation_id?" selected":"")} key={item.operation_id}
+      type="button" disabled={busy} onClick={()=>void read(item.operation_id)}>
       <History size={16}/><span><strong>{new Date(item.committed_at).toLocaleString()}</strong>
         <small>{item.operation_id}</small></span>
-    </button>)}</div> : <Empty icon={History} title={history?"暂无历史记录":"正在读取历史"}/>}
+    </button>)}</div> : !listFailure&&<Empty icon={History} title={history?"暂无历史记录":"正在读取历史"}/>}
+    {listFailure&&<div className="inline-actions">
+      <span role="alert" className="form-error">{listFailure}</span>
+      <Button disabled={busy} onClick={()=>setRefresh(value=>value+1)}>重新读取</Button>
+    </div>}
+    {history?.next_cursor&&<Button disabled={busy} onClick={()=>void more()}>加载更早记录</Button>}
     {entry&&<div className="output-result">
       <h3>{entry.before?"修订 "+entry.before.revision+" → "+entry.after.revision:"新建对象"}</h3>
-      {changes.length>0&&<p className="muted">变更字段 {changes.map(([key])=>key).join("、")}</p>}
-      {entry.before?.kind==="attachment"&&field(entry.before,"sha256")!==field(entry.after,"sha256")&&
-        <dl className="attachment-metadata">
-          <div><dt>旧版本 SHA-256</dt><dd>{field(entry.before,"sha256")}</dd></div>
-          <div><dt>新版本 SHA-256</dt><dd>{field(entry.after,"sha256")}</dd></div>
-        </dl>}
-      {beforeBody!==null&&<textarea className="prompt-preview" readOnly aria-label="旧正文" value={beforeBody}/>}
+      <p className="muted">记录来源 {entry.after.source}{selected&&" · "+new Date(selected.committed_at).toLocaleString()}</p>
+      {entry.before&&entry.before.scope_id!==entry.after.scope_id&&
+        <p>所属范围 {entry.before.scope_id??"根目录"} → {entry.after.scope_id??"根目录"}</p>}
+      {entry.before&&entry.before.deleted_at!==entry.after.deleted_at&&
+        <p>{entry.after.deleted_at?"移到回收站":"从回收站恢复"}</p>}
+      {entry.before&&entry.before.archived_at!==entry.after.archived_at&&
+        <p>{entry.after.archived_at?"归档":"取消归档"}</p>}
+      {fields.length>0&&<details>
+        <summary>变更字段（{fields.length}）</summary>
+        {fields.map(key=><section key={key} className="history-field">
+          <h4>{key}</h4><div className="form-columns">
+            <div><small>改动前</small><pre>{valueText(previous[key])}</pre></div>
+            <div><small>改动后</small><pre>{valueText(current[key])}</pre></div>
+          </div>
+        </section>)}
+      </details>}
+      {beforeBody!==null&&<label>历史正文 · 修订 {entry.before?.revision}
+        <textarea className="prompt-preview" readOnly value={beforeBody}/>
+      </label>}
     </div>}
-    {preview&&<Changes items={preview.changes}/>}
+    {bodyPlan&&<div className="output-result">
+      <h3>恢复正文为新修订</h3>
+      <p>确认后将用上方历史正文生成新修订。当前正文和历史操作可继续在历史中查看。</p>
+      <label>当前正文 · 修订 {bodyPlan.current.record.revision}
+        <textarea className="prompt-preview" readOnly value={bodyPlan.current.body??""}/>
+      </label>
+    </div>}
+    {undoPlan&&<Changes items={undoPlan.preview.changes}/>}
+    {notice&&<p role="status">{notice}</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
-    <div className="modal-actions"><Button onClick={onClose}>关闭</Button>
-      {batch&&<Button icon={RotateCcw} onClick={()=>void undo(false)} disabled={busy}>预览撤销批次</Button>}
-      {preview&&<Button variant="primary" onClick={()=>void undo(true)} disabled={busy}>确认撤销</Button>}
+    <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭</Button>
+      {batch&&!bodyPlan&&<Button icon={RotateCcw} onClick={()=>void undo(false)} disabled={busy}>预览撤销批次</Button>}
+      {canRestore&&!undoPlan&&!bodyPlan&&<Button onClick={()=>void reviewBody()} disabled={busy}>预览恢复正文</Button>}
+      {bodyPlan&&<>
+        <Button onClick={()=>setBodyPlan(null)} disabled={busy}>取消恢复</Button>
+        <Button variant="primary" onClick={()=>void restoreBody()} disabled={busy}>确认恢复正文</Button>
+      </>}
+      {undoPlan&&<>
+        <Button onClick={()=>setUndoPlan(null)} disabled={busy}>取消撤销</Button>
+        <Button variant="primary" onClick={()=>void undo(true)} disabled={busy}>确认撤销批次</Button>
+      </>}
     </div>
   </Modal>;
 }

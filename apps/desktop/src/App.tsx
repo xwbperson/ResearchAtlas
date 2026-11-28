@@ -10,6 +10,7 @@ import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import { Catalogue, Evaluations, Settings, Welcome } from "./Views";
 import { ResearchMap } from "./ResearchMap";
+import { RestoreWorkspace } from "./RestoreWorkspace";
 import { GlobalSearch } from "./GlobalSearch";
 import type { NavigationGuard } from "./Editor";
 import { AttachmentPreview, ResourceForm } from "./Materials";
@@ -205,14 +206,11 @@ export function App() {
     void recentWorkspaces().then(setRecents).catch(report);
   }
 
-  async function recover(name: string) {
+  async function recover(ticket: string) {
     if (opening || (guard.current && !await guard.current())) return;
     setOpening(true); setError("");
     try {
-      const next = await restoreWorkspace(name);
-      if (next) activate(next);
-    } catch (failure) {
-      report(failure);
+      activate(await restoreWorkspace(ticket));
     } finally { setOpening(false); }
   }
 
@@ -321,7 +319,7 @@ export function App() {
       {workspace && <><span>{workspace.info.name}</span><span className="statusbar-right">工作区修订 {workspace.info.workspace_revision}</span></>}
     </footer>
     {create && <CreateWorkspace busy={opening} onClose={() => setCreate(false)} onCreate={name => void changeWorkspace(name)} />}
-    {restore && <CreateWorkspace operation="restore" busy={opening} onClose={() => setRestore(false)} onCreate={name => void recover(name)} />}
+    {restore && <RestoreWorkspace onClose={()=>setRestore(false)} onRestore={recover}/>}
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={name => void createIndependentCopy(name)} />}
     {workspace&&homeCreate&&<CreateForm token={workspace.token} initial={homeCreate} parent={null} tree={visibleResearchTree(tree)}
       onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>}
@@ -343,12 +341,11 @@ export function App() {
 }
 
 function CreateWorkspace({busy, onClose, onCreate, operation = "create"}: {
-  busy: boolean; onClose: () => void; onCreate: (name: string) => void; operation?: "create" | "restore" | "clone";
+  busy: boolean; onClose: () => void; onCreate: (name: string) => void; operation?: "create" | "clone";
 }) {
   const [name, setName] = useState("");
   const copy = {
     create: { title: "新建工作区", field: "工作区名称", detail: "选择存放位置后，应用会在其中创建同名文件夹。", action: "选择位置" },
-    restore: { title: "从完整备份恢复", field: "目标目录名称", detail: "选择备份文件和上级目录后，应用会把备份恢复到新位置。", action: "选择备份及位置" },
     clone: { title: "克隆独立工作区", field: "副本目录名称", detail: "副本使用新工作区 ID。原有资料和历史会复制，调研任务需要在副本中重新建立。", action: "选择位置并克隆" },
   }[operation];
   return <Modal title={copy.title} onClose={() => { if (!busy) onClose(); }}>
