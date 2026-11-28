@@ -167,6 +167,73 @@ fn soft_delete(workspace: &Workspace, id: Uuid) {
 }
 
 #[test]
+fn trash_roots_hide_only_descendants_deleted_with_their_parent() {
+    let (_root, ws) = setup();
+    let direction = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[
+            {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"方向"}},
+            {"action":"create","kind":"topic","id":topic,"fields":{"title":"11","direction_id":direction}}
+        ]}),
+    )
+    .unwrap();
+    let sections = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(sections.len(), 15);
+    let independent = sections[0].id;
+    soft_delete(&ws, independent);
+    soft_delete(&ws, topic);
+
+    let list = |roots_only, limit, cursor| {
+        ws.list_records(RecordQuery {
+            deleted_only: true,
+            include_archived: true,
+            trash_roots_only: roots_only,
+            limit: Some(limit),
+            cursor,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let first = list(true, 1, None);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.next_cursor, Some(first.items[0].id));
+    let second = list(true, 1, first.next_cursor);
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.next_cursor, None);
+    let roots: std::collections::BTreeSet<_> = [first.items[0].id, second.items[0].id]
+        .into_iter()
+        .collect();
+    assert_eq!(roots, [topic, independent].into_iter().collect());
+    assert_eq!(list(false, 20, None).items.len(), 16);
+
+    let restore = |descendants| {
+        json!({"operations":[{"action":"restore","id":topic,
+            "expect_revision":ws.record(topic).unwrap().revision,"descendants":descendants}]})
+    };
+    let preview = ws.preview_batch(restore(true)).unwrap();
+    let changes = preview["changes"].as_array().unwrap();
+    for section in &sections {
+        assert_eq!(
+            changes
+                .iter()
+                .any(|change| change["id"] == json!(section.id)),
+            section.id != independent
+        );
+    }
+    ws.apply_batch(Uuid::new_v4(), restore(false)).unwrap();
+    assert_eq!(list(true, 20, None).items.len(), 15);
+}
+
+#[test]
 fn a_deleted_branch_can_restore_to_root_after_its_former_parent_is_deleted() {
     let (_root, ws) = setup();
     let parent = Uuid::new_v4();

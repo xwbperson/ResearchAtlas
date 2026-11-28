@@ -161,6 +161,8 @@ pub struct RecordQuery {
     pub include_deleted: bool,
     #[serde(default)]
     pub deleted_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trash_roots_only: bool,
     #[serde(default)]
     pub limit: Option<u32>,
     #[serde(default)]
@@ -232,6 +234,18 @@ pub(crate) fn record_page(connection: &Connection, query: RecordQuery) -> Result
              AND (?4 OR archived_at IS NULL)
              AND (?5 OR ?8 OR deleted_at IS NULL)
              AND (NOT ?8 OR deleted_at IS NOT NULL)
+             AND (NOT ?9 OR NOT EXISTS (
+                 SELECT 1 FROM records AS parent
+                 WHERE parent.deleted_at IS NOT NULL
+                     AND parent.delete_batch_id = records.delete_batch_id
+                     AND parent.id IN (
+                         records.scope_id,
+                         CASE WHEN records.kind = 'relation'
+                             AND json_extract(records.fields, '$.relation_type') = 'attachment_link'
+                             THEN json_extract(records.fields, '$.folder_id')
+                         END
+                     )
+             ))
              AND (?6 IS NULL OR id > ?6)
          ORDER BY id LIMIT ?7"
     ))?;
@@ -245,6 +259,7 @@ pub(crate) fn record_page(connection: &Connection, query: RecordQuery) -> Result
             query.cursor.map(|id| id.to_string()),
             (limit + 1) as i64,
             query.deleted_only,
+            query.deleted_only && query.trash_roots_only,
         ],
         read_record,
     )?;

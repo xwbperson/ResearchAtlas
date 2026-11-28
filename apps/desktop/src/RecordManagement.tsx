@@ -277,12 +277,20 @@ async function restoreLocations(token: string, item: Item): Promise<RestoreLocat
   }).sort((left,right)=>left.title.localeCompare(right.title,"zh-CN"));
 }
 
+function trashPage(token:string, showBatchChildren:boolean, cursor?:string) {
+  return request<List<Item>>(token,"record list",{
+    deleted_only:true,include_archived:true,trash_roots_only:!showBatchChildren,limit:300,cursor,
+  });
+}
+
 export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>void;onChanged:()=>void}) {
   const [rows,setRows]=useState<Item[]>([]);
   const [cursor,setCursor]=useState<string|null>(null);
   const [selected,setSelected]=useState<Item|null>(null);
+  const [showBatchChildren,setShowBatchChildren]=useState(false);
   const [descendants,setDescendants]=useState(true);
   const [failure,setFailure]=useState("");
+  const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
   const [version,setVersion]=useState(0);
   const [purge,setPurge]=useState<{preview:TrashPurgePreview;operation:string}|null>(null);
@@ -297,11 +305,13 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const parentId = selected?.scope_id || (selected?.kind==="attachment_folder" ? field(selected,"owner_id") : null);
   useEffect(()=>{
     let active=true;
-    void request<List<Item>>(token,"record list",{deleted_only:true,include_archived:true,limit:300}).then(result=>{
+    setLoading(true);
+    void trashPage(token,showBatchChildren).then(result=>{
       if(active){setRows(result.items);setCursor(result.next_cursor);}
-    }).catch(error=>{if(active)setFailure(errorText(error));});
+    }).catch(error=>{if(active)setFailure(errorText(error));})
+      .finally(()=>{if(active)setLoading(false);});
     return()=>{active=false;};
-  },[token,version]);
+  },[token,version,showBatchChildren]);
   useEffect(()=>{
     setOriginalParent(null);setLocations(null);setLocationsFailure("");
     if (!selected) return;
@@ -319,11 +329,11 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   }
 
   async function more(){
-    if(!cursor)return;
+    if(!cursor||loading||busy)return;
     setBusy(true);
     setFailure("");
     try{
-      const result=await request<List<Item>>(token,"record list",{deleted_only:true,include_archived:true,limit:300,cursor});
+      const result=await trashPage(token,showBatchChildren,cursor);
       setRows(previous=>[...previous,...result.items]);setCursor(result.next_cursor);
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
@@ -386,13 +396,19 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const ordered=[...rows].sort((left,right)=>(right.deleted_at??"").localeCompare(left.deleted_at??""));
   return <Modal title="工作区回收站" wide onClose={()=>{if (!busy) onClose();}}>
     {notice&&<p role="status">{notice}</p>}
-    <div className="task-list">{ordered.map(item=><button type="button" key={item.id}
+    <label className="check-field"><input type="checkbox" checked={showBatchChildren} disabled={loading||busy||!!purge}
+      onChange={event=>{
+        setShowBatchChildren(event.target.checked);setRows([]);setCursor(null);setLoading(true);
+        setSelected(null);setDestination("original");resetRestore();
+      }}/>显示同批下属项目</label>
+    {loading&&<p role="status">正在读取回收站</p>}
+    {!loading&&<div className="task-list">{ordered.map(item=><button type="button" key={item.id}
       className={"recent-row"+(selected?.id===item.id?" selected":"")} disabled={busy||!!purge}
       onClick={()=>{setSelected(item);setDestination("original");resetRestore();}}>
       <Trash2 size={16}/><span><strong>{label(item)}</strong><small>{itemType(item)} · {item.deleted_at?new Date(item.deleted_at).toLocaleString():""}</small></span>
-    </button>)}</div>
-    {!ordered.length&&<Empty icon={Trash2} title="回收站为空"/>}
-    {cursor&&<Button disabled={busy||!!purge} onClick={()=>void more()}>加载更多</Button>}
+    </button>)}</div>}
+    {!loading&&!ordered.length&&!failure&&<Empty icon={Trash2} title="回收站为空"/>}
+    {!loading&&cursor&&<Button disabled={busy||!!purge} onClick={()=>void more()}>加载更多</Button>}
     {selected&&!purge&&<>
       <p className="muted">原位置 {originalParent ? label(originalParent)+(originalParent.deleted_at?"（已删除）":"")
         : parentId ?? "工作区根目录"}{selected.delete_batch_id && ` · 删除批次 ${selected.delete_batch_id}`}</p>
