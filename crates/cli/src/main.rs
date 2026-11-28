@@ -148,6 +148,8 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "评估记录",
         &[
             "list",
+            "history",
+            "detail",
             "get",
             "add",
             "score",

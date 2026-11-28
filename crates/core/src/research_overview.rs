@@ -83,9 +83,13 @@ impl Workspace {
                 json!({"id":section.id,"title":section.title(),"state":state,"excerpt":preview,
                     "verification_status":section.fields.get("verification_status").and_then(Value::as_str).unwrap_or("unverified")})
             }).collect::<Vec<_>>();
+            let has_evaluation_history: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM records WHERE scope_id=?1 AND kind='evaluation' AND deleted_at IS NULL)",
+                [id.to_string()], |row| row.get(0),
+            )?;
             Ok(json!({"directions":directions,"topics":topics,"references":references,"resources":resources,
                 "attachments":attachments,"current":score(db,&owner)?,"child_scores":child_scores,
-                "child_reference_counts":child_reference_counts,"summaries":summaries}))
+                "child_reference_counts":child_reference_counts,"has_evaluation_history":has_evaluation_history,"summaries":summaries}))
         })
     }
 }

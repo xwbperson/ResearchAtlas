@@ -35,6 +35,7 @@ export function App() {
   const [recents, setRecents] = useState<RecentWorkspace[]>([]);
   const [screen, setScreen] = useState<Screen>("home");
   const [selected, setSelected] = useState<string | null>(null);
+  const [comparisonOwner,setComparisonOwner]=useState<Item|null>(null);
   const [sectionId, setSectionId] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [tree, setTree] = useState<TreeEntry[]>([]);
@@ -158,8 +159,16 @@ export function App() {
     if (next !== screen && (!guard.current || await guard.current())) {
       setSectionId(null);
       setSelected(null);
+      setComparisonOwner(null);
       setScreen(next);
     }
+  }
+
+  async function compareOwner(item:Item){
+    try{
+      if(guard.current&&!await guard.current())return;
+      setComparisonOwner(item);setSelected(null);setSectionId(null);setScreen("evaluation");
+    }catch(error){report(error);}
   }
 
   async function changeWorkspace(name?: string, path?: string) {
@@ -178,6 +187,7 @@ export function App() {
 
   function activate(next: ActiveWorkspace) {
     setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false);setScreen(next.recovery_required ? "settings" : "home");
+    setComparisonOwner(null);
     setWorkspace(next); setCreate(false); setRestore(false); setClone(false); setSearch(false); setImporting(false); setExporting(false); setMaterial(null);
     setHomeCreate(null);
     const ids=readVisits(next.info.workspace_id);
@@ -279,12 +289,13 @@ export function App() {
         {screen === "library" && <Library key={workspace.token} token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} selected={selected} sectionId={sectionId} epoch={epoch}
           guard={guard} archived={includeArchived} onArchiveToggle={()=>setIncludeArchived(value=>!value)}
-          onSelect={item => void openItem(item)} onVisit={rememberVisit} onChanged={changed} onError={report} />}
+          onSelect={item => void openItem(item)} onCompare={item=>void compareOwner(item)} onVisit={rememberVisit} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token} workspaceId={workspace.info.workspace_id}
           group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree}
           onVisit={rememberVisit} onOpenItem={item=>void openItem(item)} onChanged={changed} onError={report}/>}
         {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
-          tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
+          tree={tree} epoch={epoch} initialOwner={comparisonOwner} initialArchived={!!comparisonOwner&&includeArchived}
+          onSelect={item => void openItem(item)} />}
         {screen === "map" && <ResearchMap token={workspace.token} workspaceId={workspace.info.workspace_id} tree={tree} onSelect={item => void openItem(item)} />}
         {screen === "settings" && <Settings workspace={workspace}
           onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)}

@@ -260,6 +260,8 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             )
         }
         ("evaluation", "score") => Ok(json!(workspace.evaluation_score(id(&payload, "id")?)?)),
+        ("evaluation", "history") => workspace.evaluation_history(decode(payload)?),
+        ("evaluation", "detail") => workspace.evaluation_detail(id(&payload, "id")?),
         ("evaluation", "overview") => workspace.evaluation_overview(
             payload
                 .get("role")

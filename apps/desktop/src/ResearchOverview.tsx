@@ -13,6 +13,7 @@ interface Overview {
   directions:number;topics:number;references:number;resources:number;attachments:number;
   current:Omit<EvaluationOverview,"id">|null;child_scores:ChildScore[];
   child_reference_counts:Record<string,number>;
+  has_evaluation_history:boolean;
   summaries:{id:string;title:string;state:string;excerpt:string;verification_status:string}[];
 }
 

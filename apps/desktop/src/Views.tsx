@@ -6,7 +6,7 @@ import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./Editor";
 import { ExportDialog, ResearchPreferences, WorkspaceMaintenance } from "./WorkspaceTools";
 import { PromptPreview, TaskHistory } from "./ResearchActions";
-import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
+import { ComparisonDialog, EvaluationScopeDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations, type EvaluationFilters } from "./evaluationFilters";
 import { RecordHistory, RecordManagement, TrashDialog } from "./RecordManagement";
 import { AttachmentReclaimDialog } from "./AttachmentTools";
@@ -378,10 +378,13 @@ function AddPrompt({ token, onClose, onCreated }: {token: string;
   </Modal>;
 }
 
-export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
-  token: string; workspaceId: string; tree: TreeEntry[]; epoch: number; onSelect: (item: Item) => void;
+export function Evaluations({token, workspaceId, tree, epoch, initialOwner, initialArchived, onSelect}: {
+  token: string; workspaceId: string; tree: TreeEntry[]; epoch: number;
+  initialOwner:Item|null; initialArchived:boolean; onSelect: (item: Item) => void;
 }) {
-  const [scope, setScope] = useState<"direction" | "topic">("direction");
+  const [scope, setScope] = useState<"direction" | "topic">(initialOwner?.kind==="topic"?"topic":"direction");
+  const [scopeIds,setScopeIds]=useState<string[]>([]);
+  const [scopeDialog,setScopeDialog]=useState(false);
   const [query, setQuery] = useState("");
   const [rating, setRating] = useState("all");
   const [category, setCategory] = useState("");
@@ -393,7 +396,7 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
   const [minimum, setMinimum] = useState("");
   const [maximum, setMaximum] = useState("");
   const [updatedAfter, setUpdatedAfter] = useState("");
-  const [includeArchived, setIncludeArchived] = useState(false);
+  const [includeArchived, setIncludeArchived] = useState(initialArchived || !!initialOwner?.archived_at);
   const [archivedTree, setArchivedTree] = useState<TreeEntry[] | null>(null);
   const [columns, setColumns] = useState<string[]>(["category", "status", "updated"]);
   const [nameWidth, setNameWidth] = useState(235);
@@ -401,19 +404,21 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
   const [overview, setOverview] = useState<EvaluationOverview[]>([]);
   const [failure, setFailure] = useState("");
   const [loading, setLoading] = useState(false);
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<string[]>(initialOwner?[initialOwner.id]:[]);
   const [saveComparison, setSaveComparison] = useState(false);
   const [compare, setCompare] = useState<string[] | null>(null);
   const [page, setPage] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState("");
+  const [readFailure,setReadFailure]=useState("");
+  const [refresh,setRefresh]=useState(0);
   useEffect(() => {
     let active = true;
-    setLoading(true); setFailure("");
+    setLoading(true); setReadFailure("");
     void request<EvaluationOverview[]>(token, "evaluation overview", {role: scope}).then(rows => { if (active) setOverview(rows); })
-      .catch(error => { if (active) setFailure(errorText(error)); }).finally(() => { if (active) setLoading(false); });
+      .catch(error => { if (active) {setOverview([]);setReadFailure(errorText(error));} }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [epoch, scope, token]);
+  }, [epoch, scope, token, refresh]);
   useEffect(() => {
     setArchivedTree(null);
     if (!includeArchived) return;
@@ -427,14 +432,17 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
     scope, query, rating, category, status, decision, attention, verification, template, minimum, maximum, updatedAfter, includeArchived, order,
   }), [scope, query, rating, category, status, decision, attention, verification, template, minimum, maximum, updatedAfter, includeArchived, order]);
   const {rows: choices, templates, comparable, invalidRange} = useMemo(
-    () => filterEvaluations(sourceTree, overview, filters), [sourceTree, overview, filters]);
+    () => filterEvaluations(sourceTree, overview, filters,scopeIds), [sourceTree, overview, filters, scopeIds]);
   const visible = new Set(choices.map(({record}) => record.id));
   const selected = chosen.filter(id => visible.has(id));
   const dataLoading = loading || (includeArchived && !archivedTree);
-  const columnOptions = [["category", "分类"], ["status", "调研状态"], ["attention", "关注度"], ["updated", "最近更新"]] as const;
-  function applyPreset(preset: {filters: EvaluationFilters; comparison: string[]}) {
+  const columnOptions = [["category", "分类"], ["status", "调研状态"], ["attention", "关注度"],
+    ["template","评分模板"],["verification","评估核验"],["coverage","覆盖率"],["researchDate","调研截止日期"],["updated", "最近更新"]] as const;
+  function applyPreset(preset: {filters: EvaluationFilters; comparison: string[]; scopeIds?:string[]}) {
     const next = preset.filters;
     if (!next || (next.scope !== "direction" && next.scope !== "topic") || !Array.isArray(preset.comparison)
+      || preset.comparison.some(id=>typeof id!=="string") || preset.scopeIds!==undefined&&
+        (!Array.isArray(preset.scopeIds)||preset.scopeIds.some(id=>typeof id!=="string"))
       || Object.entries(filters).some(([key, value]) => typeof next[key as keyof EvaluationFilters] !== typeof value)) {
       throw new Error("评估预设格式无效");
     }
@@ -442,6 +450,7 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
     setStatus(next.status); setDecision(next.decision); setAttention(next.attention); setVerification(next.verification);
     setTemplate(next.template); setMinimum(next.minimum); setMaximum(next.maximum); setUpdatedAfter(next.updatedAfter);
     setIncludeArchived(next.includeArchived); setOrder(next.order); setPage(0);
+    setScopeIds(preset.scopeIds??[]);
     setChosen(preset.comparison); setSaveComparison(preset.comparison.length >= 2);
     setExportNote("");
   }
@@ -460,14 +469,19 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
   return <main className="general-page">
     <header className="page-header"><div><h1>选题评估</h1><p>查看方向和具体选题的评估记录</p></div>
       <div className="segmented">{([["direction", "方向"], ["topic", "具体选题"]] as const).map(([value, name]) =>
-        <button type="button" key={value} aria-pressed={scope === value} onClick={() => {setScope(value);setChosen([]);setPage(0);setTemplate("");}}>{name}</button>)}</div>
+        <button type="button" key={value} aria-pressed={scope === value} onClick={() => {
+          if(value!==scope){setScope(value);setScopeIds([]);setChosen([]);setPage(0);setTemplate("");}
+        }}>{name}</button>)}</div>
     </header>
     <div className="evaluation-controls">
       <div className="toolbar"><Search size={17}/><input value={query} onChange={event => {setQuery(event.target.value);setPage(0);}}
         placeholder="查找研究对象" aria-label="查找研究对象"/></div>
       <label className="toolbar-label">评估状态<select value={rating} onChange={event => {setRating(event.target.value);setPage(0);}}>
-        <option value="all">全部</option><option value="scored">已有评估</option><option value="partial">评估未完成</option><option value="empty">尚未选择</option>
+        <option value="all">全部</option><option value="scored">已有评估</option><option value="complete">完整评分</option>
+        <option value="partial">评估未完成</option><option value="empty">尚未选择</option>
       </select></label>
+      <Button onClick={()=>setScopeDialog(true)}>{scopeIds.length?"指定对象 · "+scopeIds.length+" 项":"指定对象"}</Button>
+      {chosen.length>0&&<Button variant="ghost" onClick={()=>setChosen([])}>清空比较选择</Button>}
       <Button variant="primary" disabled={selected.length < 2 || dataLoading} onClick={() => setCompare(selected)}>比较已选 {selected.length} 项</Button>
       <Button disabled={!choices.length || dataLoading || exporting} onClick={() => void exportList("csv")}>导出 CSV</Button>
       <Button disabled={!choices.length || dataLoading || exporting} onClick={() => void exportList("markdown")}>导出 Markdown</Button>
@@ -513,13 +527,14 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
     </details>
     <WorkspacePresets workspaceId={workspaceId} kind="evaluation" title="评估筛选与比较预设"
       canSave={!dataLoading && !invalidRange && (!saveComparison || selected.length >= 2)}
-      capture={() => ({filters, comparison: saveComparison ? selected : []})} apply={applyPreset}>
+      capture={() => ({filters,scopeIds,comparison:saveComparison?selected:[]})} apply={applyPreset}>
       <label className="check-field"><input type="checkbox" checked={saveComparison}
         disabled={!saveComparison && selected.length < 2} onChange={event => setSaveComparison(event.target.checked)} />同时保存已选比较对象</label>
     </WorkspacePresets>
-    {!dataLoading && saveComparison && selected.length < chosen.length &&
+    {!dataLoading && selected.length < chosen.length &&
       <p className="muted" role="status">{chosen.length - selected.length} 个已选对象当前不可见</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
+    {readFailure&&<div className="inline-alert" role="alert"><p>{readFailure}</p><Button onClick={()=>setRefresh(value=>value+1)}>重试读取评估</Button></div>}
     {exportNote && <p className="muted" role="status">{exportNote}</p>}
     {invalidRange && <p className="form-error" role="alert">请输入 0 到 10 之间的评分区间。</p>}
     {!comparable && <p className="muted">选择同一评分模板版本后可按综合分筛选与排序。</p>}
@@ -527,13 +542,20 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
     {choices.length ? <div className="compare-table"><table className="data-table"><thead><tr><th>选择</th><th style={{minWidth:nameWidth,width:nameWidth}}>研究对象</th><th>当前评估</th>
       {columnOptions.filter(([key]) => columns.includes(key)).map(([key, title]) => <th key={key}>{title}</th>)}</tr></thead>
       <tbody>{choices.slice(currentPage*pageSize,(currentPage+1)*pageSize).map(({record, evaluation, path}) => <tr key={record.id}>
-        <td><input type="checkbox" checked={selected.includes(record.id)} disabled={!selected.includes(record.id) && selected.length>=50}
-          aria-label={"比较 " + label(record)} onChange={event => setChosen(event.target.checked ? [...selected,record.id] : selected.filter(id=>id!==record.id))}/></td>
+        <td><input type="checkbox" checked={selected.includes(record.id)} disabled={!selected.includes(record.id) && chosen.length>=50}
+          aria-label={"比较 " + label(record)} onChange={event=>{
+            const checked=event.target.checked;
+            setChosen(previous=>checked?[...previous,record.id]:previous.filter(id=>id!==record.id));
+          }}/></td>
         <td><button type="button" onClick={() => onSelect(record)}>{label(record)}</button></td>
-        <td>{evaluation ? displayScore(evaluation.summary) : record.fields.current_evaluation_id && loading ? "正在读取" : "未评分"}</td>
+        <td>{evaluation ? displayScore(evaluation.summary) : record.fields.current_evaluation_id ? loading?"正在读取":"评分暂不可读" : "未评分"}</td>
         {columns.includes("category") && <td>{path.join(" / ") || "根目录"}</td>}
         {columns.includes("status") && <td>{researchStatus[field(record,"research_status")] ?? "—"}</td>}
         {columns.includes("attention") && <td>{{low:"低",normal:"普通",high:"高"}[field(record,"attention")] ?? "—"}</td>}
+        {columns.includes("template") && <td>{evaluation?templates.get(evaluation.template_key):"—"}</td>}
+        {columns.includes("verification") && <td>{evaluation?VERIFICATION_STATUS[evaluation.verification_status as keyof typeof VERIFICATION_STATUS]??"待核验":"—"}</td>}
+        {columns.includes("coverage") && <td>{evaluation?Math.round(evaluation.summary.coverage*100)+"%":"—"}</td>}
+        {columns.includes("researchDate") && <td>{field(record,"research_as_of")||"—"}</td>}
         {columns.includes("updated") && <td>{new Date(record.updated_at).toLocaleDateString()}</td>}</tr>)}</tbody></table></div>
       : <Empty icon={Target} title="当前范围没有可评估对象"/>}
     {choices.length > pageSize && <div className="evaluation-controls">
@@ -541,6 +563,8 @@ export function Evaluations({token, workspaceId, tree, epoch, onSelect}: {
       <span className="muted">第 {currentPage+1} 页 / {Math.ceil(choices.length/pageSize)} 页</span>
       <Button onClick={() => setPage(currentPage+1)} disabled={(currentPage+1)*pageSize>=choices.length}>下一页</Button>
     </div>}
+    {scopeDialog&&<EvaluationScopeDialog tree={sourceTree} role={scope} current={scopeIds} onClose={()=>setScopeDialog(false)}
+      onApply={ids=>{setScopeIds(ids);setPage(0);setScopeDialog(false);}}/>}
     {compare && <ComparisonDialog token={token} ids={compare} onSelect={item => {setCompare(null);onSelect(item);}} onClose={() => setCompare(null)}/>}
   </main>;
 }

@@ -4,7 +4,7 @@ use crate::records::{
 };
 use crate::templates::{Template, template_by_version};
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
-use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +54,14 @@ pub struct ScoreSummary {
     pub partial_score: Option<f64>,
     pub coverage: f64,
     pub missing_dimensions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EvaluationHistoryQuery {
+    owner_id: Uuid,
+    cursor: Option<Uuid>,
+    limit: Option<u32>,
 }
 
 pub(crate) fn dimension_values(value: &Value) -> Result<Vec<Dimension>> {
@@ -192,6 +200,24 @@ pub(crate) fn score_evidence_references(fields: &Fields) -> Result<impl Iterator
     Ok(read_scores(fields)?
         .into_iter()
         .flat_map(|score| score.evidence_reference_ids))
+}
+
+fn evidence_titles(db: &Connection, evaluation: &Record) -> Result<HashMap<Uuid, String>> {
+    let ids = score_evidence_references(&evaluation.fields)?.collect::<HashSet<_>>();
+    let mut titles = HashMap::new();
+    for id in ids {
+        if let Some(reference) = record_by_id(db, id)?
+            .filter(|record| record.kind == Kind::Reference && record.deleted_at.is_none())
+        {
+            titles.insert(id, reference.title().to_owned());
+        }
+    }
+    Ok(titles)
+}
+
+fn evaluation_row(record: Record) -> Result<Value> {
+    let summary = evaluation_summary(&record.fields)?;
+    Ok(json!({"record":record,"summary":summary}))
 }
 
 pub(crate) fn validate_evaluation(db: &Connection, fields: &Fields) -> Result<()> {
@@ -413,6 +439,51 @@ impl Workspace {
         })
     }
 
+    pub(crate) fn evaluation_history(&self, query: EvaluationHistoryQuery) -> Result<Value> {
+        self.read(|db, _| {
+            let owner = require_record(db, query.owner_id)?;
+            ensure_active(&owner)?;
+            if !matches!(owner.kind, Kind::Category | Kind::Topic) {
+                return Err(Error::new("INVALID_EVALUATION", "请选择分类、方向或具体选题"));
+            }
+            let cursor = query.cursor.map(|id| require_record(db,id)).transpose()?;
+            if cursor.as_ref().is_some_and(|row|row.kind!=Kind::Evaluation||row.scope_id!=Some(owner.id)) {
+                return Err(Error::new("INVALID_INPUT", "评估历史游标不属于当前对象"));
+            }
+            let limit = query.limit.unwrap_or(25).clamp(1, 100) as usize;
+            let mut statement = db.prepare(
+                "SELECT id FROM records WHERE kind='evaluation' AND scope_id=?1 AND deleted_at IS NULL
+                   AND (?2 IS NULL OR (created_at,id)<(?2,?3))
+                 ORDER BY created_at DESC,id DESC LIMIT ?4",
+            )?;
+            let ids = statement.query_map(
+                params![owner.id.to_string(),cursor.as_ref().map(|row|row.created_at.as_str()),
+                    query.cursor.map(|id|id.to_string()),(limit+1) as i64],
+                |row|row.get::<_,String>(0),
+            )?.collect::<std::result::Result<Vec<_>,_>>()?;
+            let rows=ids.iter().take(limit).map(|id| {
+                let id=Uuid::parse_str(id).map_err(|_|Error::new("WORKSPACE_CORRUPT","评估 ID 无效"))?;
+                evaluation_row(require_record(db,id)?)
+            }).collect::<Result<Vec<_>>>()?;
+            let current=current_evaluation(db,&owner)?.map(evaluation_row).transpose()?;
+            let next_cursor=if ids.len()>limit {ids.get(limit-1)} else {None};
+            Ok(json!({"items":rows,"next_cursor":next_cursor,"current":current}))
+        })
+    }
+
+    pub(crate) fn evaluation_detail(&self, id: Uuid) -> Result<Value> {
+        self.read(|db, _| {
+            let record = require_record(db, id)?;
+            if record.kind != Kind::Evaluation || record.deleted_at.is_some() {
+                return Err(Error::new("INVALID_EVALUATION", "请选择可用的评估记录"));
+            }
+            let references = evidence_titles(db, &record)?;
+            let mut row = evaluation_row(record)?;
+            row["evidence_references"] = json!(references);
+            Ok(row)
+        })
+    }
+
     pub fn compare_evaluations(&self, ids: &[Uuid]) -> Result<Value> {
         self.read(|db, _| {
             let owners = comparison_owners(db, ids)?;
@@ -444,20 +515,7 @@ impl Workspace {
                 } else {
                     None
                 };
-                let mut references = HashMap::new();
-                if let Some(item) = &evaluation {
-                    for id in score_evidence_references(&item.fields)? {
-                        if let std::collections::hash_map::Entry::Vacant(entry) =
-                            references.entry(id)
-                        {
-                            if let Some(reference) = record_by_id(db, id)?.filter(|record| {
-                                record.kind == Kind::Reference && record.deleted_at.is_none()
-                            }) {
-                                entry.insert(reference.title().to_owned());
-                            }
-                        }
-                    }
-                }
+                let references = evaluation.as_ref().map(|item|evidence_titles(db,item)).transpose()?.unwrap_or_default();
                 let mut sections = Vec::new();
                 for section in active_children(db, Kind::Section, owner.id)? {
                     let Some(key @ ("requirements" | "feasibility" | "gaps" | "risks")) =

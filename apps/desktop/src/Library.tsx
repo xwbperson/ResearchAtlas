@@ -25,7 +25,7 @@ const TAB_NAMES: Record<DetailTab, string> = {
   overview: "概览", content: "调研", children: "具体选题", resources: "科研资源", evaluation: "评估", attachments: "附件",
 };
 
-export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onVisit, onChanged, onError }: {
+export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onCompare, onVisit, onChanged, onError }: {
   token: string;
   workspaceId: string;
   tree: TreeEntry[];
@@ -36,6 +36,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   archived: boolean;
   onArchiveToggle: () => void;
   onSelect: (item: Item) => void;
+  onCompare: (item: Item) => void;
   onVisit: (item: Item) => void;
   onChanged: () => void;
   onError: (error: unknown) => void;
@@ -70,7 +71,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       {...separator}/>
     <section className="work-area">
       {active ? <Detail key={active.id + ":" + field(active, "role")} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
-        guard={guard} archived={archived} onSelect={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError}
+        guard={guard} archived={archived} onSelect={onSelect} onCompare={onCompare} onVisit={onVisit} onChanged={onChanged} onError={onError}
         childViews={childViews}
         onImport={openImport}
         onExport={openExport}
@@ -99,10 +100,11 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   </div>;
 }
 
-function Detail({ token, item, tree, sectionId, epoch, guard, archived, childViews, onSelect, onVisit, onChanged, onError,
+function Detail({ token, item, tree, sectionId, epoch, guard, archived, childViews, onSelect, onCompare, onVisit, onChanged, onError,
   onMove, onCreate, onImport, onExport }: {
   token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard; archived:boolean;
   onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
+  onCompare: (item: Item) => void;
   onVisit: (item: Item) => void;
   onMove: (items:Item[])=>void;
   onCreate: (kind: CreateKind) => void;
@@ -124,12 +126,12 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
   const [linking,setLinking]=useState(false);
   const direction = item.kind === "category" && item.fields.role === "direction";
   const branch = item.kind === "category" && !direction;
+  const overview=useResearchOverview(token,item.id,archived,epoch);
   const tabs: DetailTab[] = branch
-    ? ["overview", "children", "content", "resources", "attachments"]
+    ? ["overview", "children", "content", "resources", ...(overview.data?.has_evaluation_history || tab==="evaluation" ? ["evaluation" as const] : []), "attachments"]
     : direction ? ["overview", "content", "children", "resources", "evaluation", "attachments"]
     : ["overview", "content", "resources", "evaluation", "attachments"];
   const directChildren = tree.filter(({ record }) => record.scope_id === item.id).map(({ record }) => record);
-  const overview=useResearchOverview(token,item.id,archived,epoch);
   const keyTopics=directChildren.filter(record=>field(record,"decision_status")==="prioritized"||field(record,"attention")==="high");
   const path = useMemo(() => {
     const indexed = new Map(tree.map(({ record }) => [record.id, record]));
@@ -206,7 +208,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
     </div>
     <nav className="tabs" aria-label="详情页签">
       {tabs.map(value => <button type="button" key={value} aria-current={value === tab ? "page" : undefined}
-        onClick={() => void changeTab(value)}>{value === "children" && branch ? "子分类" : TAB_NAMES[value]}</button>)}
+        onClick={() => void changeTab(value)}>{value==="children"&&branch?"子分类":value==="evaluation"&&branch?"历史评估":TAB_NAMES[value]}</button>)}
     </nav>
     <div className="detail-body" ref={detailBody}>
       {tab === "overview" && <div className="overview">
@@ -230,7 +232,8 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
         guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}
         guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
-      {tab === "evaluation" && <EvaluationHistory token={token} owner={item} epoch={epoch} onChanged={onChanged} />}
+      {tab === "evaluation" && <EvaluationHistory token={token} owner={item} epoch={epoch} onChanged={onChanged}
+        onOpen={onSelect} onCompare={()=>onCompare(item)}/>}
     </div>
     {edit && <EditItem token={token} item={item} onCancel={() => setEdit(false)} onSaved={() => { setEdit(false); onChanged(); }} />}
     {prompt && <PromptPreview token={token} target={item} onClose={() => setPrompt(false)} />}

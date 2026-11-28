@@ -17,7 +17,7 @@ export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
 
 const LOGICAL_URL=/^(attachment|ref):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
-function MarkdownView({ text, token, onChanged }: { text: string; token: string; onChanged:()=>void }) {
+export function MarkdownView({ text, token, onChanged }: { text: string; token: string; onChanged:()=>void }) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   const [headings, setHeadings] = useState<Array<{id: string; anchor: string; title: string; level: number}>>([]);

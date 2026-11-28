@@ -21,18 +21,21 @@ export interface EvaluationFilters {
 const statusOrder = Object.keys(researchStatus);
 const decisionOrder = Object.keys(decisionStatus);
 
-export function filterEvaluations(tree: TreeEntry[], overview: EvaluationOverview[], filters: EvaluationFilters) {
+export function filterEvaluations(tree: TreeEntry[], overview: EvaluationOverview[], filters: EvaluationFilters, scopeIds: readonly string[] = []) {
   const evaluations = new Map(overview.map(row => [row.id, row]));
   const byId = new Map(tree.map(({record}) => [record.id, record]));
+  const included = new Set(scopeIds);
   const query = filters.query.trim().normalize("NFKC").toLocaleLowerCase();
   const after = filters.updatedAfter ? new Date(`${filters.updatedAfter}T00:00:00`).getTime() : 0;
   const matching = tree.flatMap(({record}) => {
     if (record.deleted_at || (filters.scope === "topic" ? record.kind !== "topic" : record.fields.role !== "direction")) return [];
+    if (included.size && !included.has(record.id)) return [];
     if (filters.status && field(record, "research_status") !== filters.status) return [];
     if (filters.decision && filters.scope === "topic" && field(record, "decision_status") !== filters.decision) return [];
     if (filters.attention && field(record, "attention") !== filters.attention) return [];
     if (after && new Date(record.updated_at).getTime() < after) return [];
-    if (query && ![label(record), ...words(record, "keywords")].some(word => word.normalize("NFKC").toLocaleLowerCase().includes(query))) return [];
+    if (query && ![label(record),field(record,"title_en"),...words(record,"keywords"),...words(record,"tags")]
+      .some(word=>word.normalize("NFKC").toLocaleLowerCase().includes(query))) return [];
     let inCategory = !filters.category;
     const path = [];
     const seen = new Set<string>();
@@ -46,6 +49,7 @@ export function filterEvaluations(tree: TreeEntry[], overview: EvaluationOvervie
     const evaluation = evaluations.get(record.id);
     if (filters.rating === "scored" && !evaluation) return [];
     if (filters.rating === "empty" && evaluation) return [];
+    if (filters.rating === "complete" && evaluation?.summary.score == null) return [];
     if (filters.rating === "partial" && (!evaluation || evaluation.summary.score !== null)) return [];
     if (filters.verification && evaluation?.verification_status !== filters.verification) return [];
     return [{record, evaluation, path}];
