@@ -18,6 +18,7 @@ import { InterfaceSettings } from "./InterfacePreferences";
 import { About } from "./About";
 import { ReferenceForm } from "./MaterialPicker";
 import { ImportDialog } from "./ImportDialog";
+import { PROMPT_ROLES, PromptProperties, promptVariables } from "./PromptTools";
 import { DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceType,
   REFERENCE_TYPES, READING_STATUS, VERIFICATION_STATUS, type ReferenceFilters } from "./ReferenceCatalogue";
 
@@ -65,6 +66,10 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
   const [adding, setAdding] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [history, setHistory] = useState(false);
+  const [promptProperties,setPromptProperties]=useState<Item|null>(null);
+  const [promptGroup,setPromptGroup]=useState("");
+  const [promptRole,setPromptRole]=useState("");
+  const [promptArchived,setPromptArchived]=useState(false);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(false);
   const [referenceTab, setReferenceTab] = useState<"notes"|"attachments"|"connections">("notes");
@@ -75,12 +80,12 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
   const [table,setTable]=useState(false);
   const [checked,setChecked]=useState(()=>new Map<string,Item>());
   const [linking,setLinking]=useState<Item[]|null>(null);
-  const [referenceHistory,setReferenceHistory]=useState(false);
-  const [referenceManagement,setReferenceManagement]=useState<Item|null>(null);
+  const [recordHistory,setRecordHistory]=useState(false);
+  const [recordManagement,setRecordManagement]=useState<Item|null>(null);
   const [loadFailure,setLoadFailure]=useState("");
   const [retry,setRetry]=useState(0);
   const [notice,setNotice]=useState("");
-  const referenceCursor=pages.at(-1)??null;
+  const listCursor=pages.at(-1)??null;
   const Icon = group === "reference" ? BookOpen : Sparkles;
   const name = group === "reference" ? "参考文献" : "提示词";
   useEffect(() => { if (sectionId) setReferenceTab("notes"); }, [sectionId]);
@@ -88,7 +93,8 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     let running = true;
     setLoadFailure("");
     const timer = window.setTimeout(() => {
-      const read = group==="reference" ? referenceList(token,query,filters,referenceCursor) : readCatalogue(token,group,query);
+      const read = group==="reference" ? referenceList(token,query,filters,listCursor)
+        : readPrompts(token,query,promptGroup,promptRole,promptArchived,listCursor);
       void read.then(page => {
         if (!running) return;
         setRecords(page.items); setCursor(page.next_cursor);
@@ -96,7 +102,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
       }).catch(error => { if (running) setLoadFailure(errorText(error)); });
     }, query.trim() ? 160 : 0);
     return () => { running = false;window.clearTimeout(timer); };
-  }, [token, group, query, filters, referenceCursor, epoch, selected, retry]);
+  }, [token, group, query, filters, listCursor, epoch, selected, retry, promptGroup, promptRole, promptArchived]);
   useEffect(() => {
     if (!selected) return;
     let running = true;
@@ -105,14 +111,6 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     }).catch(error => { if (running) onError(error); });
     return () => { running = false; };
   }, [token, selected, group, onError]);
-
-  async function more() {
-    if (!cursor) return;
-    try {
-      const page = await readCatalogue(token, group, query, cursor);
-      setRecords(previous => [...previous ?? [], ...page.items]); setCursor(page.next_cursor);
-    } catch (error) { onError(error); }
-  }
 
   async function duplicatePrompt(item: Item) {
     if (guard.current && !await guard.current()) return;
@@ -135,6 +133,13 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     try { if (!guard.current || await guard.current()) setExchange({mode,item}); }
     catch (error) { onError(error); }
   }
+  async function editPrompt(item:Item) {
+    try{
+      if(guard.current&&!await guard.current())return;
+      const latest=await request<Item>(token,"record get",{id:item.id});
+      setPromptProperties(latest);
+    }catch(error){onError(error);}
+  }
   async function afterDraft(action:()=>void) {
     try { if (!guard.current || await guard.current()) action(); }
     catch(error){onError(error);}
@@ -152,7 +157,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     void afterDraft(()=>{setActive(item);setReferenceTab("notes");onVisit(item);});
   }
 
-  function refreshManagedReference(item:Item) {
+  function refreshManagedRecord(item:Item) {
     onChanged();
     void request<Item>(token,"record get",{id:item.id}).then(current=>{
       setActive(previous=>previous?.id===current.id ? current.deleted_at?null:current : previous);
@@ -185,6 +190,19 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
       <div className="surface catalogue-list">
         <div className="toolbar"><Search size={16}/><input aria-label={"搜索" + name} placeholder={group === "reference" ? "标题、作者、DOI 或年份" : "搜索提示词"}
           value={query} onChange={event => {setQuery(event.target.value);resetReferencePage();}}/></div>
+        {group==="prompt"&&<div className="prompt-filters">
+          <label>分组<input list="prompt-groups" value={promptGroup}
+            onChange={event=>{setPromptGroup(event.target.value);resetReferencePage();}}/>
+            <datalist id="prompt-groups">{[...new Set(["领域","方向","选题","文献","评估","更新","学习","自定义",
+              ...(records??[]).map(record=>field(record,"group")).filter(Boolean)])].map(group=><option value={group} key={group}/>)}</datalist>
+          </label>
+          <label>适用对象<select value={promptRole} onChange={event=>{setPromptRole(event.target.value);resetReferencePage();}}>
+            <option value="">全部对象</option>
+            {Object.entries(PROMPT_ROLES).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+          </select></label>
+          <label className="check-field"><input type="checkbox" checked={promptArchived}
+            onChange={event=>{setPromptArchived(event.target.checked);resetReferencePage();}}/>包含归档</label>
+        </div>}
         {group==="reference"?<ReferenceList rows={records} active={active} tree={tree} table={table} filters={filters}
           selected={new Set(checked.keys())} onFilters={applyFilters} onTable={setTable} onSelect={selectRow}
           onCheck={(item,included)=>setChecked(previous=>{
@@ -194,18 +212,21 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
           })}/>
           : records?.map(item => <button type="button" className={"recent-row" + (active?.id === item.id ? " selected" : "")}
           key={item.id} onClick={()=>selectRow(item)}>
-          <Icon size={17}/><span><strong>{label(item)}</strong><small>{field(item, "group", "提示词")}</small></span>
+          <Icon size={17}/><span><strong>{label(item)}</strong><small>
+            {[field(item,"group","提示词"),...words(item,"applicable_to").map(role=>PROMPT_ROLES[role]??role),
+              item.archived_at?"已归档":new Date(item.updated_at).toLocaleDateString()].join(" · ")}
+          </small></span>
           <ArrowRight size={15}/>
         </button>)}
         {loadFailure&&<div className="inline-alert" role="alert"><p>{loadFailure}</p><Button onClick={()=>setRetry(value=>value+1)}>重新读取</Button></div>}
         {!records&&!loadFailure&&<p className="muted" role="status">正在读取{name}</p>}
         {records?.length===0&&!loadFailure&&<Empty icon={Icon}
-          title={query||group==="reference"&&filters!==DEFAULT_REFERENCE_FILTERS?"未找到匹配记录":"还没有"+name}/>}
-        {group==="reference"?records&&(pages.length>1||cursor)&&<div className="evaluation-controls">
+          title={query||promptGroup||promptRole||group==="reference"&&filters!==DEFAULT_REFERENCE_FILTERS?"未找到匹配记录":"还没有"+name}/>}
+        {records&&(pages.length>1||cursor)&&<div className="evaluation-controls">
           <Button disabled={pages.length===1} onClick={()=>{setRecords(null);setPages(pages.slice(0,-1));}}>上一页</Button>
           <span className="muted">第 {pages.length} 页</span>
           <Button disabled={!cursor} onClick={()=>{setRecords(null);setPages([...pages,cursor]);}}>下一页</Button>
-        </div>:cursor&&<Button onClick={()=>void more()}>加载更多</Button>}
+        </div>}
       </div>
       <div className="surface catalogue-detail">
         {active ? group === "reference" ? <>
@@ -214,8 +235,8 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
               <Button onClick={() => void (async () => {if (!guard.current || await guard.current()) setEditing(true);})()}>编辑文献属性</Button>
               <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此文献</Button>
               <Button icon={Link2} onClick={()=>void afterDraft(()=>setLinking([active]))}>关联到科研对象</Button>
-              <Button icon={History} onClick={()=>setReferenceHistory(true)}>历史</Button>
-              <Button onClick={()=>void afterDraft(()=>setReferenceManagement(active))}>管理</Button>
+              <Button icon={History} onClick={()=>setRecordHistory(true)}>历史</Button>
+              <Button onClick={()=>void afterDraft(()=>setRecordManagement(active))}>管理</Button>
             </div></div>
           <dl className="metadata-grid">
             <div><dt>作者</dt><dd>{words(active,"authors").join("、") || "未填写"}</dd></div>
@@ -241,10 +262,21 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
         </> : <>
           <div className="page-actions catalogue-actions">
             {active.source === "builtin" && <Button icon={Copy} onClick={() => void duplicatePrompt(active)}>复制为自定义模板</Button>}
+            {active.source!=="builtin"&&<>
+              <Button onClick={()=>void editPrompt(active)}>模板属性</Button>
+              <Button icon={History} onClick={()=>setRecordHistory(true)}>历史</Button>
+              <Button onClick={()=>void afterDraft(()=>setRecordManagement(active))}>管理</Button>
+            </>}
             <Button icon={Clipboard} onClick={() => setPreviewing(true)}>预览和复制提示词</Button>
             <Button icon={Upload} onClick={()=>void openExchange("import",active)}>导入数据包</Button>
             <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此模板</Button>
           </div>
+          {field(active,"description")&&<p className="quiet-note">{field(active,"description")}</p>}
+          {promptVariables(active).length>0&&<details className="task-sections"><summary>模板变量</summary>
+            <ul>{promptVariables(active).map(variable=><li key={variable.key}>
+              <code>{variable.key}</code> {variable.label}{variable.required?" · 必填":""}
+              {variable.source?" · "+variable.source:""}</li>)}</ul>
+          </details>}
           <Suspense fallback={<div className="muted">正在加载编辑器</div>}>
             <Editor key={active.id} token={token} item={active} guard={guard} onSaved={onChanged} />
           </Suspense>
@@ -254,20 +286,22 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     {adding && (group==="reference"
       ? <ReferenceForm token={token} guard={guard} onClose={()=>setAdding(false)}
           onCreated={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>
-      : <AddPrompt token={token} onClose={()=>setAdding(false)}
-          onCreated={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>)}
+      : <PromptProperties token={token} onClose={()=>setAdding(false)}
+          onSaved={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>)}
+    {promptProperties&&<PromptProperties token={token} item={promptProperties} onClose={()=>setPromptProperties(null)}
+      onSaved={item=>{setActive(item);setPromptProperties(null);onChanged();}}/>}
     {editing && active?.kind === "reference" && <EditReference token={token} item={active}
       onClose={() => setEditing(false)} onSave={item => {setActive(item);setEditing(false);onChanged();}}/>}
     {previewing && active && group === "prompt" && <PromptPreview token={token} prompt={active} onClose={() => setPreviewing(false)}/>}
-    {history && <TaskHistory token={token} tree={tree} onClose={() => setHistory(false)} onChanged={onChanged}/>}
+    {history && <TaskHistory token={token} tree={tree} onClose={() => setHistory(false)} onChanged={onChanged} onOpenTarget={onOpenItem}/>}
     {bibliography === "import" && <BibliographyImport token={token} onClose={() => setBibliography(null)} onChanged={onChanged}/>}
     {bibliography === "export" && <BibliographyExport token={token} rows={records ?? []} active={active}
       chosen={[...checked.values()]} onClose={()=>setBibliography(null)}/>}
     {linking&&<LinkReferences token={token} tree={tree} items={linking} onClose={()=>setLinking(null)}
       onSaved={message=>{setLinking(null);setNotice(message);onChanged();}}/>}
-    {referenceHistory&&active?.kind==="reference"&&<RecordHistory token={token} record={active} onChanged={onChanged} onClose={()=>setReferenceHistory(false)}/>}
-    {referenceManagement&&<RecordManagement token={token} tree={tree} item={referenceManagement} initialMode="archive"
-      onClose={()=>setReferenceManagement(null)} onChanged={()=>refreshManagedReference(referenceManagement)}/>}
+    {recordHistory&&active&&<RecordHistory token={token} record={active} onChanged={onChanged} onClose={()=>setRecordHistory(false)}/>}
+    {recordManagement&&<RecordManagement token={token} tree={tree} item={recordManagement} initialMode="archive"
+      onClose={()=>setRecordManagement(null)} onChanged={()=>refreshManagedRecord(recordManagement)}/>}
     {exchange?.mode==="import"&&<ImportDialog token={token} tree={tree} context={exchange.item}
       onClose={()=>setExchange(null)} onChanged={onChanged}/>}
     {exchange?.mode==="export"&&<ExportDialog token={token} workspaceId={workspaceId} tree={tree}
@@ -276,10 +310,26 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
   </main>;
 }
 
-async function readCatalogue(token: string, group: "reference" | "prompt", query: string, cursor?: string): Promise<List<Item>> {
-  if (!query.trim()) return request<List<Item>>(token, group + " list", {limit: 100, cursor});
-  const result = await request<List<SearchHit>>(token, "search query", {kind: group, query, limit: 100, cursor});
-  return {items: result.items.map(hit => hit.record), next_cursor: result.next_cursor};
+async function readPrompts(token:string,query:string,group:string,role:string,archived:boolean,cursor:string|null):Promise<List<Item>> {
+  const items:Item[]=[];
+  const groupText=group.trim().normalize("NFKC").toLocaleLowerCase();
+  const limit=40;
+  do {
+    const options={limit:100,cursor,include_archived:archived};
+    const page:List<Item>=query.trim()
+      ? await request<List<SearchHit>>(token,"search query",{...options,kind:"prompt",query})
+        .then(result=>({items:result.items.map(hit=>hit.record),next_cursor:result.next_cursor}))
+      : await request<List<Item>>(token,"prompt list",options);
+    for(const record of page.items){
+      if(groupText&&!field(record,"group","自定义").normalize("NFKC").toLocaleLowerCase().includes(groupText))continue;
+      if(role&&!words(record,"applicable_to").includes(role))continue;
+      const last=items.at(-1);
+      if(items.length===limit&&last)return {items,next_cursor:last.id};
+      items.push(record);
+    }
+    cursor=page.next_cursor;
+  } while(cursor);
+  return {items,next_cursor:null};
 }
 
 function EditReference({token, item, onClose, onSave}: {token: string; item: Item; onClose: () => void; onSave: (record: Item) => void}) {
@@ -351,32 +401,6 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
   </Modal>;
 }
 
-function AddPrompt({ token, onClose, onCreated }: {token: string;
-  onClose: () => void; onCreated: (item: Item) => void;
-}) {
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
-  async function create() {
-    setBusy(true); setFailure("");
-    try {
-      const fields = { title, applicable_to: ["direction", "topic"], output_mode: "markdown", group: "自定义", variables: [] };
-      const result = await request<BatchResult>(token, "prompt create", { fields, body });
-      const record = result.data.results[0];
-      if (!record) throw new Error("创建结果缺少对象");
-      onCreated(record);
-    } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
-  }
-  return <Modal title="新建提示词" onClose={()=>{if(!busy)onClose();}}>
-    <form onSubmit={event => { event.preventDefault(); void create(); }}>
-      <label>标题<input value={title} onChange={event => setTitle(event.target.value)} autoFocus required/></label>
-      <label>提示词 Markdown<textarea rows={6} value={body} onChange={event => setBody(event.target.value)} required /></label>
-      {failure && <p className="form-error" role="alert">{failure}</p>}
-      <div className="modal-actions"><Button onClick={onClose}>取消</Button><Button type="submit" variant="primary" disabled={busy}>创建</Button></div>
-    </form>
-  </Modal>;
-}
 
 export function Evaluations({token, workspaceId, tree, epoch, initialOwner, initialArchived, onSelect}: {
   token: string; workspaceId: string; tree: TreeEntry[]; epoch: number;

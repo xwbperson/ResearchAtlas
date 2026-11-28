@@ -89,7 +89,15 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             Ok(json!(workspace.clear_draft(id, body)?))
         }
         ("search", "query") => Ok(json!(workspace.search(decode(payload)?)?)),
-        ("prompt", "render") => workspace.render_prompt(decode(payload)?),
+        ("prompt", "render") => {
+            let mut fields = payload.as_object().expect("checked payload").clone();
+            let context = fields
+                .remove("context")
+                .map(decode)
+                .transpose()?
+                .unwrap_or_default();
+            workspace.render_prompt_with_context(decode(Value::Object(fields))?, context)
+        }
         ("import", "inspect" | "validate") => {
             let path = payload
                 .get("path")
@@ -148,13 +156,18 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
         }
         ("task", "list") => Ok(json!(workspace.research_tasks()?)),
         ("task", "get") => Ok(json!(workspace.research_task(id(&payload, "id")?)?)),
-        ("task", "create") => {
+        ("task", "preview" | "create") => {
             let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
             let mut fields = payload.as_object().expect("checked payload").clone();
             fields.remove("operation_id");
-            Ok(json!(workspace.register_task(
+            if action == "preview" {
+                return workspace.preview_task(operation, decode(Value::Object(fields))?);
+            }
+            let plan = fields.remove("plan").map(decode::<String>).transpose()?;
+            Ok(json!(workspace.register_reviewed_task(
                 operation,
-                decode(Value::Object(fields))?
+                decode(Value::Object(fields))?,
+                plan.as_deref()
             )?))
         }
         ("task", "close" | "cancel") => Ok(json!(

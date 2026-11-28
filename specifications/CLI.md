@@ -14,7 +14,7 @@
 | 文献和科研资源 | reference add、reference catalogue、reference connections、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
 | 评分 | evaluation add、evaluation history、evaluation detail、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
-| 调研提示词和任务 | prompt render、task create、task export、task list |
+| 调研提示词和任务 | prompt render、task preview、task create、task export、task list |
 | 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace restore |
 | 历史与维修 | history import-list、history import-detail、history get、history preview-undo、history undo、workspace repair-preview、workspace repair-apply |
 | 接口规范 | schema version、schema export --name records |
@@ -24,6 +24,10 @@
 `workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。方向概览还返回各直属选题的当前评分、维度原始值和各自直接关联的文献数量。默认排除归档子项。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 
 `relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。
+
+`prompt render` 可在 JSON 中传入 `target_id`、临时变量 `values` 和 `include_constraints`。可选 `context` 支持 `include_topics`、非个人板块 ID 数组 `sections`、`include_content_template`、`include_score_template` 及 `include_specifications`。响应的 `text` 是可直接复制的全文，`included_context` 列出已带入的内容。
+
+`task preview` 在不登记任务的情况下返回将使用的授权、提示词和上下文文件清单。将同一份任务参数连同响应中的 `operation_id` 与 `plan` 交给 `task create`，即可确认登记。若实际上下文与预览不一致，需重新预览。
 
 ```powershell
 $cli = 'C:\路径\到\research-cli.exe'

@@ -108,9 +108,16 @@ export interface RepairPlan {
   repair: {kind: string; paths?: RepairPath[]; target?: RepairPath; committed?: boolean};
 }
 interface RepairPath { path: string; current: string | null; target: string | null }
+export interface TaskPayload {
+  task_id: string; workspace_id: string; target: {id: string; title: string; kind: string; role: string};
+  task_type: string; created_at: string;
+  context_files: {path:string;size_bytes:number;sha256:string}[];
+  scope: {topic_limit: number | null; create_rules: {kind: string}[];
+    update_rules: Record<string, unknown>; read_only_refs: string[]};
+}
+export interface TaskPreview {operation_id:string;plan:string;payload:TaskPayload;prompt:string}
 export interface ResearchTask {
-  payload: {task_id: string; workspace_id: string; target: {id: string; title: string}; task_type: string; created_at: string;
-    scope: {topic_limit: number | null; create_rules: {kind: string}[]; update_rules: Record<string, unknown>}};
+  payload: TaskPayload;
   prompt: string;
   status: "open" | "closed" | "cancelled";
   output_status: string;

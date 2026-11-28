@@ -1,10 +1,11 @@
 use crate::journal::{FileChanges, digest};
-use crate::records::{describe_markdown, persist_record, require_record};
+use crate::records::{active_children, describe_markdown, persist_record, require_record};
 use crate::workspace::write_new;
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -30,6 +31,22 @@ pub struct PromptRequest {
     pub values: BTreeMap<String, String>,
     #[serde(default)]
     pub include_constraints: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct PromptContext {
+    include_topics: bool,
+    sections: BTreeSet<Uuid>,
+    include_content_template: bool,
+    include_score_template: bool,
+    include_specifications: bool,
+}
+
+struct ContextPart {
+    key: &'static str,
+    title: &'static str,
+    text: String,
 }
 
 const PROMPTS: &[(&str, &str, &[&str], &str, &str)] = &[
@@ -214,42 +231,238 @@ impl Workspace {
     }
 
     pub fn render_prompt(&self, request: PromptRequest) -> Result<Value> {
+        self.render_prompt_with_context(request, PromptContext::default())
+    }
+
+    pub(crate) fn render_prompt_with_context(
+        &self,
+        request: PromptRequest,
+        context: PromptContext,
+    ) -> Result<Value> {
         self.read(|db,manifest|{
             let prompt=require_record(db,request.id)?;
             if prompt.kind!=Kind::Prompt || prompt.deleted_at.is_some() {
                 return Err(Error::new("INVALID_PROMPT","请选择活动提示词模板"));
             }
-            let mut values=request.values;
-            if let Some(id)=request.target_id {
-                let target=require_record(db,id)?;
+            let mut values=BTreeMap::new();
+            let mut parts=Vec::new();
+            values.entry("workspace_name".into()).or_insert_with(||manifest.name.clone());
+            if let Some(mode)=prompt.fields.get("output_mode").and_then(Value::as_str) {
+                let output = match mode {
+                    "markdown"=>"Markdown 正文",
+                    "data_package"=>"ResearchAtlas 标准交换包",
+                    "update_package"=>"ResearchAtlas 增量更新包",
+                    _=>"纯文本",
+                };
+                values.insert("output_requirements".into(),output.into());
+            }
+            let target=request.target_id.map(|id|require_record(db,id)).transpose()?;
+            let allowed=prompt.fields.get("applicable_to").and_then(Value::as_array);
+            if let Some(target)=target {
                 if target.deleted_at.is_some() {return Err(Error::new("RECORD_DELETED","所选调研对象已删除"));}
-                let allowed=prompt.fields.get("applicable_to").and_then(Value::as_array);
                 if !allowed.is_some_and(|items|items.iter().any(|value|value.as_str()==Some(target.role()))) {
                     return Err(Error::new("INVALID_TARGET","提示词模板不适用于所选对象"));
                 }
-                for (key,value) in [
-                    ("target_title",target.title().to_owned()),("object_id",target.id.to_string()),
-                    ("direction_title",target.title().to_owned()),("topic_title",target.title().to_owned()),
-                    ("section_title",target.title().to_owned()),("workspace_name",manifest.name.clone()),
-                ] { values.entry(key.to_owned()).or_insert(value); }
-                if let Some(date)=target.fields.get("research_as_of").and_then(Value::as_str) {
-                    values.entry("research_as_of".into()).or_insert(date.into());
+                self.add_target_context(db,target,&context,&mut values,&mut parts)?;
+            }else{
+                if context.include_topics||!context.sections.is_empty()||context.include_content_template||context.include_score_template {
+                    return Err(Error::new("INVALID_TARGET","请选择要带入上下文的科研对象"));
+                }
+                if allowed.is_some_and(|items|items.iter().any(|value|value.as_str()==Some("workspace"))) {
+                    values.entry("target_title".into()).or_insert_with(||manifest.name.clone());
                 }
             }
             if request.include_constraints {
                 let constraints=constraints(db)?;
                 if !constraints.goal.trim().is_empty() {values.entry("research_goal".into()).or_insert(constraints.goal);}
-                let parts=[
+                let constraint_terms=[
                     ("知识基础",constraints.background),("设备",constraints.equipment),("算力",constraints.compute),
                     ("经费",constraints.budget),("时间",constraints.time),("研究兴趣",constraints.interest),("实验约束",constraints.restrictions),
                 ].into_iter().filter(|(_,value)|!value.trim().is_empty()).map(|(key,value)|format!("{key} {value}")).collect::<Vec<_>>();
-                if !parts.is_empty() {values.entry("constraints".into()).or_insert(parts.join("。"));}
+                if !constraint_terms.is_empty() {
+                    let text=constraint_terms.join("。");
+                    values.entry("resource_constraints".into()).or_insert_with(||text.clone());
+                    parts.push(ContextPart{key:"constraints",title:"个人科研约束",text});
+                }
+            }
+            if context.include_specifications {
+                parts.push(ContextPart{key:"package_spec",title:"交换包规范",
+                    text:include_str!("../../../docs/v0.1.4/08_导入导出与数据包规范.md").into()});
+            }
+            for part in &parts {
+                values.entry(part.key.into()).or_insert_with(||part.text.clone());
             }
             let markdown=describe_markdown(self,prompt)?;
             let body=markdown.body.as_deref().ok_or_else(||Error::new("INVALID_PROMPT","提示词正文不可读取"))?;
-            let (text,used)=interpolate(body,&markdown.record.fields,&values)?;
-            Ok(json!({"text":text,"variables":used,"template_id":request.id,"revision":markdown.record.revision}))
+            let (mut text,used,consumed)=interpolate(body,&markdown.record.fields,&request.values,&values)?;
+            for part in &parts {
+                let inserted=consumed.contains(part.key)
+                    || part.key=="constraints"&&consumed.contains("resource_constraints");
+                if !inserted {
+                    text.push_str(&format!("\n\n## {}\n\n{}\n",part.title,part.text));
+                }
+            }
+            Ok(json!({"text":text,"variables":used,"template_id":request.id,"revision":markdown.record.revision,
+                "included_context":parts.iter().map(|part|part.title).collect::<Vec<_>>()}))
         })
+    }
+
+    fn add_target_context(
+        &self,
+        db: &Connection,
+        target: Record,
+        selection: &PromptContext,
+        values: &mut BTreeMap<String, String>,
+        parts: &mut Vec<ContextPart>,
+    ) -> Result<()> {
+        let mut ancestry = vec![target];
+        let mut parent = ancestry[0].scope_id;
+        let mut seen = BTreeSet::from([ancestry[0].id]);
+        while let Some(id) = parent {
+            if !seen.insert(id) {
+                return Err(Error::new(
+                    "WORKSPACE_CORRUPT",
+                    "提示词对象的分类路径存在循环",
+                ));
+            }
+            let record = require_record(db, id)?;
+            parent = record.scope_id;
+            ancestry.push(record);
+        }
+        let target = &ancestry[0];
+        values
+            .entry("target_title".into())
+            .or_insert_with(|| target.title().to_owned());
+        values
+            .entry("object_id".into())
+            .or_insert_with(|| target.id.to_string());
+        values.entry("category_path".into()).or_insert_with(|| {
+            ancestry
+                .iter()
+                .rev()
+                .map(Record::title)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        });
+        for (role, key) in [
+            ("direction", "direction_title"),
+            ("topic", "topic_title"),
+            ("section", "section_title"),
+        ] {
+            if let Some(record) = ancestry.iter().find(|record| record.role() == role) {
+                values
+                    .entry(key.into())
+                    .or_insert_with(|| record.title().to_owned());
+                if role == "topic" {
+                    values
+                        .entry("topic_id".into())
+                        .or_insert_with(|| record.id.to_string());
+                }
+            }
+        }
+        for (field, key) in [("key", "section_key"), ("research_as_of", "research_as_of")] {
+            if let Some(value) = target.fields.get(field).and_then(Value::as_str) {
+                values.entry(key.into()).or_insert_with(|| value.to_owned());
+            }
+        }
+        if let Some(words) = ancestry
+            .iter()
+            .find_map(|record| record.fields.get("keywords").and_then(Value::as_array))
+        {
+            values.entry("keywords".into()).or_insert_with(|| {
+                words
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            });
+        }
+        let owner = ancestry
+            .iter()
+            .find(|record| matches!(record.kind, Kind::Category | Kind::Topic | Kind::Reference));
+        if selection.include_topics {
+            let direction = ancestry
+                .iter()
+                .find(|record| record.role() == "direction")
+                .ok_or_else(|| Error::new("INVALID_TARGET", "此对象没有所属方向"))?;
+            let items = active_children(db, Kind::Topic, direction.id)?
+                .into_iter()
+                .filter(|record| record.archived_at.is_none())
+                .collect::<Vec<_>>();
+            values
+                .entry("topic_count".into())
+                .or_insert_with(|| items.len().to_string());
+            let text = items
+                .iter()
+                .map(|item| format!("- {} · {}", item.title(), item.id))
+                .collect::<Vec<_>>()
+                .join("\n");
+            parts.push(ContextPart {
+                key: "existing_topics",
+                title: "现有选题",
+                text: if text.is_empty() {
+                    "暂无直属选题".into()
+                } else {
+                    text
+                },
+            });
+        }
+        if !selection.sections.is_empty() {
+            let mut bodies = Vec::new();
+            for id in &selection.sections {
+                let section = require_record(db, *id)?;
+                if section.kind != Kind::Section
+                    || section.deleted_at.is_some()
+                    || section.fields.get("personal") == Some(&Value::Bool(true))
+                    || !(target.id == section.id
+                        || target.kind != Kind::Section && section.scope_id == Some(target.id))
+                {
+                    return Err(Error::new("INVALID_TARGET", "只能带入当前对象的非个人板块"));
+                }
+                let markdown = describe_markdown(self, section)?;
+                if markdown.state != "available" {
+                    return Err(Error::new("BODY_CONFLICT", "所选板块正文当前不可读取"));
+                }
+                bodies.push(format!(
+                    "### {}\n\n{}",
+                    markdown.record.title(),
+                    markdown.body.unwrap_or_default()
+                ));
+            }
+            parts.push(ContextPart {
+                key: "section_contents",
+                title: "所选调研板块",
+                text: bodies.join("\n\n"),
+            });
+        }
+        if selection.include_content_template {
+            let owner = owner.ok_or_else(|| Error::new("INVALID_TARGET", "此对象没有内容模板"))?;
+            let template = crate::batch::bound_template(db, owner)?;
+            parts.push(ContextPart {
+                key: "content_template",
+                title: "内容模板",
+                text: serde_json::to_string_pretty(&template)?,
+            });
+        }
+        if selection.include_score_template {
+            let owner = owner
+                .filter(|record| matches!(record.role(), "direction" | "topic"))
+                .ok_or_else(|| Error::new("INVALID_TARGET", "此对象没有评分模板"))?;
+            let snapshot = match crate::evaluation::current_evaluation(db, owner)? {
+                Some(record) => record.fields["template_snapshot"].clone(),
+                None => crate::evaluation::score_snapshot(&crate::templates::default_template(
+                    db,
+                    owner.role(),
+                    "score",
+                )?),
+            };
+            parts.push(ContextPart {
+                key: "score_template",
+                title: "评分模板",
+                text: serde_json::to_string_pretty(&snapshot)?,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -271,8 +484,9 @@ fn constraints(db: &Connection) -> Result<ResearchConstraints> {
 fn interpolate(
     body: &str,
     fields: &Fields,
-    values: &BTreeMap<String, String>,
-) -> Result<(String, BTreeSet<String>)> {
+    manual: &BTreeMap<String, String>,
+    context: &BTreeMap<String, String>,
+) -> Result<(String, BTreeSet<String>, BTreeSet<String>)> {
     let definitions = fields
         .get("variables")
         .and_then(Value::as_array)
@@ -292,6 +506,7 @@ fn interpolate(
     let mut remainder = body;
     let mut rendered = String::with_capacity(body.len());
     let mut used = BTreeSet::new();
+    let mut consumed = BTreeSet::new();
     let mut missing = BTreeSet::new();
     while let Some((prefix, after)) = remainder.split_once("{{") {
         rendered.push_str(prefix);
@@ -302,15 +517,43 @@ fn interpolate(
         let info = declarations.get(key).ok_or_else(|| {
             Error::new("UNKNOWN_PROMPT_VARIABLE", format!("未声明提示词变量 {key}"))
         })?;
-        let replacement = values
-            .get(key)
-            .map(String::as_str)
-            .or_else(|| info.get("default").and_then(Value::as_str))
-            .unwrap_or_default();
+        let source = info.get("source").and_then(Value::as_str).unwrap_or(key);
+        let replacement = if let Some(value) = manual.get(key) {
+            Cow::Borrowed(value.as_str())
+        } else if let Some((name, value)) = context
+            .get_key_value(source)
+            .or_else(|| context.get_key_value(key))
+        {
+            consumed.insert(name.clone());
+            Cow::Borrowed(value.as_str())
+        } else {
+            match info.get("default") {
+                Some(Value::String(value)) => Cow::Borrowed(value.as_str()),
+                Some(value @ (Value::Number(_) | Value::Bool(_))) => Cow::Owned(value.to_string()),
+                _ => Cow::Borrowed(""),
+            }
+        };
         if replacement.trim().is_empty() && info.get("required") == Some(&Value::Bool(true)) {
             missing.insert(key.to_owned());
         }
-        rendered.push_str(replacement);
+        if !replacement.trim().is_empty() {
+            let valid = match info.get("type").and_then(Value::as_str) {
+                Some("number") => replacement.trim().parse::<f64>().is_ok_and(f64::is_finite),
+                Some("date") => {
+                    chrono::NaiveDate::parse_from_str(replacement.trim(), "%Y-%m-%d").is_ok()
+                }
+                Some("boolean") => matches!(replacement.trim(), "true" | "false"),
+                _ => true,
+            };
+            if !valid {
+                return Err(Error::new(
+                    "INVALID_PROMPT_VARIABLE",
+                    format!("变量 {key} 的值与声明类型不符"),
+                )
+                .with_details(json!({"variable":key})));
+            }
+        }
+        rendered.push_str(&replacement);
         used.insert(key.to_owned());
         remainder = rest;
     }
@@ -321,7 +564,7 @@ fn interpolate(
         );
     }
     rendered.push_str(remainder);
-    Ok((rendered, used))
+    Ok((rendered, used, consumed))
 }
 
 fn valid_key(key: &str) -> bool {

@@ -1,10 +1,20 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Clipboard, FileArchive, History, Sparkles } from "lucide-react";
-import { errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask, type TreeEntry } from "./api";
+import { errorCode, errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
+  type TaskPayload, type TaskPreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ImportDialog } from "./ImportDialog";
+import { promptDefaults, promptVariables, type PromptContextChoices } from "./PromptTools";
 
-interface Variable { key: string; label?: string; required?: boolean }
+async function readAll(token:string, command:string, fields:Record<string,unknown>={}) {
+  const items:Item[]=[];
+  let cursor:string|null=null;
+  do {
+    const page:List<Item>=await request(token,command,{...fields,cursor,limit:200});
+    items.push(...page.items);cursor=page.next_cursor;
+  } while (cursor);
+  return items;
+}
 
 export function PromptPreview({token, target, prompt, onClose}: {
   token: string; target?: Item; prompt?: Item; onClose: () => void;
@@ -13,71 +23,165 @@ export function PromptPreview({token, target, prompt, onClose}: {
   const [picked, setPicked] = useState(prompt?.id ?? "");
   const [values, setValues] = useState<Record<string, string>>({});
   const [include, setInclude] = useState(false);
+  const [context,setContext]=useState(()=>promptDefaults(prompt));
+  const [available,setAvailable]=useState<{sections:Item[];topics:boolean;score:boolean;content:boolean}|null>(null);
+  const [tree,setTree]=useState<TreeEntry[]>([]);
+  const [subjectId,setSubjectId]=useState("");
+  const [readingContext,setReadingContext]=useState(false);
+  const [included,setIncluded]=useState<string[]>([]);
   const [text, setText] = useState("");
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const subject=target??tree.find(({record})=>record.id===subjectId)?.record;
   useEffect(() => {
     if (prompt) return;
     let active = true;
     const role = target ? field(target, "role", target.kind) : "workspace";
-    void request<List<Item>>(token, "prompt list", { limit: 1000 }).then(page => {
+    void readAll(token,"prompt list").then(items => {
       if (!active) return;
-      const candidates = page.items.filter(item => words(item, "applicable_to").includes(role));
+      const candidates = items.filter(item => words(item, "applicable_to").includes(role));
       candidates.sort((left, right) => label(left).localeCompare(label(right)));
-      setTemplates(candidates); setPicked(candidates[0]?.id ?? "");
+      setTemplates(candidates); setPicked(candidates[0]?.id ?? "");setContext(promptDefaults(candidates[0]));
     }).catch(error => { if (active) setFailure(errorText(error)); });
     return () => { active = false; };
   }, [prompt, target, token]);
+  useEffect(()=>{
+    if(!prompt||target)return;
+    let reading=true;
+    void request<TreeEntry[]>(token,"category tree").then(rows=>{if(reading)setTree(rows);})
+      .catch(error=>{if(reading)setFailure(errorText(error));});
+    return()=>{reading=false;};
+  },[token,prompt,target]);
+  useEffect(()=>{
+    setAvailable(null);
+    if(!subject){setReadingContext(false);return;}
+    setReadingContext(true);
+    let reading=true;
+    async function details(item:Item){
+      const owner=item.kind==="section"&&item.scope_id
+        ?await request<Item>(token,"record get",{id:item.scope_id}):item;
+      const role=field(owner,"role",owner.kind);
+      const sections=item.kind==="section"?[item]:await readAll(token,"section list",{scope_id:item.id});
+      if(reading)setAvailable({sections:sections.filter(section=>section.fields.personal!==true&&!section.deleted_at),
+        topics:role==="direction"||role==="topic",score:role==="direction"||role==="topic",
+        content:owner.kind==="category"||owner.kind==="topic"||owner.kind==="reference"});
+    }
+    void details(subject).catch(error=>{if(reading)setFailure(errorText(error));})
+      .finally(()=>{if(reading)setReadingContext(false);});
+    return()=>{reading=false;};
+  },[token,subject]);
   const active = templates.find(template => template.id === picked);
-  const definitions = Array.isArray(active?.fields.variables)
-    ? active.fields.variables.filter((value): value is Variable =>
-      value !== null && typeof value === "object" && "key" in value && typeof value.key === "string")
-    : [];
+  const definitions=promptVariables(active);
 
-  function resetPreview() { setText(""); setCopied(false); }
+  function resetPreview() { setText(""); setIncluded([]);setCopied(false); }
+  function updateContext(patch:Partial<PromptContextChoices>){
+    setContext(previous=>({...previous,...patch}));resetPreview();
+  }
   async function preview() {
-    if (!picked) return;
+    if (!picked || busy || readingContext) return;
     setFailure(""); resetPreview(); setBusy(true);
     try {
-      const response = await request<{text: string}>(token, "prompt render", {
-        id: picked, target_id: target?.id ?? null,
+      const response = await request<{text: string;included_context:string[]}>(token, "prompt render", {
+        id: picked, target_id: subject?.id ?? null,
         values: Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim())),
         include_constraints: include,
+        context:{...context,include_topics:!!available?.topics&&context.include_topics,
+          include_content_template:!!available?.content&&context.include_content_template,
+          include_score_template:!!available?.score&&context.include_score_template,
+          sections:context.sections.filter(id=>available?.sections.some(section=>section.id===id))},
       });
-      setText(response.text);
+      setText(response.text);setIncluded(response.included_context);
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
   }
   async function copy() {
     try { await navigator.clipboard.writeText(text); setCopied(true); }
     catch (error) { setFailure(errorText(error)); }
   }
-  return <Modal title="预览并复制提示词" wide onClose={onClose}>
+  return <Modal title="预览并复制提示词" wide onClose={()=>{if(!busy)onClose();}}>
+    <fieldset className="task-options" disabled={busy}>
     {!prompt && <label>模板<select value={picked} onChange={event => {
       setPicked(event.target.value); resetPreview(); setValues({});
+      setContext(promptDefaults(templates.find(item=>item.id===event.target.value)));
     }}>
       {!templates.length && <option value="">没有匹配的模板</option>}
       {templates.map(item => <option value={item.id} key={item.id}>{label(item)}</option>)}
     </select></label>}
+    {prompt&&!target&&<label>研究对象<select value={subjectId} onChange={event=>{
+      setSubjectId(event.target.value);setContext(previous=>({...previous,sections:[]}));resetPreview();
+    }}>
+      <option value="">工作区或手动填写对象</option>
+      {tree.filter(({record})=>words(prompt,"applicable_to").includes(field(record,"role",record.kind))).map(({record,depth})=>
+        <option key={record.id} value={record.id}>{"　".repeat(Math.min(depth,6))}{label(record)}</option>)}
+    </select></label>}
     <div className="form-columns">{definitions.map(variable => <label key={variable.key}>
       {variable.label ?? variable.key}{variable.required ? "（必填）" : ""}
-      <input value={values[variable.key] ?? ""} placeholder={variable.key === "target_title" && target ? label(target) : undefined}
-        onChange={event => { setValues(previous => ({ ...previous, [variable.key]: event.target.value })); resetPreview(); }}/>
+      {variable.type==="multiline"?<textarea rows={2} value={values[variable.key]??""}
+        placeholder={String(variable.default??"")}
+        onChange={event=>{setValues(previous=>({...previous,[variable.key]:event.target.value}));resetPreview();}}/>:
+        variable.type==="boolean"?<select value={values[variable.key]??""}
+          onChange={event=>{setValues(previous=>({...previous,[variable.key]:event.target.value}));resetPreview();}}>
+          <option value="">自动或默认值</option><option value="true">是</option><option value="false">否</option>
+        </select>:
+        <input type={variable.type==="date"?"date":variable.type==="number"?"number":"text"} step={variable.type==="number"?"any":undefined}
+          value={values[variable.key] ?? ""} placeholder={variable.key==="target_title"&&subject?label(subject):String(variable.default??"")}
+          onChange={event => { setValues(previous => ({ ...previous, [variable.key]: event.target.value })); resetPreview(); }}/>}
+      {variable.source&&<small className="muted">来源 · {variable.source}</small>}
     </label>)}</div>
     <label className="check-field"><input type="checkbox" checked={include} onChange={event => {
       setInclude(event.target.checked); resetPreview();
     }}/>带入工作区的个人科研约束</label>
+    <details className="task-sections"><summary>选择附带的上下文</summary>
+      {readingContext&&<p className="muted" role="status">正在读取可带入的上下文</p>}
+      {available?.topics&&<label className="check-field"><input type="checkbox" checked={context.include_topics}
+        onChange={event=>updateContext({include_topics:event.target.checked})}/>附上现有选题及 ID</label>}
+      {available?.content&&<label className="check-field"><input type="checkbox" checked={context.include_content_template}
+        onChange={event=>updateContext({include_content_template:event.target.checked})}/>附上内容模板</label>}
+      {available?.score&&<label className="check-field"><input type="checkbox" checked={context.include_score_template}
+        onChange={event=>updateContext({include_score_template:event.target.checked})}/>附上评分规则</label>}
+      <label className="check-field"><input type="checkbox" checked={context.include_specifications}
+        onChange={event=>updateContext({include_specifications:event.target.checked})}/>附上交换包规范</label>
+      {available?.sections.map(section=><label key={section.id} className="check-field">
+        <input type="checkbox" checked={context.sections.includes(section.id)}
+          onChange={event=>updateContext({sections:chooseId(context.sections,section.id,event.target.checked)})}/>带入正文 · {label(section)}
+      </label>)}
+    </details>
+    </fieldset>
+    {!!included.length&&<p className="muted">预览已包含 {included.join("、")}</p>}
     {text && <textarea className="prompt-preview" value={text} readOnly aria-label="已渲染提示词"/>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {copied && <p role="status" className="muted">已复制预览中的完整提示词</p>}
-    <div className="modal-actions"><Button onClick={onClose}>关闭</Button>
-      <Button onClick={() => void preview()} disabled={busy || !picked}>生成预览</Button>
+    <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭</Button>
+      <Button onClick={() => void preview()} disabled={busy || !picked || readingContext}>生成预览</Button>
       <Button variant="primary" icon={Clipboard} onClick={() => void copy()} disabled={!text}>复制提示词</Button></div>
   </Modal>;
 }
 
 function chooseId(current: string[], id: string, include: boolean) {
   return include ? [...current, id] : current.filter(value => value !== id);
+}
+
+const TASK_KINDS:Record<string,string>={category:"方向",topic:"选题",section:"调研板块",reference:"参考文献",
+  reference_evidence:"文献证据",resource:"科研资源",evaluation:"候选评估",relation:"关联"};
+
+function TaskScopeSummary({payload}:{payload:TaskPayload}) {
+  const {scope}=payload;
+  const kinds=scope.create_rules.map(rule=>TASK_KINDS[rule.kind]??rule.kind);
+  return <>
+    <dl className="metadata-grid">
+      <div><dt>新增范围</dt><dd>{kinds.length?kinds.join("、"):"无新增授权"}</dd></div>
+      <div><dt>可更新板块</dt><dd>{Object.keys(scope.update_rules).length} 个</dd></div>
+      <div><dt>只读资料</dt><dd>{scope.read_only_refs.length} 项</dd></div>
+      {scope.topic_limit!==null&&<div><dt>新增选题上限</dt><dd>{scope.topic_limit}</dd></div>}
+    </dl>
+    <details className="task-sections"><summary>实际导出文件 · {payload.context_files.length+2} 项</summary>
+      <div className="task-context-files">
+        <p>task.json · 任务身份及授权</p><p>prompt.md · 渲染后的提示词</p>
+        {payload.context_files.map(file=><p key={file.path} title={file.sha256}>
+          {file.path} · {file.size_bytes.toLocaleString()} 字节</p>)}
+      </div>
+    </details>
+  </>;
 }
 
 export function TaskDialog({ token, target, onClose, onChanged }: {
@@ -98,20 +202,28 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const [providedSections, setProvidedSections] = useState<string[]>([]);
   const [providedMaterials, setProvidedMaterials] = useState<string[]>([]);
   const [task, setTask] = useState<ResearchTask | null>(null);
+  const [reviewed,setReviewed]=useState<{configuration:string;result:TaskPreview}|null>(null);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
   const [note, setNote] = useState("");
   const hasAuthority = options.create_topics || options.create_directions || options.include_references || options.include_resources
     || options.include_evaluations || authorizedSections.length > 0;
+  const newTopics=options.create_topics&&(role==="direction"||options.create_directions);
+  const max=newTopics&&limit.trim()?Number(limit):null;
+  const payload={...options,target_id:target.id,task_type:taskType,create_topics:newTopics,
+    topic_markdown:options.topic_markdown&&(newTopics||options.create_directions),
+    topic_limit:max,update_sections:authorizedSections,context_sections:providedSections,read_only_refs:providedMaterials};
+  const configuration=JSON.stringify(payload);
+  const review=reviewed?.configuration===configuration?reviewed.result:null;
   useEffect(() => {
     if (task) return;
     let active = true;
-    void request<List<Item>>(token, "section list", { scope_id: target.id, limit: 1000 }).then(page => {
-      if (active) setSections(page.items.filter(item => item.fields.personal !== true)
+    void readAll(token,"section list",{scope_id:target.id}).then(items => {
+      if (active) setSections(items.filter(item => item.fields.personal !== true)
         .sort((left, right) => Number(left.fields.sort_order ?? 0) - Number(right.fields.sort_order ?? 0)));
     }).catch(error => { if (active) setFailure(errorText(error)); });
-    void request<List<Item>>(token, "relation list", { scope_id: target.id, limit: 1000 }).then(page => {
-      const ids = new Set(page.items.filter(link => ["reference_link", "resource_link"].includes(field(link, "relation_type")))
+    void readAll(token,"relation list",{scope_id:target.id}).then(items => {
+      const ids = new Set(items.filter(link => ["reference_link", "resource_link"].includes(field(link, "relation_type")))
         .map(link => field(link, "to_id")));
       return Promise.all([...ids].map(id => request<Item>(token, "record get", { id })));
     }).then(items => {
@@ -120,20 +232,40 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
     }).catch(error => { if (active) setFailure(errorText(error)); });
     return () => { active = false; };
   }, [target.id, task, token]);
-  async function create() {
-    setBusy("正在登记调研任务"); setFailure(""); setNote("");
-    const max = options.create_topics && limit.trim() ? Number(limit) : null;
+  function chooseType(type:string) {
+    setTaskType(type);
+    setOptions(previous=>({...previous,
+      create_topics:role==="direction"&&(type==="方向调研"||type==="具体选题挖掘"),
+      create_directions:type==="科研方向探索",
+      include_evaluations:type==="重新评估",
+      include_references:type==="补充文献"||type==="领域文献调研",
+      include_resources:false,topic_markdown:false,
+    }));
+    setAuthorizedSections(type==="方向前沿更新"?sections.filter(item=>field(item,"key")==="frontier").map(item=>item.id):[]);
+  }
+  async function preview() {
+    if(busy||!hasAuthority)return;
+    setBusy("正在预览授权与输出文件"); setFailure(""); setNote("");
     if (max !== null && (!Number.isInteger(max) || max < 1 || max > 1000)) {
       setFailure("新增选题上限应为 1 到 1000 的整数。"); setBusy(""); return;
     }
     try {
+      const result=await request<TaskPreview>(token,"task preview",{...payload,operation_id:crypto.randomUUID()});
+      setReviewed({configuration,result});
+    } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
+  }
+  async function create() {
+    if(!review||busy)return;
+    setBusy("正在登记调研任务"); setFailure(""); setNote("");
+    try {
       const result = await request<ResearchTask>(token, "task create", {
-        ...options, target_id: target.id, task_type: taskType,
-        topic_limit: max, update_sections: authorizedSections, context_sections: providedSections,
-        read_only_refs: providedMaterials,
+        ...payload,operation_id:review.operation_id,plan:review.plan,
       });
       setTask(result); onChanged();
-    } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
+    } catch (error) {
+      setFailure(errorText(error));
+      if(errorCode(error)==="PLAN_STALE")setReviewed(null);
+    } finally { setBusy(""); }
   }
   async function publish() {
     if (!task) return;
@@ -146,10 +278,12 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   return <Modal title={"生成调研任务 · " + label(target)} wide onClose={() => { if (!busy) onClose(); }}>
     {task ? <>
       <Status>任务已登记</Status>
+      <TaskScopeSummary payload={task.payload}/>
       <textarea className="prompt-preview" value={task.prompt} readOnly aria-label="调研任务提示词"/>
       {task.output_path && <p className="output-result">{task.output_path}</p>}
     </> : <>
-      <label>任务类型<select value={taskType} onChange={event => setTaskType(event.target.value)}>
+      <fieldset className="task-options" disabled={!!busy}>
+      <label>任务类型<select value={taskType} onChange={event => chooseType(event.target.value)}>
         {taskTypes.map(type => <option key={type}>{type}</option>)}
       </select></label>
       <div className="export-options">
@@ -181,6 +315,12 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
         {materials.map(item => <label key={item.id} className="check-field"><input type="checkbox" checked={providedMaterials.includes(item.id)}
           onChange={event => setProvidedMaterials(current => chooseId(current, item.id, event.target.checked))}/>{label(item)}</label>)}
       </details>}
+      </fieldset>
+      {review&&<section aria-label="待登记任务预览">
+        <h3>待登记任务预览</h3>
+        <TaskScopeSummary payload={review.payload}/>
+        <textarea className="prompt-preview" value={review.prompt} readOnly aria-label="待登记任务提示词"/>
+      </section>}
     </>}
     {busy && <p role="status" className="quiet-note">{busy}</p>}
     {failure && <p role="alert" className="form-error">{failure}</p>}
@@ -190,18 +330,24 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
         <Button icon={Clipboard} onClick={() => void navigator.clipboard.writeText(task.prompt)
           .then(() => setNote("已复制任务提示词")).catch(error => setFailure(errorText(error)))}>复制提示词</Button>
         <Button icon={FileArchive} variant="primary" onClick={() => void publish()} disabled={Boolean(busy)}>导出任务包</Button>
-      </> : <Button icon={Sparkles} variant="primary" onClick={() => void create()} disabled={Boolean(busy) || !hasAuthority}>登记并预览</Button>}
+      </> : review?<Button icon={Sparkles} variant="primary" onClick={() => void create()} disabled={Boolean(busy)}>确认登记任务</Button>
+        :<Button icon={Sparkles} variant="primary" onClick={() => void preview()} disabled={Boolean(busy) || !hasAuthority}>预览授权与文件</Button>}
     </div>
   </Modal>;
 }
 
-export function TaskHistory({token, tree, onClose, onChanged}: {token: string; tree: TreeEntry[]; onClose: () => void; onChanged: () => void}) {
+export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
+  token: string; tree: TreeEntry[]; onClose: () => void; onChanged: () => void; onOpenTarget:(item:Item)=>void;
+}) {
   const [tasks, setTasks] = useState<ResearchTask[] | null>(null);
   const [target, setTarget] = useState<ResearchTask | null>(null);
   const [returning, setReturning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [note, setNote] = useState("");
+  const [filter,setFilter]=useState("");
+  const [statusFilter,setStatusFilter]=useState("");
+  const [attempt,setAttempt]=useState(0);
   async function reload() {
     const current = await request<ResearchTask[]>(token, "task list");
     setTasks(current);
@@ -212,7 +358,16 @@ export function TaskHistory({token, tree, onClose, onChanged}: {token: string; t
     void request<ResearchTask[]>(token, "task list")
       .then(items => { if (active) setTasks(items); }).catch(error => { if (active) setFailure(errorText(error)); });
     return () => { active = false; };
-  }, [token]);
+  }, [token,attempt]);
+  async function openTarget(){
+    if(!target||busy)return;
+    setFailure("");
+    try{
+      const item=await request<Item>(token,"record get",{id:target.payload.target.id});
+      if(item.deleted_at)throw new Error("原调研对象已移到回收站。");
+      onClose();onOpenTarget(item);
+    }catch(error){setFailure(errorText(error));}
+  }
   async function update(action: "close" | "cancel" | "export") {
     if (!target) return;
     setBusy(true); setFailure(""); setNote("");
@@ -229,20 +384,40 @@ export function TaskHistory({token, tree, onClose, onChanged}: {token: string; t
       await reload();
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
   }
+  const query=filter.trim().normalize("NFKC").toLocaleLowerCase();
+  const visible=tasks?.filter(item=>(!statusFilter||item.status===statusFilter)&&
+    [item.payload.target.title,item.payload.task_type,item.payload.task_id].some(value=>value.normalize("NFKC").toLocaleLowerCase().includes(query)));
   return <>
     <Modal title="调研任务历史" wide onClose={() => { if (!busy) onClose(); }}>
+      <div className="form-columns">
+        <label>查找任务<input type="search" value={filter} onChange={event=>setFilter(event.target.value)} placeholder="对象、任务类型或任务 ID"/></label>
+        <label>状态<select value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}>
+          <option value="">全部</option><option value="open">开放</option><option value="closed">关闭</option><option value="cancelled">取消</option>
+        </select></label>
+      </div>
       <div className="task-list">
-        {tasks?.map(item => <button key={item.payload.task_id} className={"recent-row" + (target?.payload.task_id === item.payload.task_id ? " selected" : "")}
+        {visible?.map(item => <button key={item.payload.task_id} className={"recent-row" + (target?.payload.task_id === item.payload.task_id ? " selected" : "")}
           type="button" onClick={() => {setTarget(item); setNote("");}}>
           <History size={16}/><span><strong>{item.payload.target.title} · {item.payload.task_type}</strong>
             <small>{new Date(item.payload.created_at).toLocaleString()} · 已回写 {item.returns.length} 批</small></span>
           <Status state={item.status === "open" ? "" : "pending"}>{item.status === "open" ? "开放" : item.status === "closed" ? "关闭" : "取消"}</Status>
         </button>)}
-        {tasks?.length === 0 && <Empty icon={History} title="还没有结构化调研任务"/>}
+        {!tasks&&!failure&&<p role="status" className="muted">正在读取调研任务</p>}
+        {visible?.length === 0 && <Empty icon={History} title={tasks?.length?"没有符合条件的任务":"还没有结构化调研任务"}/>}
       </div>
       {target && <>
+        <dl className="metadata-grid">
+          <div><dt>任务 ID</dt><dd>{target.payload.task_id}</dd></div>
+          <div><dt>创建时间</dt><dd>{new Date(target.payload.created_at).toLocaleString()}</dd></div>
+          <div><dt>最近输出</dt><dd>{target.output_status==="exported"?"已导出":target.output_status==="failed"?"导出失败":"尚未导出"}
+            {target.output_path&&<div className="muted">{target.output_path}</div>}</dd></div>
+        </dl>
+        <TaskScopeSummary payload={target.payload}/>
+        {target.returns.length>0&&<details className="task-sections"><summary>成功回写批次 · {target.returns.length} 批</summary>
+          <ul>{target.returns.map(id=><li key={id}>{id}</li>)}</ul></details>}
         <textarea className="prompt-preview" value={target.prompt} readOnly aria-label="历史任务提示词"/>
         <div className="page-actions">
+          <Button onClick={()=>void openTarget()} disabled={busy}>定位原对象</Button>
           <Button icon={Clipboard} onClick={() => void navigator.clipboard.writeText(target.prompt)
             .then(() => setNote("已复制任务提示词")).catch(error => setFailure(errorText(error)))}>复制提示词</Button>
           <Button icon={FileArchive} onClick={() => void update("export")} disabled={busy}>再次导出</Button>
@@ -254,6 +429,7 @@ export function TaskHistory({token, tree, onClose, onChanged}: {token: string; t
         </div>
       </>}
       {failure && <p className="form-error" role="alert">{failure}</p>}
+      {!tasks&&failure&&<Button onClick={()=>{setFailure("");setAttempt(value=>value+1);}}>重试读取任务</Button>}
       {note && <p className="quiet-note" role="status">{note}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭窗口</Button></div>
     </Modal>

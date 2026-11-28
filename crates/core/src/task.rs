@@ -131,6 +131,26 @@ pub struct ResearchTask {
     context: BTreeMap<String, String>,
 }
 
+struct PreparedTask {
+    payload: TaskPayload,
+    prompt: String,
+    context: BTreeMap<String, String>,
+}
+
+impl PreparedTask {
+    fn fingerprint(&self) -> Result<String> {
+        let mut payload = serde_json::to_value(&self.payload)?;
+        payload["created_at"] = Value::Null;
+        Ok(digest(&serde_json::to_vec(
+            &json!({"payload":payload,"prompt":self.prompt}),
+        )?))
+    }
+}
+
+fn task_id(operation: Uuid) -> Uuid {
+    crate::journal::derived_uuid(&[b"research-task", operation.as_bytes()])
+}
+
 impl ResearchTask {
     pub(crate) fn permits_root(&self, id: Uuid) -> bool {
         self.payload.target.id == id || self.payload.scope.update_rules.contains_key(&id)
@@ -147,125 +167,255 @@ impl ResearchTask {
 
 impl Workspace {
     pub fn register_task(&self, operation: Uuid, options: TaskOptions) -> Result<ResearchTask> {
-        let task_id = crate::journal::derived_uuid(&[b"research-task", operation.as_bytes()]);
-        self.write_transaction(operation, &json!({"create_task": options}), |db, _files| {
-            let workspace: String = db.query_row("SELECT workspace_id FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
-            let workspace_id = uuid(&workspace)?;
-            let record = require_record(db, options.target_id)?;
-            ensure_active(&record)?;
-            if !matches!(record.role(), "branch" | "direction" | "topic") {
-                return Err(Error::new("INVALID_TARGET", "请选择普通分类、方向或具体选题作为调研对象"));
-            }
-            if (options.create_topics && !matches!(record.role(), "direction" | "branch"))
-                || (options.create_topics && record.role() == "branch" && !options.create_directions)
-                || (options.create_directions && record.role() != "branch")
-            {
-                return Err(Error::new("INVALID_TARGET", "挂载位置与任务要新增的对象类型不匹配"));
-            }
-            let timestamp = now();
-            let target = Target { id: record.id, kind: record.kind, role: record.role().into(), title: record.title().to_owned() };
-            let mut scope = options.scope();
-            let mut context = BTreeMap::new();
-            let mut baseline = BTreeMap::from([(record.id, baseline_record(&record))]);
-            let mut templates = Vec::new();
-            for role in ["branch", "direction", "topic", "reference"] {
-                let template = default_template(db, role, "content")?;
-                scope.template_choices.insert(role.into(), TemplateBinding { id: template.id, version: template.version });
-                templates.push(template);
-            }
-            for role in ["direction", "topic"] {
-                let score = default_template(db, role, "score")?;
-                scope.template_choices.insert(format!("score/{role}"), TemplateBinding { id: score.id, version: score.version });
-                templates.push(score);
-            }
-            let target_template = bound_template(db, &record)?;
-            if !templates.iter().any(|template| template.id == target_template.id && template.version == target_template.version) {
-                templates.push(target_template.clone());
-            }
-            let mut materials = Vec::new();
-            for id in &options.read_only_refs {
-                let candidate = require_record(db, *id)?;
-                ensure_active(&candidate)?;
-                if !matches!(candidate.kind, Kind::Reference | Kind::Resource) {
-                    return Err(Error::new("INVALID_TARGET", "只读材料必须为工作区中的文献或科研资源"));
-                }
-                baseline.insert(candidate.id, baseline_record(&candidate));
-                let fields: BTreeMap<_, _> = ["title", "type", "authors", "year", "doi", "url", "organization",
-                    "version", "license", "verification_status"].into_iter()
-                    .filter_map(|key| candidate.fields.get(key).map(|value| (key, value))).collect();
-                materials.push(json!({"id": candidate.id, "kind": candidate.kind, "revision": candidate.revision, "fields": fields}));
-            }
-            for id in options.update_sections.union(&options.context_sections) {
-                let section = require_record(db, *id)?;
-                ensure_active(&section)?;
-                if section.kind != Kind::Section || section.scope_id != Some(record.id)
-                    || section.fields.get("personal") == Some(&Value::Bool(true))
-                {
-                    return Err(Error::new("INVALID_TARGET", "任务只接收当前目标直属的非个人板块"));
-                }
-                let markdown = describe_markdown(self, section.clone())?;
-                if markdown.state != "available" {
-                    return Err(Error::new("BODY_CONFLICT", "生成任务前请同步或修复所选正文")
-                        .with_details(json!({"id": section.id, "state": markdown.state})));
-                }
-                baseline.insert(section.id, baseline_record(&section));
-                if options.context_sections.contains(id) {
-                    context.insert(format!("context/contents/{id}.md"), markdown.body.unwrap_or_default());
+        self.register_reviewed_task(operation, options, None)
+    }
+
+    pub(crate) fn preview_task(&self, operation: Uuid, options: TaskOptions) -> Result<Value> {
+        self.read(|db, _| {
+            let prepared = self.prepare_task(db, task_id(operation), &options)?;
+            Ok(
+                json!({"operation_id":operation,"plan":prepared.fingerprint()?,
+                "payload":prepared.payload,"prompt":prepared.prompt}),
+            )
+        })
+    }
+
+    pub(crate) fn register_reviewed_task(
+        &self,
+        operation: Uuid,
+        options: TaskOptions,
+        plan: Option<&str>,
+    ) -> Result<ResearchTask> {
+        let id = task_id(operation);
+        let mut request = json!({"create_task": options});
+        if let Some(plan) = plan {
+            request["plan"] = json!(plan);
+        }
+        self.write_transaction(operation, &request, |db, _files| {
+            let prepared = self.prepare_task(db, id, &options)?;
+            if let Some(plan) = plan {
+                if prepared.fingerprint()? != plan {
+                    return Err(Error::new("PLAN_STALE", "任务上下文或授权依据已变化，请重新预览"));
                 }
             }
-            let topics: Vec<Value> = active_children(db, Kind::Topic, record.id)?.iter()
-                .map(|topic| json!({"id": topic.id, "title": topic.title(), "revision": topic.revision}))
-                .collect();
-            let mut ancestry = vec![json!({"id":record.id,"role":record.role(),"title":record.title()})];
-            let mut ancestors = BTreeSet::from([record.id]);
-            let mut parent = record.scope_id;
-            while let Some(id) = parent {
-                if !ancestors.insert(id) {
-                    return Err(Error::new("WORKSPACE_CORRUPT", "调研目标的分类路径存在循环"));
-                }
-                let ancestor = require_record(db, id)?;
-                ancestry.push(json!({"id":ancestor.id,"role":ancestor.role(),"title":ancestor.title()}));
-                parent = ancestor.scope_id;
-            }
-            ancestry.reverse();
-            context.insert("context/category_tree.json".into(), serde_json::to_string_pretty(&ancestry)?);
-            context.insert("context/existing_records.json".into(),
-                serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "baseline": baseline,
-                    "read_only_materials": materials, "content_template": {"id": target_template.id,"version":target_template.version},
-                    "current_evaluation_id": record.identifier("current_evaluation_id")?}))?);
-            context.insert("templates/versions.json".into(), serde_json::to_string_pretty(&templates)?);
-            for (name,body) in crate::specifications::task_specifications() {
-                context.insert(format!("specifications/{name}"),body.into());
-            }
-            if options.include_constraints {
-                let constraints:Option<String>=db.query_row(
-                    "SELECT value FROM workspace_settings WHERE key='research_constraints'",[],|row|row.get(0)
-                ).optional()?;
-                if let Some(constraints)=constraints {
-                    context.insert("context/research_constraints.json".into(),constraints);
-                }
-            }
-            context.insert("specifications/交换包规范.md".into(),
-                include_str!("../../../docs/v0.1.4/08_导入导出与数据包规范.md").into());
-            context.insert("specifications/调研任务与外部接口.md".into(),
-                include_str!("../../../docs/v0.1.4/07_提示词与外部操作接口.md").into());
-            let payload = TaskPayload {
-                task_format_version: 1, task_id, workspace_id, target, scope, baseline,
-                created_at: timestamp, context_files: context.iter().map(|(path, body)| ContextEntry {
-                    path: path.clone(), size_bytes: body.len(), sha256: digest(body.as_bytes()),
-                }).collect(), task_type: options.task_type.clone(),
-            };
-            let prompt = render_prompt(&payload, &templates);
+            let PreparedTask {payload, prompt, context} = prepared;
             let raw = serde_json::to_string(&payload)?;
             db.execute(
                 "INSERT INTO research_tasks (task_id, workspace_id, payload, payload_hash, prompt, context, status, created_at, output_status)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, 'registered')",
-                params![task_id.to_string(), workspace_id.to_string(), raw, digest(raw.as_bytes()), prompt,
+                params![id.to_string(), payload.workspace_id.to_string(), raw, digest(raw.as_bytes()), prompt,
                     serde_json::to_string(&context)?, payload.created_at],
             )?;
-            Ok((true, json!({"task_id": task_id})))
+            Ok((true, json!({"task_id": id})))
         })?;
-        self.research_task(task_id)
+        self.research_task(id)
+    }
+
+    fn prepare_task(
+        &self,
+        db: &Connection,
+        task_id: Uuid,
+        options: &TaskOptions,
+    ) -> Result<PreparedTask> {
+        let workspace: String = db.query_row(
+            "SELECT workspace_id FROM workspace_meta WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let workspace_id = uuid(&workspace)?;
+        let record = require_record(db, options.target_id)?;
+        ensure_active(&record)?;
+        if !matches!(record.role(), "branch" | "direction" | "topic") {
+            return Err(Error::new(
+                "INVALID_TARGET",
+                "请选择普通分类、方向或具体选题作为调研对象",
+            ));
+        }
+        if (options.create_topics && !matches!(record.role(), "direction" | "branch"))
+            || (options.create_topics && record.role() == "branch" && !options.create_directions)
+            || (options.create_directions && record.role() != "branch")
+        {
+            return Err(Error::new(
+                "INVALID_TARGET",
+                "挂载位置与任务要新增的对象类型不匹配",
+            ));
+        }
+        let timestamp = now();
+        let target = Target {
+            id: record.id,
+            kind: record.kind,
+            role: record.role().into(),
+            title: record.title().to_owned(),
+        };
+        let mut scope = options.scope();
+        let mut context = BTreeMap::new();
+        let mut baseline = BTreeMap::from([(record.id, baseline_record(&record))]);
+        let mut templates = Vec::new();
+        for role in ["branch", "direction", "topic", "reference"] {
+            let template = default_template(db, role, "content")?;
+            scope.template_choices.insert(
+                role.into(),
+                TemplateBinding {
+                    id: template.id,
+                    version: template.version,
+                },
+            );
+            templates.push(template);
+        }
+        for role in ["direction", "topic"] {
+            let score = default_template(db, role, "score")?;
+            scope.template_choices.insert(
+                format!("score/{role}"),
+                TemplateBinding {
+                    id: score.id,
+                    version: score.version,
+                },
+            );
+            templates.push(score);
+        }
+        let target_template = bound_template(db, &record)?;
+        if !templates.iter().any(|template| {
+            template.id == target_template.id && template.version == target_template.version
+        }) {
+            templates.push(target_template.clone());
+        }
+        let mut materials = Vec::new();
+        for id in &options.read_only_refs {
+            let candidate = require_record(db, *id)?;
+            ensure_active(&candidate)?;
+            if !matches!(candidate.kind, Kind::Reference | Kind::Resource) {
+                return Err(Error::new(
+                    "INVALID_TARGET",
+                    "只读材料必须为工作区中的文献或科研资源",
+                ));
+            }
+            baseline.insert(candidate.id, baseline_record(&candidate));
+            let fields: BTreeMap<_, _> = [
+                "title",
+                "type",
+                "authors",
+                "year",
+                "doi",
+                "url",
+                "organization",
+                "version",
+                "license",
+                "verification_status",
+            ]
+            .into_iter()
+            .filter_map(|key| candidate.fields.get(key).map(|value| (key, value)))
+            .collect();
+            materials.push(json!({"id": candidate.id, "kind": candidate.kind, "revision": candidate.revision, "fields": fields}));
+        }
+        for id in options.update_sections.union(&options.context_sections) {
+            let section = require_record(db, *id)?;
+            ensure_active(&section)?;
+            if section.kind != Kind::Section
+                || section.scope_id != Some(record.id)
+                || section.fields.get("personal") == Some(&Value::Bool(true))
+            {
+                return Err(Error::new(
+                    "INVALID_TARGET",
+                    "任务只接收当前目标直属的非个人板块",
+                ));
+            }
+            let markdown = describe_markdown(self, section.clone())?;
+            if markdown.state != "available" {
+                return Err(
+                    Error::new("BODY_CONFLICT", "生成任务前请同步或修复所选正文")
+                        .with_details(json!({"id": section.id, "state": markdown.state})),
+                );
+            }
+            baseline.insert(section.id, baseline_record(&section));
+            if options.context_sections.contains(id) {
+                context.insert(
+                    format!("context/contents/{id}.md"),
+                    markdown.body.unwrap_or_default(),
+                );
+            }
+        }
+        let topics: Vec<Value> = active_children(db, Kind::Topic, record.id)?
+            .iter()
+            .map(
+                |topic| json!({"id": topic.id, "title": topic.title(), "revision": topic.revision}),
+            )
+            .collect();
+        let mut ancestry =
+            vec![json!({"id":record.id,"role":record.role(),"title":record.title()})];
+        let mut ancestors = BTreeSet::from([record.id]);
+        let mut parent = record.scope_id;
+        while let Some(id) = parent {
+            if !ancestors.insert(id) {
+                return Err(Error::new(
+                    "WORKSPACE_CORRUPT",
+                    "调研目标的分类路径存在循环",
+                ));
+            }
+            let ancestor = require_record(db, id)?;
+            ancestry
+                .push(json!({"id":ancestor.id,"role":ancestor.role(),"title":ancestor.title()}));
+            parent = ancestor.scope_id;
+        }
+        ancestry.reverse();
+        context.insert(
+            "context/category_tree.json".into(),
+            serde_json::to_string_pretty(&ancestry)?,
+        );
+        context.insert("context/existing_records.json".into(),
+            serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "baseline": baseline,
+                "read_only_materials": materials, "content_template": {"id": target_template.id,"version":target_template.version},
+                "current_evaluation_id": record.identifier("current_evaluation_id")?}))?);
+        context.insert(
+            "templates/versions.json".into(),
+            serde_json::to_string_pretty(&templates)?,
+        );
+        for (name, body) in crate::specifications::task_specifications() {
+            context.insert(format!("specifications/{name}"), body.into());
+        }
+        if options.include_constraints {
+            let constraints: Option<String> = db
+                .query_row(
+                    "SELECT value FROM workspace_settings WHERE key='research_constraints'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(constraints) = constraints {
+                context.insert("context/research_constraints.json".into(), constraints);
+            }
+        }
+        context.insert(
+            "specifications/交换包规范.md".into(),
+            include_str!("../../../docs/v0.1.4/08_导入导出与数据包规范.md").into(),
+        );
+        context.insert(
+            "specifications/调研任务与外部接口.md".into(),
+            include_str!("../../../docs/v0.1.4/07_提示词与外部操作接口.md").into(),
+        );
+        let payload = TaskPayload {
+            task_format_version: 1,
+            task_id,
+            workspace_id,
+            target,
+            scope,
+            baseline,
+            created_at: timestamp,
+            context_files: context
+                .iter()
+                .map(|(path, body)| ContextEntry {
+                    path: path.clone(),
+                    size_bytes: body.len(),
+                    sha256: digest(body.as_bytes()),
+                })
+                .collect(),
+            task_type: options.task_type.clone(),
+        };
+        let prompt = render_prompt(&payload, &templates);
+        Ok(PreparedTask {
+            payload,
+            prompt,
+            context,
+        })
     }
 
     pub fn research_task(&self, task_id: Uuid) -> Result<ResearchTask> {
