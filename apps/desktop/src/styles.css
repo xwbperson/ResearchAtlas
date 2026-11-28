@@ -150,6 +150,20 @@ textarea { resize: vertical; }
 .workspace-button span { color: var(--ink); max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-menu { position: absolute; top: calc(100% + 7px); width: max-content; min-width: 210px; max-width: 320px; z-index: 3; display: grid; background: var(--paper); border: 1px solid var(--line); padding: 6px; border-radius: 8px; box-shadow: var(--shadow); }
 .workspace-menu .button { justify-content: flex-start; }
+.workspace-menu:has(.workspace-recents[open]) { width: min(360px, 60vw); max-width: 360px; }
+.workspace-recents { min-width: 0; }
+.workspace-recents summary { width: 100%; cursor: pointer; list-style: none; }
+.workspace-recents summary::-webkit-details-marker { display: none; }
+.workspace-recents-arrow { margin-inline-start: auto; }
+.workspace-recents[open] .workspace-recents-arrow { rotate: 180deg; }
+.workspace-recents-list { display: grid; max-height: min(320px, 45vh); overflow-y: auto; border-top: 1px solid var(--line); }
+.workspace-recents-list > p { padding: 8px 12px; }
+.workspace-menu .workspace-recent-entry { min-width: 0; padding-block: 6px; text-align: left; }
+.workspace-recent-entry > svg { flex: none; }
+.workspace-recent-entry > span { min-width: 0; display: grid; gap: 2px; }
+.workspace-recent-entry strong, .workspace-recent-entry small { overflow: hidden; text-overflow: ellipsis; }
+.workspace-recent-entry small { color: var(--muted); font-weight: 400; }
+.workspace-startup { flex: 1; background: var(--paper); }
 .global-search { width: 245px; justify-content: flex-start; }
 .global-search kbd { margin-left: auto; }
 kbd {

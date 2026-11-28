@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, X } from "lucide-react";
+import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, X } from "lucide-react";
 import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { CreateForm, Library, Links, type CreateKind } from "./Library";
@@ -45,8 +45,8 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [synchronizing, setSynchronizing] = useState(false);
   const [error, setError] = useState("");
+  const [starting, setStarting] = useState(true);
   const [opening, setOpening] = useState(false);
-  const [openMenu, setOpenMenu] = useState(false);
   const [create, setCreate] = useState(false);
   const [restore, setRestore] = useState(false);
   const [clone, setClone] = useState(false);
@@ -64,6 +64,16 @@ export function App() {
 
   const changed = useCallback(() => setEpoch(current => current + 1), []);
   const report = useCallback((error: unknown) => setError(errorText(error)), []);
+  const activate = useCallback((next: ActiveWorkspace) => {
+    setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false); setScreen(next.recovery_required ? "settings" : "home");
+    setComparisonOwner(null);
+    setMapCenter(null);
+    setWorkspace(next); setCreate(false); setRestore(false); setClone(false); setSearch(false); setImporting(false); setExporting(false); setMaterial(null);
+    setHomeCreate(null);
+    const ids = readVisits(next.info.workspace_id);
+    visits.current = {workspaceId:next.info.workspace_id, ids}; setVisitedIds(ids);
+    void recentWorkspaces().then(setRecents).catch(report);
+  }, [report]);
   const rememberVisit=useCallback((item:Item)=>{
     const previous=visits.current;
     if(!workspaceId||previous?.workspaceId!==workspaceId||item.deleted_at||previous.ids[0]===item.id)return;
@@ -74,10 +84,21 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void recentWorkspaces().then(rows => { if (active) setRecents(rows); })
-      .catch(error => { if (active) report(error); });
+    void recentWorkspaces().then(async rows => {
+      if (!active) return;
+      setRecents(rows);
+      const last = rows[0];
+      if (!last) return;
+      try {
+        const next = await openRecent(last.path);
+        if (active) activate(next);
+      } catch (error) {
+        if (active) setError(`无法自动打开上次使用的工作区「${last.name}」。${errorText(error)}`);
+      }
+    }).catch(error => { if (active) report(error); })
+      .finally(() => { if (active) setStarting(false); });
     return () => { active = false; };
-  }, [report]);
+  }, [activate, report]);
 
   useEffect(() => {
     if (!token) return;
@@ -183,9 +204,11 @@ export function App() {
   }
 
   async function changeWorkspace(name?: string, path?: string) {
-    if (opening || (guard.current && !await guard.current())) return;
-    setOpening(true); setError(""); setOpenMenu(false);
+    if (starting || opening) return;
+    setOpening(true);
     try {
+      if (guard.current && !await guard.current()) return;
+      setError("");
       const next = path ? await openRecent(path) : await pickWorkspace(name);
       if (!next) return;
       activate(next);
@@ -203,17 +226,6 @@ export function App() {
     } catch (error) {
       report(error);
     }
-  }
-
-  function activate(next: ActiveWorkspace) {
-    setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false);setScreen(next.recovery_required ? "settings" : "home");
-    setComparisonOwner(null);
-    setMapCenter(null);
-    setWorkspace(next); setCreate(false); setRestore(false); setClone(false); setSearch(false); setImporting(false); setExporting(false); setMaterial(null);
-    setHomeCreate(null);
-    const ids=readVisits(next.info.workspace_id);
-    visits.current={workspaceId:next.info.workspace_id,ids};setVisitedIds(ids);
-    void recentWorkspaces().then(setRecents).catch(report);
   }
 
   async function recover(ticket: string) {
@@ -268,17 +280,9 @@ export function App() {
         <span className="product-icon"><Compass size={21} strokeWidth={1.75}/></span>
         <span>ResearchAtlas</span>
       </div>
-      {workspace && <div className="workspace-switch">
-        <button type="button" className="workspace-button" aria-expanded={openMenu} onClick={() => setOpenMenu(value => !value)}>
-          <HardDrive size={16}/><span>{workspace.info.name}</span><ChevronDown size={15}/>
-        </button>
-        {openMenu && <div className="workspace-menu">
-          <Button icon={FolderOpen} variant="ghost" onClick={() => void changeWorkspace()} disabled={opening}>打开其他工作区</Button>
-          <Button icon={Compass} variant="ghost" onClick={() => { setCreate(true); setOpenMenu(false); }}>新建工作区</Button>
-          {recents.filter(row => row.path !== workspace.path).map(row => <Button key={row.path} icon={HardDrive} variant="ghost"
-            onClick={() => void changeWorkspace(undefined, row.path)}>{row.name}</Button>)}
-        </div>}
-      </div>}
+      {workspace && <WorkspaceSwitcher workspace={workspace} recents={recents} disabled={opening}
+        onOpen={() => void changeWorkspace()} onCreate={() => setCreate(true)}
+        onRecent={path => void changeWorkspace(undefined, path)} />}
       <div className="topbar-fill"/>
       {workspace && <button type="button" className="global-search" onClick={() => setSearch(true)} disabled={workspace.recovery_required}>
         <Search size={17}/><span>搜索工作区</span><kbd>Ctrl K</kbd>
@@ -292,7 +296,8 @@ export function App() {
     </header>
     {error && <div className="application-error" role="alert"><span>{error}</span>
       <Button icon={X} variant="ghost" aria-label="关闭提示" onClick={() => setError("")}/></div>}
-    {!workspace ? <Welcome rows={recents} onCreate={() => setCreate(true)} onRestore={() => setRestore(true)}
+    {starting ? <main className="workspace-startup" aria-busy="true" />
+      : !workspace ? <Welcome rows={recents} onCreate={() => setCreate(true)} onRestore={() => setRestore(true)}
       onOpen={() => void changeWorkspace()} onRecent={path => void changeWorkspace(undefined, path)}
       onRemoveRecent={path => void removeRecent(path)} />
       : <div className="app-content" key={workspace.token}>
@@ -324,8 +329,8 @@ export function App() {
           onImport={() => setImporting(true)} onExport={() => setExporting(true)} onChanged={changed} onError={report}/>}
       </div>}
     <footer className="statusbar">
-      <Status state={opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
-        {opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.schema_repair_required ? "需要修复数据库结构" : workspace?.recovery_required ? "需要处置事务日志" : "本地运行"}
+      <Status state={starting || opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
+        {starting || opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.schema_repair_required ? "需要修复数据库结构" : workspace?.recovery_required ? "需要处置事务日志" : "本地运行"}
       </Status>
       {workspace && <><span>{workspace.info.name}</span><span className="statusbar-right">工作区修订 {workspace.info.workspace_revision}</span></>}
     </footer>
@@ -348,6 +353,53 @@ export function App() {
       <Links token={workspace.token} owner={material} types={["attachment"]} epoch={epoch}
         guard={guard} onVisit={rememberVisit} onChanged={changed} onError={report}/>
     </ResourceForm>}
+  </div>;
+}
+
+function WorkspaceSwitcher({workspace, recents, disabled, onOpen, onCreate, onRecent}: {
+  workspace: ActiveWorkspace; recents: RecentWorkspace[]; disabled: boolean;
+  onOpen: () => void; onCreate: () => void; onRecent: (path: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const otherWorkspaces = recents.filter(row => row.path !== workspace.path);
+
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismissOutside, true);
+    return () => document.removeEventListener("pointerdown", dismissOutside, true);
+  }, [open]);
+
+  return <div className="workspace-switch" ref={root} onKeyDown={event => {
+    if (!open || event.key !== "Escape") return;
+    event.preventDefault();
+    setOpen(false);
+    trigger.current?.focus();
+  }} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
+    <button type="button" className="workspace-button" ref={trigger} aria-expanded={open} disabled={disabled}
+      onClick={() => setOpen(value => !value)}>
+      <HardDrive size={16}/><span>{workspace.info.name}</span><ChevronDown size={15}/>
+    </button>
+    {open && <div className="workspace-menu">
+      <Button icon={FolderOpen} variant="ghost" onClick={() => { setOpen(false); onOpen(); }}>打开其他工作区</Button>
+      <Button icon={Compass} variant="ghost" onClick={() => { setOpen(false); onCreate(); }}>新建工作区</Button>
+      <details className="workspace-recents">
+        <summary className="button button-ghost"><History size={16}/>最近工作区<ChevronDown size={14} className="workspace-recents-arrow"/></summary>
+        <div className="workspace-recents-list">
+          {otherWorkspaces.length === 0 && <p className="muted">没有其他最近工作区</p>}
+          {otherWorkspaces.map(row => <Button key={row.path} icon={HardDrive} variant="ghost" className="workspace-recent-entry"
+            title={row.path} onClick={() => { setOpen(false); onRecent(row.path); }}>
+            <span><strong>{row.name}</strong><small>{row.path}</small></span>
+          </Button>)}
+        </div>
+      </details>
+    </div>}
   </div>;
 }
 
