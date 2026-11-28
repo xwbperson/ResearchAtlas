@@ -320,7 +320,7 @@ impl Workspace {
                 ));
             }
             let markdown = describe_markdown(self, section.clone())?;
-            if markdown.state != "available" {
+            if !matches!(markdown.state, "available" | "unregistered") {
                 return Err(
                     Error::new("BODY_CONFLICT", "生成任务前请同步或修复所选正文")
                         .with_details(json!({"id": section.id, "state": markdown.state})),
@@ -1091,15 +1091,16 @@ fn validate_created(
             let required = template.definition["sections"]
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item.get("key") == key));
+            let empty = record
+                .body_hash
+                .as_deref()
+                .is_none_or(|hash| hash == digest(b""));
             if !rule.is_some_and(|rule| rule.owner_scope.contains(owner_scope)) {
-                let empty = record.body_hash.as_deref() == Some(digest(b"").as_str());
                 if !required || !empty {
                     return Err(scope_error(record.id, "新增内容板块超出原任务范围"));
                 }
             }
-            if record.fields.get("personal") == Some(&Value::Bool(true))
-                && record.body_hash.as_deref() != Some(digest(b"").as_str())
-            {
+            if record.fields.get("personal") == Some(&Value::Bool(true)) && !empty {
                 return Err(scope_error(record.id, "任务不能填充个人笔记"));
             }
         }

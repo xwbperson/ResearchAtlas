@@ -40,6 +40,8 @@ $workspace = 'D:\科研工作区'
 & $cli --workspace $workspace --json export html --path 'D:\交换\科研报告.html'
 ```
 
+普通分类和选题方向未指定内容模板时默认使用目录结构模板。标准包若只包含这些节点的 create 记录，预览与提交只建立节点和归属。包内选题、板块和正文按记录导入。具体选题的默认空板块和刚应用模板的空板块没有正文文件。首次写正文时，在当前 expect_revision 外显式传入 expect_body_hash 为 null。
+
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
 
 如需核对单条预览，给 `import preview` 传同一份导入选项、原 `plan` 和 `review`（包内记录键）。结果提供字段值、正文片段及散列和当前评估差异。它不会改变预览选区。遇到同 ID 和版本的模板冲突时，错误会列出本地等价版本。可通过 `template_map` 选择等价版本，或在 `copy_templates` 中指定要以独立身份保存的来源模板记录键。分类或方向包可用 `mount_at_root: true` 把选中根挂到工作区根目录。

@@ -692,20 +692,12 @@ mod tests {
 
     fn sample(workspace: &Workspace) -> Record {
         let id = Uuid::new_v4();
+        let section = Uuid::new_v4();
         workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
-            {"action":"create","id":id,"kind":"category","fields":{"role":"direction","title":"恢复测试"}}
+            {"action":"create","id":id,"kind":"category","fields":{"role":"direction","title":"恢复测试"}},
+            {"action":"create","id":section,"kind":"section","fields":{"owner_id":id,"owner_type":"category","key":"overview","title":"概述"},"body":""}
         ]})).unwrap();
-        workspace
-            .list_records(RecordQuery {
-                kind: Some(Kind::Section),
-                scope_id: Some(id),
-                ..Default::default()
-            })
-            .unwrap()
-            .items
-            .into_iter()
-            .find(|item| item.fields["key"] == "overview")
-            .unwrap()
+        workspace.record(section).unwrap()
     }
 
     fn change(item: &Record, text: &str) -> Value {
@@ -935,17 +927,12 @@ mod tests {
         let root = temp.path().join("数据库状态未知");
         let ws = Workspace::create(&root, "数据库恢复校验").unwrap();
         let item = sample(&ws);
-        let other = ws
-            .list_records(RecordQuery {
-                kind: Some(Kind::Section),
-                scope_id: item.scope_id,
-                ..Default::default()
-            })
-            .unwrap()
-            .items
-            .into_iter()
-            .find(|record| record.id != item.id)
-            .unwrap();
+        let other_id = Uuid::new_v4();
+        ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+            {"action":"create","kind":"section","id":other_id,
+             "fields":{"owner_id":item.scope_id,"owner_type":"category","key":"other","title":"另一板块"}}
+        ]})).unwrap();
+        let other = ws.record(other_id).unwrap();
         ws.apply_batch(Uuid::new_v4(), change(&other, "可供修复的历史正文"))
             .unwrap();
         let other = ws.record(other.id).unwrap();

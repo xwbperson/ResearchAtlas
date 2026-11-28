@@ -1167,7 +1167,12 @@ impl Importer<'_, '_> {
             item.archived_at = Some(self.editor.timestamp.clone());
             self.editor.save(item, false)?;
         }
-        if is_content_owner(kind) && raw.fields.get("sections_complete") != Some(&Value::Bool(true))
+        let bare_category = kind == Kind::Category
+            && raw.op == Operation::Create
+            && !raw.fields.contains_key("content_template");
+        if is_content_owner(kind)
+            && !bare_category
+            && raw.fields.get("sections_complete") != Some(&Value::Bool(true))
         {
             self.instantiate.push(id);
         }

@@ -1,0 +1,1 @@
+pub const DIRECTION_TEMPLATE: &str = "c749cc33-64c3-4427-9587-0fe32e321002";

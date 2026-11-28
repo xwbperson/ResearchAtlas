@@ -226,7 +226,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
       </div>}
       {tab === "content" && <Sections token={token} owner={item} chosen={jumpSection} epoch={epoch}
         guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}
-        onImport={onImport} onExport={section=>onExport([section])}/>}
+        onImport={onImport} onExport={section=>onExport([section])} onApplyTemplate={()=>setTemplate(true)}/>}
       {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} tree={tree} data={overview.data}
         loading={!overview.data&&!overview.failure} memory={childMemory}
         onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}
@@ -365,10 +365,11 @@ function sectionOrder(record: Item | undefined): number {
   return Number(record?.fields.sort_order ?? 0);
 }
 
-export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChanged, onError, onImport, onExport }: {
+export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChanged, onError, onImport, onExport, onApplyTemplate }: {
   token: string; owner: Item; chosen: string | null; epoch: number; guard: NavigationGuard;
   onVisit?: (item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
   onImport?: (item:Item)=>void; onExport?: (item:Item)=>void;
+  onApplyTemplate?: ()=>void;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
   const [current, setCurrent] = useState<string | null>(chosen);
@@ -489,7 +490,11 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
             guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}/>
         </>}
       </details>
-    </> : !loadError&&<Empty icon={FileText} title={records === null ? "正在读取板块" : "还没有调研板块"} />}
+    </> : !loadError&&<Empty icon={FileText} title={records === null ? "正在读取板块" : "还没有调研板块"}
+      action={records && <div className="inline-actions">
+        <Button icon={Plus} onClick={()=>{setError("");setAdding(true);}}>添加板块</Button>
+        {onApplyTemplate && <Button onClick={onApplyTemplate}>应用内容模板</Button>}
+      </div>}/>}
     </div>
     {adding && <Modal title="添加调研板块" onClose={() => setAdding(false)}>
       <form onSubmit={event => { event.preventDefault(); void add(); }}>

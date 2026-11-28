@@ -5,6 +5,7 @@ use research_core::{
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+mod common;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -105,7 +106,7 @@ fn scoped_history_exports_keep_public_versions_and_exclude_previously_private_by
     let workspace = Workspace::create(temp.path().join("源工作区"), "历史选区").unwrap();
     let direction = Uuid::new_v4();
     workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"category","id":direction,"fields":{"title":"方向","role":"direction"}}
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"方向","role":"direction","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}}
     ]})).unwrap();
     let section = workspace
         .list_records(RecordQuery {
@@ -265,7 +266,7 @@ fn update_preset_exports_only_selected_baselines_and_returns_to_the_original_wor
     let direction = Uuid::new_v4();
     let resource = Uuid::new_v4();
     workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"category","id":direction,"fields":{"title":"选中方向","role":"direction"}},
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"选中方向","role":"direction","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
         {"action":"create","kind":"resource","id":resource,"fields":{"title":"尚无说明的数据集","type":"dataset"}}
     ]})).unwrap();
     let sections = workspace
@@ -434,7 +435,7 @@ fn update_preset_protects_personal_and_unregistered_body_baselines() {
     let direction = Uuid::new_v4();
     let resource = Uuid::new_v4();
     workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"category","id":direction,"fields":{"title":"方向","role":"direction"}},
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"方向","role":"direction","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
         {"action":"create","kind":"resource","id":resource,"fields":{"title":"占位资料","type":"dataset"}}
     ]})).unwrap();
     let personal = workspace
@@ -1113,7 +1114,7 @@ fn imports_the_supplied_direction_example_under_a_chosen_parent_and_replays_it()
         })
         .unwrap()
         .items;
-    assert_eq!(sections.len(), 17);
+    assert_eq!(sections.len(), 1);
     let overview = sections
         .iter()
         .find(|section| section.fields["key"] == "overview")

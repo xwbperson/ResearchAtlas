@@ -1,6 +1,7 @@
 use research_core::Workspace;
 use serde_json::json;
 use uuid::Uuid;
+mod common;
 
 #[test]
 fn research_overview_counts_active_scope_and_reads_only_selected_scores_and_real_sections() {
@@ -276,7 +277,7 @@ fn creates_an_empty_portable_workspace_with_builtin_templates() {
     assert_eq!(initial.reference_count, 0);
 
     let templates = reopened.templates().unwrap();
-    assert_eq!(templates.len(), 6);
+    assert_eq!(templates.len(), 7);
     let directions = templates
         .iter()
         .find(|item| item.applicable_to == ["direction"] && item.kind == "content")
@@ -337,9 +338,10 @@ fn creates_a_direction_and_topic_under_their_legal_parents_and_replays_a_batch()
         .unwrap();
     assert_eq!(sections.items.len(), 15);
     for section in sections.items {
+        assert!(section.body_path.is_none() && section.body_hash.is_none());
         assert_eq!(
-            workspace.markdown(section.id).unwrap().body.as_deref(),
-            Some("")
+            workspace.markdown(section.id).unwrap().state,
+            "unregistered"
         );
     }
     assert_eq!(workspace.info().unwrap().workspace_revision, 1);
@@ -353,7 +355,7 @@ fn markdown_roundtrip_indexes_chinese_and_keeps_external_edits_on_conflict() {
     let direction = Uuid::new_v4();
     let reference = Uuid::new_v4();
     workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
-        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"无线感知","keywords":["协同探测"]}},
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"无线感知","keywords":["协同探测"],"content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
         {"action":"create","kind":"reference","id":reference,"fields":{"type":"article","title":"信号检测文献"}}
     ]})).unwrap();
     let attachment_file = temporary.path().join("测量结果.txt");
@@ -503,7 +505,7 @@ fn a_moved_workspace_recovers_its_deep_tree_files_relations_and_search_index() {
     let direction = Uuid::new_v4();
     operations.push(
         json!({"action":"create","kind":"category","id":direction,"fields":{
-            "role":"direction","title":"深层方向","parent_id":parent
+            "role":"direction","title":"深层方向","parent_id":parent,"content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1
         }}),
     );
     workspace
@@ -1169,28 +1171,18 @@ fn material_summary_keeps_per_owner_links_and_excludes_unrelated_or_archived_top
 #[cfg(windows)]
 #[test]
 fn fails_cleanly_when_both_the_markdown_and_workspace_draft_cannot_be_written() {
-    use research_core::{Draft, Kind, RecordQuery};
+    use research_core::Draft;
     use std::fs;
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("只读故障验收");
     let workspace = Workspace::create(&path, "保存故障").unwrap();
     let owner = Uuid::new_v4();
-    workspace
-        .apply_batch(
-            Uuid::new_v4(),
-            json!({"operations":[{"action":"create","kind":"category","id":owner,
-        "fields":{"role":"direction","title":"原始方向"}}]}),
-        )
-        .unwrap();
-    let record = workspace
-        .list_records(RecordQuery {
-            kind: Some(Kind::Section),
-            scope_id: Some(owner),
-            ..Default::default()
-        })
-        .unwrap()
-        .items
-        .remove(0);
+    let section = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":owner,"fields":{"role":"direction","title":"原始方向"}},
+        {"action":"create","kind":"section","id":section,"fields":{"owner_id":owner,"owner_type":"category","key":"overview","title":"概述"},"body":""}
+    ]})).unwrap();
+    let record = workspace.record(section).unwrap();
     let body_path = path.join(record.body_path.as_deref().unwrap());
     let saved = fs::read(&body_path).unwrap();
     let mut permissions = fs::metadata(&body_path).unwrap().permissions();
@@ -1245,8 +1237,8 @@ fn workspace_search_filters_roles_scope_and_archived_ancestors_and_centers_excer
     workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
         {"action":"create","kind":"category","id":active,"fields":{"role":"branch","title":"中文对象分类"}},
         {"action":"create","kind":"category","id":archived,"fields":{"role":"branch","title":"旧分支"}},
-        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"中文对象方向","parent_id":active}},
-        {"action":"create","kind":"category","id":archived_direction,"fields":{"role":"direction","title":"中文对象旧方向","parent_id":archived}},
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"中文对象方向","parent_id":active,"content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
+        {"action":"create","kind":"category","id":archived_direction,"fields":{"role":"direction","title":"中文对象旧方向","parent_id":archived,"content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
         {"action":"create","kind":"reference","id":reference,"fields":{"type":"article","title":"虚构文献","year":9876}}
     ]})).unwrap();
     let mut sections = Vec::new();

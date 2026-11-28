@@ -18,6 +18,9 @@ pub struct Template {
     pub builtin: bool,
 }
 
+pub(crate) const DIRECTORY_TEMPLATE_ID: Uuid =
+    Uuid::from_u128(0xc749cc33_64c3_4427_9587_0fe32e321007);
+
 const BRANCH_SECTIONS: &[(&str, &str)] = &[
     ("overview", "分类概述"),
     ("foundations", "领域边界与关键概念"),
@@ -249,7 +252,32 @@ pub(crate) fn insert_builtin_templates(connection: &Connection) -> Result<()> {
             json!({"dimensions": dimensions}),
         )?;
     }
+    directory_template(connection)?;
     Ok(())
+}
+
+pub(crate) fn directory_template(connection: &Connection) -> Result<Template> {
+    let template = Template {
+        id: DIRECTORY_TEMPLATE_ID,
+        version: 1,
+        kind: "content".into(),
+        title: "目录结构".into(),
+        applicable_to: vec!["branch".into(), "direction".into()],
+        definition: json!({"sections":[]}),
+        description: None,
+        builtin: true,
+    };
+    if let Some(stored) = template_by_version(connection, template.id, template.version)? {
+        if !equivalent_template(&stored, &template) {
+            return Err(Error::new(
+                "TEMPLATE_CONFLICT",
+                "目录结构模板的保留版本与内置定义不一致",
+            ));
+        }
+        return Ok(stored);
+    }
+    persist_template(connection, &template)?;
+    Ok(template)
 }
 
 fn insert_builtin(
@@ -319,10 +347,11 @@ pub(crate) fn default_template(
         "SELECT id, version, kind, title, applicable_to, definition, description, builtin
          FROM template_versions
          WHERE kind = ?1 AND builtin = 1
+             AND id <> ?3
              AND EXISTS (SELECT 1 FROM json_each(applicable_to) WHERE value = ?2)
          ORDER BY version DESC LIMIT 1",
     )?;
-    let mut rows = statement.query(params![kind, role])?;
+    let mut rows = statement.query(params![kind, role, DIRECTORY_TEMPLATE_ID.to_string()])?;
     rows.next()?
         .map(read_template)
         .transpose()?

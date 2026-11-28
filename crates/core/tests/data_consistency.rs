@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+mod common;
 
 fn write_package(
     path: &Path,
@@ -43,6 +44,96 @@ fn commit(ws: &Workspace, request: ImportRequest) -> Value {
         preview["plan"].as_str().unwrap().into(),
     )
     .unwrap()
+}
+
+#[test]
+fn category_creates_preserve_multiple_roots_and_do_not_generate_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("目录工作区"), "目录验收").unwrap();
+    let directory_template = ws
+        .templates()
+        .unwrap()
+        .into_iter()
+        .find(|template| template.title == "目录结构")
+        .unwrap();
+    // Simulate a workspace created before the directory template was added.
+    rusqlite::Connection::open(ws.root().join("data/workspace.sqlite"))
+        .unwrap()
+        .execute(
+            "DELETE FROM template_versions WHERE id=?1",
+            [directory_template.id.to_string()],
+        )
+        .unwrap();
+    let source = temp.path().join("分类交换包");
+    write_package(
+        &source,
+        "selection",
+        None,
+        json!([{"local":"a"},{"local":"b"}]),
+        json!([
+            {"record_key":"a","kind":"category","op":"create","fields":{"title":"根分类甲","role":"branch"}},
+            {"record_key":"b","kind":"category","op":"create","fields":{"title":"根分类乙","role":"branch"}},
+            {"record_key":"nested","kind":"category","op":"create","fields":{"title":"下级分类","role":"branch","parent":{"local":"a"}}},
+            {"record_key":"direction","kind":"category","op":"create","fields":{"title":"研究方向","role":"direction","parent":{"local":"nested"}}}
+        ]),
+    );
+    let mut request = options(&source);
+    request.mount_at_root = true;
+    let preview = ws.preview_import(request.clone()).unwrap();
+    assert_eq!(preview["report"]["records"].as_array().unwrap().len(), 4);
+    let changes = preview["report"]["additional_changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 4);
+    assert!(changes.iter().all(|change| change["kind"] == "category"));
+    assert_eq!(ws.info().unwrap().category_count, 0);
+    assert!(
+        ws.templates()
+            .unwrap()
+            .iter()
+            .all(|template| template.id != directory_template.id)
+    );
+    commit(&ws, request);
+    assert!(
+        ws.templates()
+            .unwrap()
+            .iter()
+            .any(|template| template.id == directory_template.id)
+    );
+    let tree = ws.tree(Default::default()).unwrap();
+    assert_eq!(
+        tree.iter()
+            .filter(|entry| entry.record.scope_id.is_none())
+            .count(),
+        2
+    );
+    let direction = tree
+        .iter()
+        .find(|entry| entry.record.fields["role"] == "direction")
+        .unwrap();
+    let parent = tree
+        .iter()
+        .find(|entry| Some(entry.record.id) == direction.record.scope_id)
+        .unwrap();
+    assert_eq!(parent.record.title(), "下级分类");
+    assert_eq!(
+        ws.content_progress(direction.record.id).unwrap()["tracked"],
+        0
+    );
+    assert!(
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .is_empty()
+    );
+    assert!(
+        fs::read_dir(ws.root().join("content"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(ws.doctor().unwrap().healthy);
 }
 
 #[test]
@@ -235,11 +326,18 @@ fn a_topic_can_be_imported_and_an_incremental_section_update_respects_its_baseli
     let asset_info = ws.attachment_info(original_attachments[0].id).unwrap();
     assert_eq!(asset_info.availability, "available");
     let original_evaluation = ws.record(evaluation).unwrap();
-    let before = list();
-    let frontier = before
-        .iter()
+    let frontier = list()
+        .into_iter()
         .find(|item| item.fields["key"] == "frontier")
         .unwrap();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"update","id":frontier.id,
+        "expect_revision":frontier.revision,"expect_body_hash":frontier.body_hash,"body":""}]}),
+    )
+    .unwrap();
+    let frontier = ws.record(frontier.id).unwrap();
+    let before = list();
     let write_update = |name, revision, base| {
         let path = temp.path().join(name);
         write_package(
@@ -504,7 +602,7 @@ fn even_unselected_update_records_reject_a_different_workspace() {
     let ws = Workspace::create(root.path().join("目标"), "科研").unwrap();
     let parent = Uuid::new_v4();
     origin.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"category","id":parent,"fields":{"role":"direction","title":"已有方向"}}
+        {"action":"create","kind":"category","id":parent,"fields":{"role":"direction","title":"已有方向","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}}
     ]})).unwrap();
     let section = origin
         .list_records(RecordQuery {
@@ -897,7 +995,7 @@ fn ordinary_create_reuses_an_existing_object_and_its_empty_section_without_overw
     let ws = Workspace::create(root.path().join("科研"), "保护已有数据").unwrap();
     let id = Uuid::new_v4();
     ws.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"category","id":id,"fields":{"role":"direction","title":"原名称","summary":"保留旧简介"}}
+        {"action":"create","kind":"category","id":id,"fields":{"role":"direction","title":"原名称","summary":"保留旧简介","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}}
     ]})).unwrap();
     let overview = ws
         .list_records(RecordQuery {
@@ -941,7 +1039,7 @@ fn ordinary_create_reuses_an_existing_object_and_its_empty_section_without_overw
     assert_eq!(result["changed"], false);
     assert_eq!(ws.record(id).unwrap().title(), "原名称");
     assert_eq!(ws.record(id).unwrap().fields["summary"], "保留旧简介");
-    assert_eq!(ws.markdown(overview.id).unwrap().body.as_deref(), Some(""));
+    assert_eq!(ws.markdown(overview.id).unwrap().state, "unregistered");
     assert_eq!(ws.record(overview.id).unwrap().title(), "方向概述");
 }
 

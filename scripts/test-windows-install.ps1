@@ -152,6 +152,11 @@ try {
     $scoreSnapshot = $activeEvaluation.data.fields.template_snapshot
     $otherDirection = [guid]::NewGuid().ToString()
     $null = Invoke-ResearchCli @('category','create','--id',$otherDirection,'--role','direction','--title','合成比较方向')
+    $other = Invoke-ResearchCli @('category','get','--id',$otherDirection)
+    $null = Invoke-ResearchCli @('template','apply-version') @{
+        owner_id=$otherDirection;expect_revision=$other.data.revision
+        template_id='c749cc33-64c3-4427-9587-0fe32e321002';template_version=1;confirmed=$true
+    }
     foreach ($score in @(4, 8)) {
         $comparisonEvaluation = [guid]::NewGuid().ToString()
         $null = Invoke-ResearchCli @('batch','apply') @{operations=@(@{

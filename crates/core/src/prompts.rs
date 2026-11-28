@@ -420,7 +420,7 @@ impl Workspace {
                     return Err(Error::new("INVALID_TARGET", "只能带入当前对象的非个人板块"));
                 }
                 let markdown = describe_markdown(self, section)?;
-                if markdown.state != "available" {
+                if !matches!(markdown.state, "available" | "unregistered") {
                     return Err(Error::new("BODY_CONFLICT", "所选板块正文当前不可读取"));
                 }
                 bodies.push(format!(

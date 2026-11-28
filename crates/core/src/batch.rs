@@ -6,7 +6,7 @@ use crate::records::{
     active_children, describe_markdown, find_identity, invalid_field, persist_record, record_by_id,
     require_record, required_id, required_string,
 };
-use crate::templates::{Template, default_template, template_by_version};
+use crate::templates::{Template, default_template, directory_template, template_by_version};
 use crate::workspace::now;
 use crate::{Error, Fields, Kind, Markdown, Record, Result, Workspace};
 use rusqlite::{Connection, params};
@@ -226,19 +226,23 @@ impl<'a> Editor<'a> {
         };
         ensure_structure(self.db, &mut record)?;
         let template = if is_content_owner(kind) {
-            let template = bound_template(self.db, &record)?;
+            let implicit_directory = kind == Kind::Category
+                && ["content_template_id", "content_template_version"]
+                    .iter()
+                    .all(|key| record.fields.get(*key).is_none_or(Value::is_null));
+            let template = if implicit_directory {
+                directory_template(self.db)?
+            } else {
+                bound_template(self.db, &record)?
+            };
             bind_template(&mut record, &template);
             Some(template)
         } else {
             None
         };
-        let body = match (kind, body) {
-            (Kind::Section, None) => Some(String::new()),
-            (Kind::Prompt, None) => {
-                return Err(invalid_field("body", "提示词必须提供 Markdown 正文"));
-            }
-            (_, body) => body,
-        };
+        if kind == Kind::Prompt && body.is_none() {
+            return Err(invalid_field("body", "提示词必须提供 Markdown 正文"));
+        }
         let links = crate::links::manual_links(self, kind, body.as_deref());
         if let Some(body) = body {
             self.set_markdown(&mut record, body, BodyBaseline::Provided(None))?;

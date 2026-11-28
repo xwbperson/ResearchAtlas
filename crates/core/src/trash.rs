@@ -294,7 +294,8 @@ mod tests {
             let workspace = Workspace::create(location.path().join("workspace"), "回收站").unwrap();
             let direction = Uuid::new_v4();
             workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
-                {"action":"create","kind":"category","id":direction,"fields":{"title":"待清理","role":"direction"}}
+                {"action":"create","kind":"category","id":direction,"fields":{"title":"待清理","role":"direction"}},
+                {"action":"create","kind":"section","fields":{"owner_id":direction,"owner_type":"category","key":"overview","title":"概述"}}
             ]})).unwrap();
             let section = workspace
                 .list_records(RecordQuery {

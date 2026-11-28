@@ -4,7 +4,8 @@ use crate::domain::{ensure_structure, is_content_owner};
 use crate::journal::derived_uuid;
 use crate::records::{active_children, find_identity, require_record};
 use crate::templates::{
-    Template, default_template, equivalent_template, persist_template, template_by_version,
+    DIRECTORY_TEMPLATE_ID, Template, default_template, directory_template, equivalent_template,
+    persist_template, template_by_version,
 };
 use crate::{Error, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, params};
@@ -69,6 +70,9 @@ pub(crate) fn convert(
         .insert("current_evaluation_id".into(), Value::Null);
     let template = match (options.template_id, options.template_version) {
         (Some(id), Some(version)) => available_template(editor.db, id, version, role)?,
+        (None, None) if owner.identifier("content_template_id")? == Some(DIRECTORY_TEMPLATE_ID) => {
+            directory_template(editor.db)?
+        }
         (None, None) => default_template(editor.db, role, "content")?,
         _ => return Err(Error::new("INVALID_TEMPLATE", "请选择确切的模板 ID 和版本")),
     };

@@ -184,6 +184,9 @@ fn original_task_checks_the_actual_plan_and_uses_its_saved_section_baseline() {
     direction(&ws, elsewhere, "范围外方向");
     ws.apply_batch(Uuid::new_v4(),json!({"operations":[{"action":"create","kind":"reference","id":shared,
         "fields":{"title":"共享文献","doi":"10.0000/scope","type":"article","verification_status":"verified","abstract":"已核验的本地摘录"}}]})).unwrap();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"section","fields":{"owner_id":target,"owner_type":"category","key":"frontier","title":"前沿进展"}}
+    ]})).unwrap();
     let original_shared = ws.record(shared).unwrap();
     let frontier = ws
         .list_records(RecordQuery {

@@ -1,6 +1,7 @@
 use research_core::{Kind, RecordQuery, Workspace, dispatch};
 use serde_json::{Value, json};
 use uuid::Uuid;
+mod common;
 
 fn setup() -> (tempfile::TempDir, Workspace) {
     let root = tempfile::tempdir().unwrap();
@@ -301,6 +302,9 @@ fn trash_purge_requires_confirmation_and_removes_only_the_reviewed_batch() {
             {"action":"create","kind":"category","id":id,"fields":{"role":role,"title":title,"parent_id":parent_id}}
         ]})).unwrap();
     }
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"section","fields":{"owner_id":direction,"owner_type":"category","key":"overview","title":"概述"}}
+    ]})).unwrap();
     let sections = ws
         .list_records(RecordQuery {
             kind: Some(Kind::Section),
@@ -405,7 +409,7 @@ fn trash_purge_preserves_drafts_and_targets_of_historical_relations() {
     create(
         "category",
         direction,
-        json!({"role":"direction","title":"引用方向"}),
+        json!({"role":"direction","title":"引用方向","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}),
     );
     let sections = ws
         .list_records(RecordQuery {
@@ -462,7 +466,7 @@ fn attachment_removal_reviews_live_markdown_and_keeps_shared_uses_recoverable() 
     let (root, ws) = setup();
     let [direction, another, shared] = std::array::from_fn(|_| Uuid::new_v4());
     ws.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"附件方向甲"}},
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"附件方向甲","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
         {"action":"create","kind":"category","id":another,"fields":{"role":"direction","title":"附件方向乙"}}
     ]})).unwrap();
     let section = ws
@@ -1196,7 +1200,7 @@ fn comparison_and_reading_exports_keep_selected_scores_context_and_evidence() {
     for (id, title, value) in [(selected[0], "甲方案", 4), (selected[1], "乙方案", 8)] {
         let evaluation = Uuid::new_v4();
         workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
-            {"action":"create","kind":"category","id":id,"fields":{"role":"direction","title":title,"parent_id":parent}},
+            {"action":"create","kind":"category","id":id,"fields":{"role":"direction","title":title,"parent_id":parent,"content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
             {"action":"create","kind":"evaluation","id":evaluation,"fields":{"owner_id":id,"owner_type":"category",
                 "owner_role_at_evaluation":"direction","verification_status":"verified","conclusion":"两阶段验证",
                 "template_snapshot":{"title":"比较模板","version":1,"template_id":template,"dimensions":[
@@ -1290,7 +1294,7 @@ fn confirmed_history_undo_restores_old_body_and_rejects_later_revisions() {
     let (_root, ws) = setup();
     let direction = Uuid::new_v4();
     ws.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","id":direction,"kind":"category","fields":{"title":"调研","role":"direction"}}
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"调研","role":"direction","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}}
     ]})).unwrap();
     let section = ws
         .list_records(RecordQuery {

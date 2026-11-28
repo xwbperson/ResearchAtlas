@@ -2,6 +2,7 @@ use research_core::{Kind, RecordQuery, RepairOptions, TaskOptions, Workspace};
 use serde_json::json;
 use std::{fs, path::Path};
 use uuid::Uuid;
+mod common;
 
 #[test]
 fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
@@ -9,7 +10,7 @@ fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
     let source = Workspace::create(temporary.path().join("科研源"), "原始调研").unwrap();
     let direction = Uuid::new_v4();
     source.apply_batch(Uuid::new_v4(),json!({"operations":[
-        {"action":"create","kind":"category","id":direction,"fields":{"title":"研究方向","role":"direction"}}
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"研究方向","role":"direction","content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}}
     ]})).unwrap();
     let item = source
         .list_records(RecordQuery {
@@ -22,6 +23,10 @@ fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
         .into_iter()
         .find(|item| item.fields["key"] == "frontier")
         .unwrap();
+    source.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"update","id":item.id,"expect_revision":item.revision,"expect_body_hash":null,"body":""}
+    ]})).unwrap();
+    let item = source.record(item.id).unwrap();
     source.apply_batch(Uuid::new_v4(),json!({"operations":[
         {"action":"update","id":item.id,"expect_revision":item.revision,"expect_body_hash":item.body_hash,"body":"旧正文"}
     ]})).unwrap();
@@ -238,23 +243,17 @@ fn restore_rejects_a_changed_markdown_even_when_the_backup_file_manifest_matches
     let temp = tempfile::tempdir().unwrap();
     let source = Workspace::create(temp.path().join("备份源"), "一致性验收").unwrap();
     let direction = Uuid::new_v4();
+    let section = Uuid::new_v4();
     source
         .apply_batch(
             Uuid::new_v4(),
-            json!({"operations":[{"action":"create","kind":"category","id":direction,
-        "fields":{"role":"direction","title":"备份核对方向"}}]}),
+            json!({"operations":[
+                {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"备份核对方向"}},
+                {"action":"create","kind":"section","id":section,"fields":{"owner_id":direction,"owner_type":"category","key":"overview","title":"概述"},"body":""}
+            ]}),
         )
         .unwrap();
-    let section = source
-        .list_records(RecordQuery {
-            kind: Some(Kind::Section),
-            scope_id: Some(direction),
-            ..Default::default()
-        })
-        .unwrap()
-        .items
-        .remove(0);
-    let body_path = section.body_path.unwrap();
+    let body_path = source.record(section).unwrap().body_path.unwrap();
     let original = temp.path().join("原始正常备份.zip");
     source.backup(&original).unwrap();
     let mut zip = ZipArchive::new(fs::File::open(original).unwrap()).unwrap();
@@ -291,8 +290,5 @@ fn restore_rejects_a_changed_markdown_even_when_the_backup_file_manifest_matches
         "BACKUP_INCONSISTENT"
     );
     assert!(!target.exists());
-    assert_eq!(
-        source.markdown(section.id).unwrap().body.as_deref(),
-        Some("")
-    );
+    assert_eq!(source.markdown(section).unwrap().body.as_deref(), Some(""));
 }
