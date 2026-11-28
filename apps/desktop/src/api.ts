@@ -53,6 +53,7 @@ export interface ActiveWorkspace {
   path: string;
   info: Info;
   recovery_required: boolean;
+  schema_repair_required?: boolean;
 }
 
 export interface RecentWorkspace { name: string; path: string }

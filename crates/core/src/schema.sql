@@ -9,11 +9,6 @@ CREATE TABLE workspace_meta (
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0)
 ) STRICT;
 
-CREATE TABLE workspace_settings (
-    key TEXT PRIMARY KEY NOT NULL,
-    value TEXT NOT NULL CHECK (json_valid(value))
-) STRICT;
-
 CREATE TABLE records (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN (

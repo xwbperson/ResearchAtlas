@@ -18,6 +18,7 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
             payload.get("include_archived") == Some(&Value::Bool(true)),
         ),
         ("workspace", "doctor") => Ok(json!(workspace.doctor()?)),
+        ("workspace", "repair-schema") => workspace.repair_schema(payload["confirmed"] == true),
         ("workspace", "constraints") => Ok(json!(workspace.research_constraints()?)),
         ("workspace", "save-constraints") => {
             let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);

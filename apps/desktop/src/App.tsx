@@ -88,12 +88,13 @@ export function App() {
       request<TreeEntry[]>(token, "category tree", {include_archived:includeArchived}),
     ]).then(([info, tree]) => {
       if (!active) return;
-      setWorkspace(current => current?.token === token ? { ...current, info, recovery_required: false } : current);
+      setWorkspace(current => current?.token === token ? { ...current, info, recovery_required: false, schema_repair_required: false } : current);
       setTree(tree);
     }).catch(error => {
       if (!active) return;
-      if (errorCode(error) === "RECOVERY_REQUIRED") {
-        setWorkspace(current => current?.token === token ? { ...current, recovery_required: true } : current);
+      const schemaBlocked = errorCode(error) === "WORKSPACE_SCHEMA_INCOMPLETE";
+      if (schemaBlocked || errorCode(error) === "RECOVERY_REQUIRED") {
+        setWorkspace(current => current?.token === token ? { ...current, recovery_required: true, schema_repair_required: schemaBlocked } : current);
         setScreen("settings");
       } else {
         report(error);
@@ -314,7 +315,7 @@ export function App() {
       </div>}
     <footer className="statusbar">
       <Status state={opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
-        {opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.recovery_required ? "需要处置事务日志" : "本地运行"}
+        {opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.schema_repair_required ? "需要修复数据库结构" : workspace?.recovery_required ? "需要处置事务日志" : "本地运行"}
       </Status>
       {workspace && <><span>{workspace.info.name}</span><span className="statusbar-right">工作区修订 {workspace.info.workspace_revision}</span></>}
     </footer>

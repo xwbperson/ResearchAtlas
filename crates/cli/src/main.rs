@@ -14,6 +14,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "home-activity",
             "research-overview",
             "doctor",
+            "repair-schema",
             "repair-preview",
             "repair-apply",
             "rebuild-index",
@@ -564,23 +565,28 @@ fn run(arguments: &ArgMatches) -> Result<Value> {
 
 fn response(workspace: &Workspace, command: &str, request: Value) -> Result<Value> {
     let data = dispatch(workspace, command, request)?;
-    let metadata = if command
+    let (workspace_id, workspace_revision) = if command
         .split_once(' ')
         .is_some_and(|(group, action)| diagnostic_command(group, action))
     {
-        workspace.inspect_info()?
+        workspace.inspect_identity()?
     } else {
-        workspace.info()?
+        let info = workspace.info()?;
+        (info.workspace_id, info.workspace_revision)
     };
     let cursor = data.get("next_cursor").cloned().unwrap_or(Value::Null);
     Ok(json!({
-        "ok": true, "workspace_id": metadata.workspace_id, "workspace_revision": metadata.workspace_revision,
+        "ok": true, "workspace_id": workspace_id, "workspace_revision": workspace_revision,
         "data": data, "warnings": [], "next_cursor": cursor,
     }))
 }
 
 fn diagnostic_command(group: &str, action: &str) -> bool {
-    group == "workspace" && matches!(action, "doctor" | "repair-preview" | "repair-apply")
+    group == "workspace"
+        && matches!(
+            action,
+            "doctor" | "repair-schema" | "repair-preview" | "repair-apply"
+        )
 }
 
 fn exit_status(code: &str) -> u8 {
@@ -601,7 +607,11 @@ fn exit_status(code: &str) -> u8 {
         | "TASK_MISMATCH"
         | "TASK_SCOPE_VIOLATION" => 4,
         "PERMISSION_DENIED" | "STORAGE_FULL" | "WORKSPACE_LOCKED" | "IO_ERROR" => 5,
-        "WORKSPACE_CORRUPT" | "WORKSPACE_VERSION_UNSUPPORTED" | "RECOVERY_REQUIRED" => 6,
+        "WORKSPACE_CORRUPT"
+        | "WORKSPACE_VERSION_UNSUPPORTED"
+        | "RECOVERY_REQUIRED"
+        | "WORKSPACE_SCHEMA_INCOMPLETE"
+        | "WORKSPACE_SETTINGS_RECOVERY_REQUIRED" => 6,
         _ => 1,
     }
 }

@@ -366,7 +366,7 @@ fn database_revision(db: &Connection) -> Result<i64> {
     )?)
 }
 
-fn verify_recovery_database(db: &Connection) -> Result<()> {
+pub(crate) fn verify_recovery_database(db: &Connection) -> Result<()> {
     let result: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     let foreign_key_errors: bool = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_check)",

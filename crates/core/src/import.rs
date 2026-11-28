@@ -160,6 +160,7 @@ impl Workspace {
             }
             simulation.pragma_update(None, "foreign_keys", true)?;
             simulation.pragma_update(None, "trusted_schema", false)?;
+            crate::workspace::require_workspace_tables(&simulation)?;
             let tx = simulation.transaction()?;
             let mut files = FileChanges::default();
             let operation = Uuid::new_v4();

@@ -3,6 +3,9 @@ use crate::domain::{ensure_structure, is_content_owner};
 use crate::journal::{Journal, active_operations, current_hash};
 use crate::records::{record_page, required_string};
 use crate::templates::template_by_version;
+use crate::workspace::{
+    DB_PATH, can_recreate_workspace_settings, incomplete_schema, missing_workspace_tables,
+};
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -135,6 +138,36 @@ pub(crate) fn scan(
     db: &Connection,
     workspace_id: Uuid,
 ) -> Result<DoctorReport> {
+    let missing = missing_workspace_tables(db)?;
+    let active_journals = active_operations(workspace)?;
+    let repairs = crate::repair::special_operations(workspace)?;
+    if !missing.is_empty() {
+        let repairable = missing == ["workspace_settings"]
+            && active_journals.is_empty()
+            && repairs.is_empty()
+            && can_recreate_workspace_settings(db)?;
+        let error = incomplete_schema(&missing);
+        let message = if repairable {
+            "数据库缺少 workspace_settings，可保全数据库后补齐。".to_owned()
+        } else {
+            format!(
+                "数据库缺少必要表 {}。请从正常完整备份恢复。",
+                missing.join("、")
+            )
+        };
+        let mut issue = Diagnostic::new(error.code, message);
+        issue.path = Some(DB_PATH.into());
+        issue.details = error.details;
+        issue.details["repairable"] = json!(repairable);
+        return Ok(DoctorReport {
+            healthy: false,
+            workspace_id,
+            issues: vec![issue],
+            pending_assets: 0,
+            registered_bodies: 0,
+            active_journals,
+        });
+    }
     let mut issues = Vec::new();
     let mut integrity = db.prepare("PRAGMA integrity_check")?;
     for message in integrity.query_map([], |row| row.get::<_, String>(0))? {
@@ -152,8 +185,7 @@ pub(crate) fn scan(
         issue.details = json!({"count":violations});
         issues.push(issue);
     }
-    let active_journals = active_operations(workspace)?;
-    for id in crate::repair::special_operations(workspace)? {
+    for id in repairs {
         let mut issue = Diagnostic::new("RECOVERY_REQUIRED", "有已确认且尚未结束的专用恢复操作");
         issue.details = json!({"recovery_id":id});
         issues.push(issue);

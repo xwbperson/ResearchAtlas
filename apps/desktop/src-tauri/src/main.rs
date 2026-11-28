@@ -43,6 +43,7 @@ struct ActiveWorkspace {
     path: String,
     info: WorkspaceInfo,
     recovery_required: bool,
+    schema_repair_required: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -374,11 +375,20 @@ fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
 }
 
 fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
-    let (info, recovery_required) = match workspace.info() {
-        Ok(info) => (info, false),
-        Err(error) if error.code == "RECOVERY_REQUIRED" => (workspace.inspect_info()?, true),
+    let (info, blocked) = match workspace.info() {
+        Ok(info) => (info, None),
+        Err(error)
+            if matches!(
+                error.code,
+                "RECOVERY_REQUIRED" | "WORKSPACE_SCHEMA_INCOMPLETE"
+            ) =>
+        {
+            let code = error.code;
+            (workspace.inspect_info().map_err(|_| error)?, Some(code))
+        }
         Err(error) => return Err(error),
     };
+    let recovery_required = blocked.is_some();
     let path = workspace.root().display().to_string();
     let token = Uuid::new_v4();
     if let Err(error) = remember(app, &workspace, &info.name) {
@@ -395,6 +405,7 @@ fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
         path,
         info,
         recovery_required,
+        schema_repair_required: blocked == Some("WORKSPACE_SCHEMA_INCOMPLETE"),
     })
 }
 
@@ -553,6 +564,7 @@ async fn select_workspace(
 
 #[tauri::command]
 async fn research_request(
+    app: AppHandle,
     state: State<'_, Session>,
     token: Uuid,
     command: String,
@@ -611,7 +623,14 @@ async fn research_request(
             "请通过系统文件对话框选择附件位置",
         ));
     }
-    worker(move || dispatch(&workspace, &command, payload)).await
+    worker(move || {
+        let result = dispatch(&workspace, &command, payload)?;
+        if command == "workspace repair-schema" && result["repaired"] == true {
+            resume_workspace_watcher(&app, token)?;
+        }
+        Ok(result)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1012,24 +1031,26 @@ async fn apply_repair_plan(
         .ok_or_else(|| Error::new("PLAN_STALE", "从诊断页面重新选择修复目标"))?;
     worker(move || {
         let result = workspace.apply_repair(plan, true)?;
-        let session = app.state::<Session>();
         if result["doctor"]["healthy"] == true {
-            let installed = session.with_selected(token, |active| {
-                let mut watcher = session.watcher.lock().map_err(|_| session_error())?;
-                if watcher.is_none() {
-                    *watcher = record_watcher(&app, token, active.clone()).ok();
-                }
-                Ok(())
-            });
-            if let Err(error) = installed {
-                if error.code != "SESSION_CHANGED" {
-                    return Err(error);
-                }
-            }
+            resume_workspace_watcher(&app, token)?;
         }
         Ok(result)
     })
     .await
+}
+
+fn resume_workspace_watcher(app: &AppHandle, token: Uuid) -> Result<()> {
+    let session = app.state::<Session>();
+    match session.with_selected(token, |active| {
+        let mut watcher = session.watcher.lock().map_err(|_| session_error())?;
+        if watcher.is_none() {
+            *watcher = record_watcher(app, token, active.clone()).ok();
+        }
+        Ok(())
+    }) {
+        Err(error) if error.code == "SESSION_CHANGED" => Ok(()),
+        outcome => outcome,
+    }
 }
 
 #[tauri::command]

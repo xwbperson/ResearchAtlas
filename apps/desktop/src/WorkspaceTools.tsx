@@ -284,6 +284,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
 }) {
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [plan, setPlan] = useState<RepairPlan | null>(null);
+  const [confirmSchemaRepair, setConfirmSchemaRepair] = useState(false);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
@@ -331,14 +332,29 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
   }
 
-  const journalBlocked = workspace.recovery_required || Boolean(report?.active_journals.length);
+  async function repairSchema() {
+    setBusy("正在保全数据库并补齐设置表"); setFailure(""); setNotice("");
+    try {
+      const result = await request<{repaired:boolean;database_backup:string|null}>(token, "workspace repair-schema", {confirmed:true});
+      setConfirmSchemaRepair(false);
+      setNotice(result.repaired ? "已补齐数据库设置表。修复前数据库副本已保存到 " + result.database_backup : "数据库表结构完整");
+      onChanged();
+      setReport(await request<DoctorReport>(token, "workspace doctor"));
+    } catch (error) { setFailure(errorText(error)); }
+    finally { setBusy(""); }
+  }
+
+  const schemaIssue = report?.issues.find(issue => issue.code === "WORKSPACE_SCHEMA_INCOMPLETE");
+  const schemaBlocked = workspace.schema_repair_required || Boolean(schemaIssue);
+  const journalBlocked = !schemaBlocked && (workspace.recovery_required || Boolean(report?.active_journals.length));
+  const blocked = schemaBlocked || journalBlocked;
   return <section id="workspace-diagnostics" className="surface settings-section">
     <div className="section-title"><h2><HardDrive size={18}/>备份与诊断</h2></div>
     <div className="maintenance-actions">
       <Button icon={ScanLine} onClick={() => void diagnose()} disabled={Boolean(busy)}>诊断工作区</Button>
-      <Button icon={Download} onClick={() => void backup()} disabled={Boolean(busy) || journalBlocked}>完整备份</Button>
+      <Button icon={Download} onClick={() => void backup()} disabled={Boolean(busy) || blocked}>完整备份</Button>
       <Button icon={ArchiveRestore} onClick={onRestore} disabled={Boolean(busy)}>从备份恢复</Button>
-      <Button icon={Copy} onClick={onClone} disabled={Boolean(busy) || journalBlocked}>克隆独立副本</Button>
+      <Button icon={Copy} onClick={onClone} disabled={Boolean(busy) || blocked}>克隆独立副本</Button>
       {journalBlocked && <Button variant="primary" icon={ClipboardCheck} onClick={() => void prepare(null, null)} disabled={Boolean(busy)}>保全现场并预览处置</Button>}
     </div>
     <p className="quiet-note">请先保存要纳入完整备份的正文。编辑草稿单独保留。</p>
@@ -347,15 +363,26 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {report && <div className="diagnostic-results">
       <Status state={report.healthy ? "" : "warning"}>{report.healthy ? "完整性检查通过" : report.issues.length + " 项需要处理"}</Status>
-      <p className="muted">已登记正文 {report.registered_bodies.toLocaleString()} · 待补齐附件资产 {report.pending_assets.toLocaleString()}</p>
+      {!schemaIssue && <p className="muted">已登记正文 {report.registered_bodies.toLocaleString()} · 待补齐附件资产 {report.pending_assets.toLocaleString()}</p>}
       {report.issues.map((issue, index) => <div className="diagnostic-row" key={issue.code + index}>
         <div><strong>{issue.message}</strong>{issue.path && <small>{issue.path}</small>}</div>
-        {!journalBlocked && ["BODY_MISSING", "BODY_HASH_MISMATCH"].includes(issue.code) && issue.record_id && issue.path && !issue.path.startsWith("history/")
+        {issue.code === "WORKSPACE_SCHEMA_INCOMPLETE" && issue.details?.repairable === true &&
+          <Button onClick={() => { setFailure(""); setConfirmSchemaRepair(true); }} disabled={Boolean(busy)}>补齐设置表</Button>}
+        {!blocked && ["BODY_MISSING", "BODY_HASH_MISMATCH"].includes(issue.code) && issue.record_id && issue.path && !issue.path.startsWith("history/")
           && <Button onClick={() => void prepare(issue.record_id, null)} disabled={Boolean(busy)}>从历史修复</Button>}
-        {!journalBlocked && issue.code === "ASSET_FAULT" && typeof issue.details?.expected_sha256 === "string"
+        {!blocked && issue.code === "ASSET_FAULT" && typeof issue.details?.expected_sha256 === "string"
           && <Button onClick={() => void prepare(null, String(issue.details?.expected_sha256))} disabled={Boolean(busy)}>选择恢复文件</Button>}
       </div>)}
     </div>}
+    {confirmSchemaRepair && <Modal title="补齐数据库设置表" onClose={() => { if (!busy) setConfirmSchemaRepair(false); }}>
+      <p>程序会先在工作区的 .workspace 目录保留数据库副本，再补建缺失的设置表。</p>
+      {busy && <p role="status">{busy}</p>}
+      {failure && <p className="form-error" role="alert">{failure}</p>}
+      <div className="modal-actions">
+        <Button onClick={() => setConfirmSchemaRepair(false)} disabled={Boolean(busy)}>取消</Button>
+        <Button variant="primary" onClick={() => void repairSchema()} disabled={Boolean(busy)}>备份并修复</Button>
+      </div>
+    </Modal>}
     {plan && <Modal title="确认工作区修复" wide onClose={() => { if (!busy) setPlan(null); }}>
       <p className="muted">故障现场副本已保存。点确认后，应用将恢复下列文件，并在诊断通过后生成完整备份。</p>
       <dl className="output-result"><dt>故障现场副本</dt><dd>{plan.capture}</dd><dt>修复后备份</dt><dd>{plan.backup}</dd></dl>

@@ -503,6 +503,7 @@ impl Workspace {
         let _guard = self.lock(true)?;
         let mut connection = self.connect(true)?;
         let manifest = self.verify(&connection)?;
+        crate::workspace::require_workspace_tables(&connection)?;
         self.recover_locked(&connection)?;
         let request_hash = digest(&serde_json::to_vec(request)?);
         let replay: Option<(String, String)> = connection.query_row(

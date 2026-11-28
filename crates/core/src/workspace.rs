@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,23 @@ use uuid::Uuid;
 const FORMAT: &str = "research-topic-workspace";
 const SCHEMA_VERSION: u32 = 1;
 pub(crate) const DB_PATH: &str = "data/workspace.sqlite";
+const SETTINGS_TABLE_SQL: &str = include_str!("workspace-settings.sql");
+const REQUIRED_TABLES: &[&str] = &[
+    "workspace_meta",
+    "workspace_settings",
+    "records",
+    "template_versions",
+    "committed_operations",
+    "change_entries",
+    "asset_blobs",
+    "asset_history",
+    "imported_packages",
+    "import_mappings",
+    "reference_identifiers",
+    "research_tasks",
+    "research_task_returns",
+    "recovery_audit",
+];
 const LOCK_PATH: &str = ".workspace/locks/write.lock";
 const DIRECTORIES: &[&str] = &[
     ".workspace",
@@ -84,6 +101,7 @@ impl Workspace {
         let mut connection = workspace.connect(true)?;
         let tx = connection.transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute_batch(SETTINGS_TABLE_SQL)?;
         let manifest = Manifest {
             format: FORMAT.into(),
             workspace_id: Uuid::new_v4(),
@@ -176,6 +194,66 @@ impl Workspace {
         read_info(&connection, &manifest)
     }
 
+    pub fn inspect_identity(&self) -> Result<(Uuid, i64)> {
+        let _lock = self.lock(false)?;
+        let db = self.connect(false)?;
+        let manifest = self.verify(&db)?;
+        let revision = db.query_row(
+            "SELECT revision FROM workspace_meta WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((manifest.workspace_id, revision))
+    }
+
+    pub fn repair_schema(&self, confirmed: bool) -> Result<Value> {
+        if !confirmed {
+            return Err(Error::new(
+                "CONFIRMATION_REQUIRED",
+                "请确认备份数据库并补齐缺失的设置表",
+            ));
+        }
+        let _lock = self.lock(true)?;
+        let mut db = self.connect(true)?;
+        self.verify(&db)?;
+        let missing = missing_workspace_tables(&db)?;
+        if missing.is_empty() {
+            return Ok(json!({"repaired":false,"database_backup":null}));
+        }
+        if missing != ["workspace_settings"] {
+            return Err(incomplete_schema(&missing));
+        }
+        if !crate::journal::active_operations(self)?.is_empty()
+            || !crate::repair::special_operations(self)?.is_empty()
+        {
+            return Err(Error::new(
+                "RECOVERY_REQUIRED",
+                "工作区仍有未完成的事务，请从正常完整备份恢复",
+            ));
+        }
+        if !can_recreate_workspace_settings(&db)? {
+            return Err(Error::new(
+                "WORKSPACE_SETTINGS_RECOVERY_REQUIRED",
+                "缺失的设置表曾保存科研约束或永久清理记录，请从正常完整备份恢复",
+            ));
+        }
+
+        crate::repair::verify_recovery_database(&db)?;
+        let snapshot = tempfile::Builder::new()
+            .prefix("workspace-before-schema-repair-")
+            .suffix(".sqlite")
+            .tempfile_in(self.resolve(".workspace")?)?;
+        crate::backup::database_snapshot(&db, snapshot.path())?;
+        snapshot.as_file().sync_all()?;
+        let (_, backup_path) = snapshot.keep().map_err(|error| error.error)?;
+
+        let tx = db.transaction()?;
+        tx.execute_batch(SETTINGS_TABLE_SQL)?;
+        require_workspace_tables(&tx)?;
+        tx.commit()?;
+        Ok(json!({"repaired":true,"database_backup":backup_path}))
+    }
+
     pub fn templates(&self) -> Result<Vec<Template>> {
         self.read(|connection, _| list_templates(connection))
     }
@@ -233,15 +311,73 @@ impl Workspace {
         {
             let connection = self.connect(false)?;
             let manifest = self.verify(&connection)?;
+            require_workspace_tables(&connection)?;
             return read(&connection, &manifest);
         }
         drop(lock);
         let _lock = self.lock(true)?;
         let connection = self.connect(true)?;
         let manifest = self.verify(&connection)?;
+        require_workspace_tables(&connection)?;
         self.recover_locked(&connection)?;
         read(&connection, &manifest)
     }
+}
+
+pub(crate) fn missing_workspace_tables(db: &Connection) -> Result<Vec<&'static str>> {
+    let mut query =
+        db.prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='table'")?;
+    let tables = query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    Ok(REQUIRED_TABLES
+        .iter()
+        .copied()
+        .filter(|table| !tables.contains(*table))
+        .collect())
+}
+
+pub(crate) fn require_workspace_tables(db: &Connection) -> Result<()> {
+    let missing = missing_workspace_tables(db)?;
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(incomplete_schema(&missing))
+    }
+}
+
+pub(crate) fn incomplete_schema(missing: &[&str]) -> Error {
+    Error::new(
+        "WORKSPACE_SCHEMA_INCOMPLETE",
+        format!(
+            "工作区数据库缺少必要表 {}。请打开设置中的备份与诊断。",
+            missing.join("、")
+        ),
+    )
+    .with_details(json!({"missing_tables":missing,"schema_version":SCHEMA_VERSION}))
+}
+
+pub(crate) fn can_recreate_workspace_settings(db: &Connection) -> Result<bool> {
+    let occupied: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'workspace_settings' COLLATE NOCASE)",
+        [],
+        |row| row.get(0),
+    )?;
+    if occupied {
+        return Ok(false);
+    }
+    // Settings also retain IDs of permanently removed records. Recreating an empty
+    // table is safe only when operation history shows neither kind of settings data.
+    let used: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM committed_operations
+         WHERE json_type(result_json, '$.data.purged_records') IS NOT NULL
+            OR json_extract(result_json, '$.data.purged_history') = 1
+            OR (json_type(result_json, '$.data.goal') = 'text'
+                AND json_type(result_json, '$.data.restrictions') = 'text'))",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(!used)
 }
 
 fn read_info(connection: &Connection, manifest: &Manifest) -> Result<WorkspaceInfo> {
@@ -278,6 +414,14 @@ fn verify_manifest(connection: &Connection, manifest_path: PathBuf) -> Result<Ma
     let manifest: Manifest = serde_json::from_reader(manifest_file)
         .map_err(|_| Error::new("WORKSPACE_CORRUPT", "工作区清单无法解析"))?;
     ensure_manifest_supported(&manifest)?;
+    let meta_present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='workspace_meta' AND type='table')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !meta_present {
+        return Err(incomplete_schema(&["workspace_meta"]));
+    }
     let metadata: (String, u32, String, String) = connection.query_row(
             "SELECT workspace_id, schema_version, name, created_at FROM workspace_meta WHERE singleton = 1",
             [],

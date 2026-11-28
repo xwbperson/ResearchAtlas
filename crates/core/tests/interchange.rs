@@ -21,6 +21,85 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
 }
 
 #[test]
+fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "交换预览").unwrap();
+    let request = ImportRequest {
+        path: fixture("最小方向包示例"),
+        mount_at_root: true,
+        ..Default::default()
+    };
+    assert!(workspace.preview_import(request.clone()).is_ok());
+    let database = workspace.root().join("data/workspace.sqlite");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch("DROP TABLE workspace_settings")
+        .unwrap();
+    let original = std::fs::read(&database).unwrap();
+
+    let error = workspace.preview_import(request.clone()).unwrap_err();
+    assert_eq!(error.code, "WORKSPACE_SCHEMA_INCOMPLETE", "{error}");
+    assert_eq!(
+        error.details["missing_tables"],
+        json!(["workspace_settings"])
+    );
+    let report = workspace.doctor().unwrap();
+    assert!(!report.healthy);
+    assert_eq!(report.issues[0].details["repairable"], true);
+    assert_eq!(
+        workspace.repair_schema(false).unwrap_err().code,
+        "CONFIRMATION_REQUIRED"
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), original);
+
+    let result = workspace.repair_schema(true).unwrap();
+    let backup = result["database_backup"].as_str().unwrap();
+    let before_repair =
+        rusqlite::Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert!(
+        before_repair
+            .prepare("SELECT * FROM workspace_settings")
+            .is_err()
+    );
+    let reopened = Workspace::open(workspace.root()).unwrap();
+    assert_eq!(reopened.info().unwrap().workspace_revision, 0);
+    assert_eq!(reopened.repair_schema(true).unwrap()["repaired"], false);
+    assert!(reopened.doctor().unwrap().healthy);
+    let imported = apply(&reopened, request);
+    assert_eq!(imported["workspace_revision"], 1);
+    assert!(reopened.doctor().unwrap().healthy);
+}
+
+#[test]
+fn missing_workspace_settings_with_saved_values_requires_a_complete_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "已保存设置").unwrap();
+    workspace
+        .save_research_constraints(
+            Uuid::new_v4(),
+            research_core::ResearchConstraints {
+                goal: "保留科研目标".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let database = workspace.root().join("data/workspace.sqlite");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch("DROP TABLE workspace_settings")
+        .unwrap();
+    let original = std::fs::read(&database).unwrap();
+    let report = workspace.doctor().unwrap();
+    assert_eq!(report.issues[0].details["repairable"], false);
+    assert_eq!(
+        workspace.repair_schema(true).unwrap_err().code,
+        "WORKSPACE_SETTINGS_RECOVERY_REQUIRED"
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), original);
+}
+
+#[test]
 fn scoped_history_exports_keep_public_versions_and_exclude_previously_private_bytes() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("源工作区"), "历史选区").unwrap();
