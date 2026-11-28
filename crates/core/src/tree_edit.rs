@@ -15,6 +15,8 @@ pub(crate) struct TreeMoveRequest {
     ids: Vec<Uuid>,
     parent_id: Option<Uuid>,
     anchor: Option<Anchor>,
+    #[serde(default)]
+    unclassified: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -70,7 +72,15 @@ pub(crate) fn plan_tree_move(db: &Connection, request: &TreeMoveRequest) -> Resu
             "分类与方向可以一起移动，具体选题需另选主方向",
         ));
     }
-    if let Some(parent_id) = request.parent_id {
+    let parent_id = if request.unclassified {
+        if request.parent_id.is_some() || request.anchor.is_some() {
+            return Err(Error::new("INVALID_TARGET", "请选择指定位置或未分类"));
+        }
+        crate::organize::existing_unclassified_destination(db, kind)?
+    } else {
+        request.parent_id
+    };
+    if let Some(parent_id) = parent_id {
         let parent = require_record(db, parent_id)?;
         ensure_active(&parent)?;
         if selected.contains(&parent.id) || has_selected_ancestor(db, parent.scope_id, &selected)? {
@@ -84,11 +94,15 @@ pub(crate) fn plan_tree_move(db: &Connection, request: &TreeMoveRequest) -> Resu
         if parent.kind != Kind::Category || parent.role() != role {
             return Err(Error::new("INVALID_PARENT", "目标父级与所选对象类型不相容"));
         }
-    } else if kind == Kind::Topic {
+    } else if kind == Kind::Topic && !request.unclassified {
         return Err(Error::new("INVALID_PARENT", "具体选题需要一个主方向"));
     }
 
-    let mut siblings = siblings(db, kind, request.parent_id)?;
+    let mut siblings = if request.unclassified && parent_id.is_none() {
+        Vec::new()
+    } else {
+        siblings(db, kind, parent_id)?
+    };
     sort_tree_children(&mut siblings);
     let original: Vec<_> = siblings.iter().map(|row| row.id).collect();
     siblings.retain(|row| !selected.contains(&row.id));
@@ -119,7 +133,7 @@ pub(crate) fn plan_tree_move(db: &Connection, request: &TreeMoveRequest) -> Resu
         moved
             .iter()
             .zip(orders)
-            .map(|(row, order)| move_action(row, request.parent_id, order))
+            .map(|(row, order)| move_action(row, parent_id, order, request.unclassified))
             .collect()
     } else {
         final_order
@@ -127,8 +141,10 @@ pub(crate) fn plan_tree_move(db: &Connection, request: &TreeMoveRequest) -> Resu
             .enumerate()
             .filter_map(|(index, row)| {
                 let order = index as i64 * 10;
-                (row.scope_id != request.parent_id || tree_sort_order(row) != order)
-                    .then(|| move_action(row, request.parent_id, order))
+                (request.unclassified && parent_id.is_none()
+                    || row.scope_id != parent_id
+                    || tree_sort_order(row) != order)
+                    .then(|| move_action(row, parent_id, order, request.unclassified))
             })
             .collect()
     };
@@ -221,6 +237,7 @@ fn allocate_order(previous: Option<i64>, next: Option<i64>, count: usize) -> Opt
         .collect()
 }
 
-fn move_action(row: &Record, parent: Option<Uuid>, order: i64) -> Value {
-    json!({"action":"move","id":row.id,"expect_revision":row.revision,"parent_id":parent,"sort_order":order})
+fn move_action(row: &Record, parent: Option<Uuid>, order: i64, unclassified: bool) -> Value {
+    json!({"action":"move","id":row.id,"expect_revision":row.revision,
+        "parent_id":if unclassified { None } else { parent },"sort_order":order,"unclassified":unclassified})
 }

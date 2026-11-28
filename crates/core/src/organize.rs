@@ -27,21 +27,54 @@ pub(crate) fn unclassified_destination(editor: &mut Editor<'_>, kind: Kind) -> R
     }
 }
 
+pub(crate) fn existing_unclassified_destination(
+    db: &Connection,
+    kind: Kind,
+) -> Result<Option<Uuid>> {
+    if !matches!(kind, Kind::Category | Kind::Topic) {
+        return Err(Error::new(
+            "INVALID_TARGET",
+            "未分类只接收分类、方向或具体选题",
+        ));
+    }
+    let Some(root) = find_staging_category(db, "未分类", "branch", None)? else {
+        return Ok(None);
+    };
+    if kind == Kind::Category {
+        return Ok(Some(root.id));
+    }
+    Ok(
+        find_staging_category(db, "待归类选题", "direction", Some(root.id))?
+            .map(|record| record.id),
+    )
+}
+
+fn find_staging_category(
+    db: &Connection,
+    title: &str,
+    role: &str,
+    parent_id: Option<Uuid>,
+) -> Result<Option<Record>> {
+    let existing = find_identity(db, Kind::Category, parent_id, &normalize(title))?;
+    if existing
+        .as_ref()
+        .is_some_and(|record| record.role() != role)
+    {
+        return Err(Error::new(
+            "UNCLASSIFIED_NAME_CONFLICT",
+            format!("「{title}」已有同名节点且类型不匹配，请先改名或移动"),
+        ));
+    }
+    Ok(existing)
+}
+
 fn staging_category(
     editor: &mut Editor<'_>,
     title: &str,
     role: &str,
     parent_id: Option<Uuid>,
 ) -> Result<Uuid> {
-    if let Some(mut existing) =
-        find_identity(editor.db, Kind::Category, parent_id, &normalize(title))?
-    {
-        if existing.role() != role {
-            return Err(Error::new(
-                "UNCLASSIFIED_NAME_CONFLICT",
-                format!("「{title}」已有同名节点且类型不匹配，请先改名或移动"),
-            ));
-        }
+    if let Some(mut existing) = find_staging_category(editor.db, title, role, parent_id)? {
         if existing.archived_at.is_some() {
             existing.archived_at = None;
             existing = editor.save(existing, false)?;

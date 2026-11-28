@@ -42,16 +42,24 @@ export function TreeMoveDialog({token, items, tree, initial, onClose, onChanged}
   const topics = roots[0]?.kind === "topic";
   const mixed = roots.some(item => item.kind !== roots[0]?.kind);
   const selected = new Set(roots.map(item => item.id));
+  const stagingRoot = tree.find(({record}) => isUnclassifiedRoot(record))?.record;
+  const initialParent = initial ? initial.parent_id
+    : roots.every(item=>item.scope_id===roots[0]?.scope_id) ? (roots[0]?.scope_id ?? null) : null;
   const parents = tree.filter(({record}) => record.kind === "category" &&
     record.fields.role === (topics ? "direction" : "branch") &&
+    (record.id===initialParent || (topics
+      ? !(record.scope_id===stagingRoot?.id && label(record).trim().normalize("NFKC")==="待归类选题")
+      : !isUnclassifiedRoot(record))) &&
     !selected.has(record.id) && !ancestorIds(record.id,known).some(id => selected.has(id)));
   const [destination,setDestination] = useState<TreeDestination>(initial ?? {
-    parent_id:roots.every(item=>item.scope_id===roots[0]?.scope_id) ? (roots[0]?.scope_id ?? null) : null,
+    parent_id:initialParent,
   });
   const [busy,setBusy] = useState(false);
   const [failure,setFailure] = useState("");
   const anchor = destination.anchor && known.get(destination.anchor.id);
-  const move = {...destination, ids:items.map(item => item.id)};
+  const move = destination.parent_id===UNCLASSIFIED_PARENT
+    ? {ids:items.map(item=>item.id),parent_id:null,unclassified:true}
+    : {...destination,ids:items.map(item=>item.id)};
 
   async function apply() {
     if (busy||mixed||!roots.length||(topics&&!destination.parent_id)) return;
@@ -69,6 +77,7 @@ export function TreeMoveDialog({token, items, tree, initial, onClose, onChanged}
       : <label>{topics ? "目标主方向" : "目标上级分类"}<select value={destination.parent_id ?? ""} disabled={busy}
         onChange={event=>{setDestination({parent_id:event.target.value||null});setFailure("");}}>
         <option value="">{topics ? "请选择主方向" : "工作区根目录"}</option>
+        <option value={UNCLASSIFIED_PARENT}>未分类</option>
         {parents.map(({record,depth})=><option key={record.id} value={record.id}>{`　`.repeat(Math.min(depth,7))}{label(record)}</option>)}
       </select></label>}
     {anchor && <p className="muted">放在 {label(anchor)} {destination.anchor?.side === "before" ? "之前" : "之后"}</p>}

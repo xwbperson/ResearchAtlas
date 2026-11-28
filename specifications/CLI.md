@@ -64,7 +64,7 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 导出 AI 增量更新底稿时，在 `export preview` 或 `export package` 的 JSON 请求中设置 `scope.update_bodies: true`，并在 `scope.roots` 写入所选板块、科研资源或自定义提示词的 UUID。包支持 `zip` 和 `directory`。个人板块需要显式设置 `scope.personal: true`。预览返回 `update_targets`，包内 `README.md` 说明如何引用修改后的正文并导回原工作区。
 
-分类树批量移动先用 `category tree-move-preview --input`，在 JSON 的 `move` 中提供 `ids` 和 `parent_id`。如需指定顺序，可加 `anchor`，其中 `id` 为目标父级的同级参照，`side` 为 `before` 或 `after`。确认时用 `category tree-move-apply --input` 提交同一个 `move`，并传入预览返回的 `plan` 及 `expect_workspace_revision`。
+分类树批量移动先用 `category tree-move-preview --input`，在 JSON 的 `move` 中提供 `ids` 和 `parent_id`。如需指定顺序，可加 `anchor`，其中 `id` 为目标父级的同级参照，`side` 为 `before` 或 `after`。移入未分类时使用 `unclassified: true`，`parent_id` 为 null 且不提供 `anchor`。分类或方向会进入“未分类”，具体选题会进入其下的“待归类选题”。确认时用 `category tree-move-apply --input` 提交同一个 `move`，并传入预览返回的 `plan` 及 `expect_workspace_revision`。
 
 回收站恢复可用 `batch preview` 提交 `action: "restore"`、对象 ID、当前 `expect_revision` 及可选 `descendants`。默认使用原位置。传入 `parent_id` 可指定合法新上级，传入 `to_root: true` 可恢复分类或方向到工作区根目录，也可恢复附件文件夹到所属对象的附件根目录。确定选区后用 `batch apply` 传入预览返回的 `expect_workspace_revision`。
 

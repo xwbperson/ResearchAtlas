@@ -173,3 +173,111 @@ fn batch_tree_move_keeps_ids_and_reorders_visible_and_archived_siblings_atomical
         "NO_CHANGES"
     );
 }
+
+#[test]
+fn tree_move_can_place_nodes_in_unclassified_before_it_exists() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("项目"), "未分类移动").unwrap();
+    let [parent, branch, nested, direction, topic, other_topic] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    change(
+        &workspace,
+        vec![
+            category(parent, "原分类", "branch", None),
+            category(branch, "保留的子分类", "branch", Some(parent)),
+            category(nested, "子方向", "direction", Some(branch)),
+            category(direction, "原方向", "direction", Some(parent)),
+            json!({"action":"create","kind":"topic","id":topic,
+                "fields":{"title":"选题一","direction_id":direction}}),
+            json!({"action":"create","kind":"topic","id":other_topic,
+                "fields":{"title":"选题二","direction_id":direction}}),
+        ],
+    );
+    let section = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    change(
+        &workspace,
+        vec![
+            json!({"action":"update","id":section.id,"expect_revision":section.revision,
+            "expect_body_hash":section.body_hash,"body":"保留的正文"}),
+        ],
+    );
+    let move_branch = json!({"ids":[branch,nested],"parent_id":null,"unclassified":true});
+    let preview = dispatch(
+        &workspace,
+        "category tree-move-preview",
+        json!({"move":move_branch}),
+    )
+    .unwrap();
+    assert_eq!(preview["inherited_count"], 1);
+    assert!(
+        workspace
+            .tree(TreeQuery::default())
+            .unwrap()
+            .iter()
+            .all(|entry| entry.record.title() != "未分类")
+    );
+
+    let operation = Uuid::new_v4();
+    let apply = || {
+        dispatch(
+            &workspace,
+            "category tree-move-apply",
+            json!({"move":move_branch,
+        "plan":preview["plan"],"expect_workspace_revision":preview["workspace_revision"],"operation_id":operation}),
+        )
+    };
+    let result = apply().unwrap();
+    assert_eq!(apply().unwrap(), result);
+    let staging_root = workspace.record(branch).unwrap().scope_id.unwrap();
+    assert_eq!(workspace.record(staging_root).unwrap().title(), "未分类");
+    assert_eq!(workspace.record(nested).unwrap().scope_id, Some(branch));
+
+    let move_topics = json!({"ids":[topic,other_topic],"parent_id":null,"unclassified":true});
+    let preview = dispatch(
+        &workspace,
+        "category tree-move-preview",
+        json!({"move":move_topics}),
+    )
+    .unwrap();
+    dispatch(
+        &workspace,
+        "category tree-move-apply",
+        json!({"move":move_topics,
+        "plan":preview["plan"],"expect_workspace_revision":preview["workspace_revision"]}),
+    )
+    .unwrap();
+    let staging_direction = workspace.record(topic).unwrap().scope_id.unwrap();
+    assert_eq!(
+        workspace.record(staging_direction).unwrap().title(),
+        "待归类选题"
+    );
+    assert_eq!(
+        workspace.record(staging_direction).unwrap().scope_id,
+        Some(staging_root)
+    );
+    assert_eq!(
+        workspace.record(other_topic).unwrap().scope_id,
+        Some(staging_direction)
+    );
+    assert_eq!(
+        workspace.markdown(section.id).unwrap().body.as_deref(),
+        Some("保留的正文")
+    );
+
+    let invalid = json!({"ids":[staging_root],"parent_id":null,"unclassified":true});
+    let preview = dispatch(
+        &workspace,
+        "category tree-move-preview",
+        json!({"move":invalid}),
+    );
+    assert_eq!(preview.unwrap_err().code, "INVALID_PARENT");
+    assert!(workspace.doctor().unwrap().healthy);
+}

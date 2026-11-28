@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, 
 import { ChevronDown, ChevronRight, FileText, Folder, Inbox, Plus, Target } from "lucide-react";
 import { label, type Item, type TreeEntry } from "./api";
 import { Button } from "./components";
-import { ancestorIds, isUnclassifiedRoot, moveRoots, type TreeDestination } from "./TreeOperations";
+import { ancestorIds, isUnclassifiedRoot, moveRoots, UNCLASSIFIED_PARENT, type TreeDestination } from "./TreeOperations";
 
 const treeMime = "application/x-researchatlas-node";
 const minWidth = 170;
@@ -171,13 +171,22 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
     if(movingIds.has(target.id) || ancestorIds(target.id,known).some(id=>movingIds.has(id)))return null;
     const roots=moveRoots(moving,known);
     const kind=roots[0]?.kind;
-    if(roots.some(item=>item.kind!==kind))return null;
+    if(!kind||roots.some(item=>item.kind!==kind))return null;
+    if(target===unclassified)return {id:target.id,placement:"inside"};
     const {top,height}=event.currentTarget.getBoundingClientRect();
     const ratio=(event.clientY-top)/height;
     const inside=target.kind==="category" && target.fields.role===(kind==="topic"?"direction":"branch");
     if(inside&&ratio>=0.25&&ratio<=0.75)return {id:target.id,placement:"inside"};
-    if(target===unclassified||target.kind!==kind)return null;
+    if(target.kind!==kind)return null;
     return {id:target.id,placement:ratio<0.5?"before":"after"};
+  }
+
+  function acceptsUnclassified(event:DragEvent<HTMLDivElement>) {
+    const moving=drag.current;
+    if(!moving?.length || !event.dataTransfer.types.includes(treeMime) || normalized)return false;
+    const roots=moveRoots(moving,known);
+    const kind=roots[0]?.kind;
+    return kind!==undefined && roots.every(item=>item.kind===kind);
   }
 
   const menuItem = menu && known.get(menu.id);
@@ -193,7 +202,24 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
       <Button onClick={()=>onMove(checkedRows)} disabled={!checkedRows.length}>批量移动</Button>
     </div>}
     <div className="tree-list">
-      {!unclassified&&<div className="tree-row tree-unclassified" style={{paddingInlineStart:4}}>
+      {!unclassified&&<div className="tree-row tree-unclassified" style={{paddingInlineStart:4}}
+        data-drop={drop?.id===UNCLASSIFIED_PARENT?"inside":undefined}
+        onDragOver={event=>{
+          if(!acceptsUnclassified(event))return;
+          event.preventDefault();event.dataTransfer.dropEffect="move";
+          setDrop(previous=>previous?.id===UNCLASSIFIED_PARENT?previous:{id:UNCLASSIFIED_PARENT,placement:"inside"});
+        }}
+        onDragLeave={event=>{
+          const next=event.relatedTarget;
+          if(!(next instanceof Node)||!event.currentTarget.contains(next))setDrop(null);
+        }}
+        onDrop={event=>{
+          const allowed=acceptsUnclassified(event);
+          const source=drag.current;
+          drag.current=null;setDrop(null);
+          if(!allowed||!source)return;
+          event.preventDefault();onMove(source,{parent_id:UNCLASSIFIED_PARENT});
+        }}>
         <button type="button" className="tree-node tree-empty-unclassified" aria-expanded={showEmptyUnclassified}
           onClick={()=>setShowEmptyUnclassified(open=>!open)}>
           {showEmptyUnclassified?<ChevronDown size={14}/>:<ChevronRight size={14}/>}<Inbox size={16}/><span>未分类</span>
@@ -228,7 +254,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
             drag.current=null;setDrop(null);
             if(!target||!source)return;
             event.preventDefault();
-            onMove(source,target.placement==="inside"?{parent_id:target.id}
+            onMove(source,target.placement==="inside"?{parent_id:target.id===unclassified?.id?UNCLASSIFIED_PARENT:target.id}
               :{parent_id:record.scope_id,anchor:{id:target.id,side:target.placement}});
           }}>
           {count>0&&!normalized ? <button type="button" className="tree-toggle" aria-label={open?"折叠下级":"展开下级"}
