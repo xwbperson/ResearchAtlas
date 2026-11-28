@@ -70,6 +70,8 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "参考文献",
         &[
             "list",
+            "catalogue",
+            "connections",
             "get",
             "add",
             "update",

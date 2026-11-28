@@ -199,6 +199,8 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                 .ok_or_else(|| Error::new("INVALID_INPUT", "请提供待匹配的文献字段"))?;
             workspace.read(|db, _| Ok(json!(crate::records::matching_reference(db, fields)?)))
         }
+        ("reference", "catalogue") => workspace.reference_catalogue(decode(payload)?),
+        ("reference", "connections") => workspace.reference_connections(decode(payload)?),
         ("reference", "bibliography-preview" | "bibliography-import" | "bibliography-export") => {
             let path = payload
                 .get("path")

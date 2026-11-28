@@ -11,7 +11,7 @@
 | 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create |
 | 正文 | section list、section get、section set-content |
 | 搜索 | search query |
-| 文献和科研资源 | reference add、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
+| 文献和科研资源 | reference add、reference catalogue、reference connections、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
 | 评分 | evaluation add、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
 | 调研提示词和任务 | prompt render、task create、task export、task list |
@@ -72,7 +72,9 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 `evaluation rank-changes` 使用 JSON 中的 `ids` 指定同层级研究对象。可用 `baseline` 选择返回的评分变更批次修订号，默认比较最近一次变更前与当前的名次。若需与比较页面保持同一数据状态，用 `expect_workspace_revision` 传入 `evaluation compare` 返回的工作区修订号。
 
-用 `reference bibliography-preview --path 文献.bib` 或 `--path 文献.ris` 预览。提交时给 `reference bibliography-import --input` 传入含 `path` 和预览返回的 `plan` 的 JSON，可加 `operation_id` 用于重试。`reference bibliography-export --path 文献.ris` 按扩展名选择格式，默认导出活动文献。也可用 JSON 的 `ids` 指定文献 UUID，或使用 `--include-archived` 纳入归档文献。
+用 `reference bibliography-preview --path 文献.bib` 或 `--path 文献.ris` 预览。提交时给 `reference bibliography-import --input` 传入含 `path` 和预览返回的 `plan` 的 JSON，可加 `operation_id` 用于重试。`reference bibliography-export` 按 `--path` 扩展名导出 BibTeX、RIS 或 CSV 清单，默认导出活动文献。也可用 JSON 的 `ids` 指定文献 UUID，或使用 `--include-archived` 纳入归档文献。
+
+`reference catalogue` 在分页前应用 `query`、`type`、`year`、`reading_status`、`verification_status`、`owner_id` 及 `include_archived` 筛选。所有者筛选针对直接关联。`reference connections --id <文献 UUID>` 返回每处关联的真实所有者、路径及独立证据数。两个查询均可传入 `cursor` 继续读取。
 
 工作区完整备份保留身份和调研任务。恢复完整备份时指定新位置。选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
 

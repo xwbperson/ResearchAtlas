@@ -1629,7 +1629,7 @@ fn csv_report(data: &ExportData) -> Result<String> {
     Ok(text)
 }
 
-fn csv_cell(text: &str) -> String {
+pub(crate) fn csv_cell(text: &str) -> String {
     let dangerous =
         text.starts_with(['\t', '\r', '\n']) || text.trim_start().starts_with(['=', '+', '-', '@']);
     format!(

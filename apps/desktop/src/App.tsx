@@ -282,7 +282,7 @@ export function App() {
           onSelect={item => void openItem(item)} onVisit={rememberVisit} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token} workspaceId={workspace.info.workspace_id}
           group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree}
-          onVisit={rememberVisit} onChanged={changed} onError={report}/>}
+          onVisit={rememberVisit} onOpenItem={item=>void openItem(item)} onChanged={changed} onError={report}/>}
         {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} epoch={epoch} onSelect={item => void openItem(item)} />}
         {screen === "map" && <ResearchMap token={workspace.token} workspaceId={workspace.info.workspace_id} tree={tree} onSelect={item => void openItem(item)} />}

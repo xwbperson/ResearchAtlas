@@ -1,0 +1,202 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, BookOpen, Link2 } from "lucide-react";
+import { errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
+import { Button, Empty, Modal } from "./components";
+import { ReferenceView } from "./Materials";
+
+export const REFERENCE_TYPES = {
+  article: "期刊论文", conference: "会议论文", book: "书籍", preprint: "预印本", standard: "标准",
+  thesis: "学位论文", report: "报告", other: "其他",
+} as const;
+export const READING_STATUS = {unread:"未读", reading:"阅读中", read:"已读"} as const;
+export const VERIFICATION_STATUS = {unverified:"待核验", partially_verified:"部分核验", verified:"已核验"} as const;
+
+export interface ReferenceFilters {
+  type: string;
+  year: string;
+  reading_status: string;
+  verification_status: string;
+  owner_id: string;
+  include_archived: boolean;
+}
+
+export const DEFAULT_REFERENCE_FILTERS: ReferenceFilters = {
+  type:"", year:"", reading_status:"", verification_status:"", owner_id:"", include_archived:false,
+};
+
+export function referenceList(token:string, query:string, filters:ReferenceFilters, cursor:string|null) {
+  return request<List<Item>>(token,"reference catalogue",{
+    query, type:filters.type||null, year:filters.year?Number(filters.year):null,
+    reading_status:filters.reading_status||null, verification_status:filters.verification_status||null,
+    owner_id:filters.owner_id||null, include_archived:filters.include_archived, cursor, limit:40,
+  });
+}
+
+const COLUMNS = [
+  ["authors","作者"],["year","年份"],["type","类型"],["venue","刊物或会议"],["doi","DOI"],
+  ["reading_status","阅读状态"],["verification_status","核验状态"],["updated","更新时间"],
+] as const;
+
+export function referenceType(record:Item) {
+  return REFERENCE_TYPES[field(record,"type") as keyof typeof REFERENCE_TYPES] ?? "其他";
+}
+
+function columnValue(record: Item, key: typeof COLUMNS[number][0]) {
+  if (key==="authors") return words(record,"authors").join("、") || "—";
+  if (key==="year") return String(record.fields.year??"—");
+  if (key==="type") return referenceType(record);
+  if (key==="reading_status") return READING_STATUS[field(record,key) as keyof typeof READING_STATUS] ?? READING_STATUS.unread;
+  if (key==="verification_status") return VERIFICATION_STATUS[field(record,key) as keyof typeof VERIFICATION_STATUS] ?? VERIFICATION_STATUS.unverified;
+  if (key==="updated") return new Date(record.updated_at).toLocaleDateString();
+  return field(record,key)||"—";
+}
+
+export function ReferenceList({rows, active, tree, filters, table, selected, onFilters, onTable, onSelect, onCheck}: {
+  rows:Item[]|null; active:Item|null; tree:TreeEntry[]; filters:ReferenceFilters; table:boolean; selected:ReadonlySet<string>;
+  onFilters:(filters:ReferenceFilters)=>void; onTable:(table:boolean)=>void; onSelect:(record:Item)=>void;
+  onCheck:(record:Item,checked:boolean)=>void;
+}) {
+  const [columns,setColumns]=useState<ReadonlySet<string>>(()=>new Set(["authors","year","type","doi","reading_status","verification_status"]));
+  const shown=COLUMNS.filter(([key])=>columns.has(key));
+  const choices=([
+    ["type","类型",REFERENCE_TYPES],["reading_status","阅读状态",READING_STATUS],
+    ["verification_status","核验状态",VERIFICATION_STATUS],
+  ] as const);
+  const checkbox=(record:Item)=><input type="checkbox" aria-label={"选择 "+label(record)} checked={selected.has(record.id)}
+    onChange={event=>onCheck(record,event.target.checked)}/>;
+
+  return <>
+    <div className="evaluation-controls">
+      {choices.map(([key,title,options])=><label key={key} className="toolbar-label">{title}<select value={filters[key]}
+        onChange={event=>onFilters({...filters,[key]:event.target.value})}>
+        <option value="">全部</option>{Object.entries(options).map(([id,text])=><option key={id} value={id}>{text}</option>)}
+      </select></label>)}
+      <label className="toolbar-label">发表年份<input className="reference-year" type="number" min={1} max={9999}
+        value={filters.year} onChange={event=>onFilters({...filters,year:event.target.value})}/></label>
+      <label className="toolbar-label">直接关联到<select value={filters.owner_id}
+        onChange={event=>onFilters({...filters,owner_id:event.target.value})}>
+        <option value="">全部对象</option>
+        {tree.map(({record,depth})=><option key={record.id} value={record.id}>{"　".repeat(Math.min(7,depth))}{label(record)}</option>)}
+      </select></label>
+      <label className="check-field"><input type="checkbox" checked={filters.include_archived}
+        onChange={event=>onFilters({...filters,include_archived:event.target.checked})}/>包含归档</label>
+    </div>
+    <div className="evaluation-controls">
+      <div className="segmented" role="group" aria-label="文献列表布局">
+        <button type="button" aria-pressed={!table} onClick={()=>onTable(false)}>列表</button>
+        <button type="button" aria-pressed={table} onClick={()=>onTable(true)}>表格</button>
+      </div>
+      {table&&<details className="research-columns"><summary>显示列</summary>
+        <div className="evaluation-controls">{COLUMNS.map(([key,title])=><label key={key}>
+          <input type="checkbox" checked={columns.has(key)} onChange={event=>{
+            const checked=event.target.checked;
+            setColumns(previous=>new Set(checked?[...previous,key]:[...previous].filter(value=>value!==key)));
+          }}/>{title}</label>)}</div>
+      </details>}
+    </div>
+    {!!rows?.length&&(table?<div className="compare-table reference-list-scroll"><table className="data-table reference-table">
+      <thead><tr><th>选择</th><th>题名</th>{shown.map(([key,title])=><th key={key}>{title}</th>)}</tr></thead>
+      <tbody>{rows.map(record=><tr key={record.id} aria-selected={active?.id===record.id}>
+        <td>{checkbox(record)}</td>
+        <td><button type="button" onClick={()=>onSelect(record)}>{label(record)}</button>{record.archived_at&&<small>已归档</small>}</td>
+        {shown.map(([key])=><td key={key}>{columnValue(record,key)}</td>)}
+      </tr>)}</tbody>
+    </table></div>:<div className="reference-list-scroll">
+      {rows.map(record=><div className={"reference-compact-row"+(active?.id===record.id?" selected":"")} key={record.id}>
+        {checkbox(record)}<button className="recent-row" onClick={()=>onSelect(record)} type="button">
+          <BookOpen size={17}/><span><strong>{label(record)}</strong><small>
+            {[record.archived_at&&"已归档",record.fields.year,columnValue(record,"verification_status"),field(record,"doi")].filter(Boolean).join(" · ")}
+          </small></span><ArrowRight size={15}/>
+        </button>
+      </div>)}
+    </div>)}
+  </>;
+}
+
+interface Connection {link:Item;owner:Item;path:string[];evidence_count:number}
+
+export function ReferenceConnections({token,reference,epoch,onOpen,onChanged}: {
+  token:string;reference:Item;epoch:number;onOpen:(owner:Item)=>void;onChanged:()=>void;
+}) {
+  const [page,setPage]=useState<List<Connection>|null>(null);
+  const [pages,setPages]=useState<(string|null)[]>([null]);
+  const [failure,setFailure]=useState("");
+  const [attempt,setAttempt]=useState(0);
+  const [active,setActive]=useState<Connection|null>(null);
+  const cursor=pages.at(-1)??null;
+  useEffect(()=>{
+    let live=true;
+    setPage(null); setFailure("");
+    void request<List<Connection>>(token,"reference connections",{id:reference.id,cursor,limit:30})
+      .then(result=>{if(live)setPage(result);})
+      .catch(error=>{if(live)setFailure(errorText(error));});
+    return()=>{live=false;};
+  },[token,reference.id,cursor,epoch,attempt]);
+
+  return <section aria-label="文献关联对象">
+    {!page&&!failure&&<p className="muted" role="status">正在读取关联</p>}
+    {failure&&<div className="inline-alert" role="alert"><p>{failure}</p><Button onClick={()=>setAttempt(value=>value+1)}>重试</Button></div>}
+    {page?.items.length===0&&<Empty icon={Link2} title={cursor?"此页没有关联":"尚未关联科研对象"}/>}
+    {page?.items.map(row=><div className="record-row static" key={row.link.id}>
+      <button type="button" className="record-detail-button" onClick={()=>onOpen(row.owner)}>{row.path.join(" / ")}</button>
+      <small>{itemType(row.owner)}{row.owner.archived_at||row.link.archived_at?" · 已归档":""}</small>
+      <Button onClick={()=>setActive(row)}>证据与关联 · {row.evidence_count}</Button>
+    </div>)}
+    {page&&(pages.length>1||page.next_cursor)&&<div className="evaluation-controls">
+      <Button disabled={pages.length===1} onClick={()=>setPages(pages.slice(0,-1))}>上一页</Button>
+      <Button disabled={!page.next_cursor} onClick={()=>setPages([...pages,page.next_cursor])}>下一页</Button>
+    </div>}
+    {active&&<ReferenceView token={token} item={reference} link={active.link} ownerPath={active.path}
+      onClose={()=>setActive(null)} onChanged={onChanged}/>}
+  </section>;
+}
+
+export function LinkReferences({token,tree,items,onClose,onSaved}: {
+  token:string;tree:TreeEntry[];items:Item[];onClose:()=>void;onSaved:(message:string)=>void;
+}) {
+  const [ownerId,setOwnerId]=useState("");
+  const [search,setSearch]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState("");
+  const submitting=useRef(false);
+  const byId=new Map(tree.map(({record})=>[record.id,record]));
+  const term=search.trim().normalize("NFKC").toLocaleLowerCase();
+  const candidates=tree.filter(({record})=>!record.archived_at&&(record.id===ownerId||
+    label(record).normalize("NFKC").toLocaleLowerCase().includes(term)));
+
+  async function link() {
+    const owner=byId.get(ownerId);
+    if(!owner||submitting.current)return;
+    submitting.current=true;setBusy(true);setFailure("");
+    try {
+      const {workspace_revision}=await request<Info>(token,"workspace info");
+      const linked=new Set<string>();
+      let cursor:string|null=null;
+      do {
+        const page:List<Item>=await request(token,"relation list",{scope_id:owner.id,cursor,include_archived:true,limit:200});
+        for(const record of page.items) if(field(record,"relation_type")==="reference_link") linked.add(field(record,"to_id"));
+        cursor=page.next_cursor;
+      } while(cursor);
+      const operations=items.filter(reference=>!linked.has(reference.id)).map(reference=>({
+        action:"create",kind:"relation",fields:{relation_type:"reference_link",
+          from_id:owner.id,from_type:owner.kind,to_id:reference.id,to_type:"reference"},
+      }));
+      if(operations.length)await request(token,"batch apply",{expect_workspace_revision:workspace_revision,operations});
+      onSaved("新增 "+operations.length+" 条关联 · 已有关联 "+(items.length-operations.length)+" 条");
+    } catch(error){setFailure(errorText(error));}
+    finally{submitting.current=false;setBusy(false);}
+  }
+
+  return <Modal title="关联文献到科研对象" onClose={()=>{if(!busy)onClose();}}>
+    <p className="muted">已选 {items.length} 篇文献</p>
+    <label>查找对象<input type="search" value={search} disabled={busy} onChange={event=>setSearch(event.target.value)} autoFocus/></label>
+    <label>关联到<select value={ownerId} disabled={busy} onChange={event=>setOwnerId(event.target.value)}>
+      <option value="">请选择分类、方向或选题</option>
+      {candidates.map(({record,depth})=><option key={record.id} value={record.id}>{"　".repeat(Math.min(depth,7))}{label(record)}</option>)}
+    </select></label>
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    <div className="modal-actions"><Button disabled={busy} onClick={onClose}>取消</Button>
+      <Button variant="primary" icon={Link2} disabled={busy||!ownerId} onClick={()=>void link()}>{busy?"正在保存关联":"关联"}</Button>
+    </div>
+  </Modal>;
+}

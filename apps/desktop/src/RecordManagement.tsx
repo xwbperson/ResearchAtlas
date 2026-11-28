@@ -57,7 +57,8 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
       {([
         ["move","移动",FolderTree],["convert","转换角色",ArrowLeftRight],
         ["archive",item.archived_at?"取消归档":"归档",Archive],["delete","移到回收站",Trash2],
-      ] as const).filter(([value])=>value!=="convert"||item.kind==="category").map(([value,title,Icon])=>
+      ] as const).filter(([value])=>value==="move"?item.kind==="category"||item.kind==="topic":
+        value!=="convert"||item.kind==="category").map(([value,title,Icon])=>
         <button type="button" key={value} aria-pressed={mode===value} onClick={()=>{setMode(value);invalidate();}}>
           <Icon size={15}/>{title}
         </button>)}
@@ -74,7 +75,8 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
       {!branch&&<label>{directTopics?"承接直属选题的新方向":"用于承接可恢复选题的新方向（可选）"}
         <input value={newDirection} onChange={event=>{setNewDirection(event.target.value);invalidate();}}/></label>}
     </>}
-    {mode==="delete"&&<p className="quiet-note">此操作会把主树子项一并移到回收站。</p>}
+    {mode==="delete"&&<p className="quiet-note">{item.kind==="reference"
+      ?"预览将列出随文献移到回收站的阅读笔记、关联和证据。":"此操作会把主树子项一并移到回收站。"}</p>}
     {mode==="archive"&&<p className="quiet-note">{item.archived_at?"取消归档后，对象会重新出现在默认列表。":"归档项目可通过筛选查看。"}</p>}
     {preview&&<Changes items={preview.changes}/>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}

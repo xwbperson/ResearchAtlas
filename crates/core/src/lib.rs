@@ -27,6 +27,7 @@ mod paths;
 mod prompts;
 mod queries;
 mod records;
+mod reference_catalogue;
 mod repair;
 mod report_html;
 mod research_overview;

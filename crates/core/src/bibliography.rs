@@ -27,6 +27,7 @@ const MAX_RECORDS: usize = 10_000;
 pub enum BibliographyFormat {
     Bibtex,
     Ris,
+    Csv,
 }
 
 impl BibliographyFormat {
@@ -39,7 +40,11 @@ impl BibliographyFormat {
         {
             Some("bib") => Ok(Self::Bibtex),
             Some("ris") => Ok(Self::Ris),
-            _ => Err(Error::new("INVALID_INPUT", "请选择 .bib 或 .ris 文献文件")),
+            Some("csv") => Ok(Self::Csv),
+            _ => Err(Error::new(
+                "INVALID_INPUT",
+                "请选择 .bib、.ris 或 .csv 文献文件",
+            )),
         }
     }
 
@@ -47,6 +52,7 @@ impl BibliographyFormat {
         match self {
             Self::Bibtex => "bibtex",
             Self::Ris => "ris",
+            Self::Csv => "csv",
         }
     }
 }
@@ -104,10 +110,14 @@ impl Workspace {
             }
             rows.sort_by_cached_key(|row| (normalize(row.title()), row.id));
             let mut document = String::new();
+            if format == BibliographyFormat::Csv {
+                document.push_str("\u{feff}id,title,type,authors,year,venue,publisher,doi,identifiers,url,abstract,keywords,tags,reading_status,verification_status,source,source_note\r\n");
+            }
             for row in &rows {
                 match format {
                     BibliographyFormat::Bibtex => write_bibtex(&mut document, row)?,
                     BibliographyFormat::Ris => write_ris(&mut document, row),
+                    BibliographyFormat::Csv => write_csv(&mut document, row),
                 }
             }
             let entry = BundleEntry::bytes("bibliography", document.into_bytes());
@@ -127,6 +137,12 @@ fn import_request(path: &Path) -> ImportRequest {
 
 fn read_bibliography(path: &Path) -> Result<Package> {
     let format = BibliographyFormat::for_path(path)?;
+    if format == BibliographyFormat::Csv {
+        return Err(Error::new(
+            "INVALID_INPUT",
+            "文献导入支持 .bib 或 .ris 文件",
+        ));
+    }
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() || is_reparse_point(&metadata) {
         return Err(Error::new("UNSAFE_PATH", "请选择普通文献文件"));
@@ -147,6 +163,7 @@ fn read_bibliography(path: &Path) -> Result<Package> {
     let fields = match format {
         BibliographyFormat::Bibtex => parse_bibtex(contents)?,
         BibliographyFormat::Ris => parse_ris(contents)?,
+        BibliographyFormat::Csv => unreachable!("CSV 文献清单仅供导出"),
     };
     if fields.is_empty() {
         return Err(format_error("文件中没有可导入的文献"));
@@ -158,6 +175,49 @@ fn read_bibliography(path: &Path) -> Result<Package> {
         ));
     }
     Package::from_bibliography(format.code(), digest(&bytes), bytes.len() as u64, fields)
+}
+
+fn write_csv(document: &mut String, record: &Record) {
+    let mut columns = vec![record.id.to_string()];
+    for field in [
+        "title",
+        "type",
+        "authors",
+        "year",
+        "venue",
+        "publisher",
+        "doi",
+        "identifiers",
+        "url",
+        "abstract",
+        "keywords",
+        "tags",
+        "reading_status",
+        "verification_status",
+        "source",
+        "source_note",
+    ] {
+        let value = &record.fields[field];
+        columns.push(match (field, value) {
+            ("source", _) => record.source.clone(),
+            (_, Value::Null) => String::new(),
+            (_, Value::String(value)) => value.clone(),
+            ("authors" | "keywords" | "tags", Value::Array(values)) => values
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" | "),
+            _ => value.to_string(),
+        });
+    }
+    document.push_str(
+        &columns
+            .iter()
+            .map(|value| crate::export::csv_cell(value))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    document.push_str("\r\n");
 }
 
 fn format_error(message: impl Into<String>) -> Error {

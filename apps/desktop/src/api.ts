@@ -137,7 +137,7 @@ export function chooseMarkdown(token: string) { return invoke<string | null>("ch
 export function chooseImport(token: string, directory: boolean) {
   return invoke<{ ticket: string; name: string } | null>("choose_import", { token, directory });
 }
-export type BibliographyFormat = "bibtex" | "ris";
+export type BibliographyFormat = "bibtex" | "ris" | "csv";
 export function chooseBibliography(token: string) {
   return invoke<{ticket: string; name: string} | null>("choose_bibliography", {token});
 }

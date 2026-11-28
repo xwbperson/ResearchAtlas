@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Plus, RefreshCw, Search, Sparkles, Target, Upload } from "lucide-react";
+import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Link2, Plus, RefreshCw, Search, Sparkles, Target, Upload } from "lucide-react";
 import { decisionStatus, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
@@ -8,7 +8,7 @@ import { ExportDialog, ResearchPreferences, WorkspaceMaintenance } from "./Works
 import { PromptPreview, TaskHistory } from "./ResearchActions";
 import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations, type EvaluationFilters } from "./evaluationFilters";
-import { TrashDialog } from "./RecordManagement";
+import { RecordHistory, RecordManagement, TrashDialog } from "./RecordManagement";
 import { AttachmentReclaimDialog } from "./AttachmentTools";
 import { EditTemplateVersion } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
@@ -18,6 +18,8 @@ import { InterfaceSettings } from "./InterfacePreferences";
 import { About } from "./About";
 import { ReferenceForm } from "./MaterialPicker";
 import { ImportDialog } from "./ImportDialog";
+import { DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceType,
+  REFERENCE_TYPES, READING_STATUS, VERIFICATION_STATUS, type ReferenceFilters } from "./ReferenceCatalogue";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 
@@ -51,10 +53,11 @@ export function Welcome({ rows, onOpen, onRecent, onCreate, onRestore }: {
   </main>;
 }
 
-export function Catalogue({ token, workspaceId, group, selected, sectionId, epoch, guard, tree, onError, onChanged, onVisit }: {
+export function Catalogue({ token, workspaceId, group, selected, sectionId, epoch, guard, tree, onError, onChanged, onVisit, onOpenItem }: {
   token: string; workspaceId: string; group: "reference" | "prompt"; selected: string | null; sectionId: string | null;
   epoch: number; guard: NavigationGuard; tree: TreeEntry[];
   onError: (error: unknown) => void; onChanged: () => void; onVisit: (item:Item)=>void;
+  onOpenItem: (item:Item)=>void;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -64,21 +67,36 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
   const [history, setHistory] = useState(false);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(false);
-  const [attachments, setAttachments] = useState(false);
+  const [referenceTab, setReferenceTab] = useState<"notes"|"attachments"|"connections">("notes");
   const [bibliography, setBibliography] = useState<"import" | "export" | null>(null);
   const [exchange, setExchange] = useState<{mode:"import"|"export";item:Item} | null>(null);
+  const [filters,setFilters]=useState(DEFAULT_REFERENCE_FILTERS);
+  const [pages,setPages]=useState<(string|null)[]>([null]);
+  const [table,setTable]=useState(false);
+  const [checked,setChecked]=useState(()=>new Map<string,Item>());
+  const [linking,setLinking]=useState<Item[]|null>(null);
+  const [referenceHistory,setReferenceHistory]=useState(false);
+  const [referenceManagement,setReferenceManagement]=useState<Item|null>(null);
+  const [loadFailure,setLoadFailure]=useState("");
+  const [retry,setRetry]=useState(0);
+  const [notice,setNotice]=useState("");
+  const referenceCursor=pages.at(-1)??null;
   const Icon = group === "reference" ? BookOpen : Sparkles;
   const name = group === "reference" ? "参考文献" : "提示词";
-  useEffect(() => { if (sectionId) setAttachments(false); }, [sectionId]);
+  useEffect(() => { if (sectionId) setReferenceTab("notes"); }, [sectionId]);
   useEffect(() => {
     let running = true;
-    const timer = window.setTimeout(() => { void readCatalogue(token, group, query).then(page => {
-      if (!running) return;
-      setRecords(page.items); setCursor(page.next_cursor);
-      setActive(previous => page.items.find(record => record.id === (selected ?? previous?.id)) ?? previous);
-    }).catch(error => { if (running) onError(error); }); }, query.trim() ? 160 : 0);
+    setLoadFailure("");
+    const timer = window.setTimeout(() => {
+      const read = group==="reference" ? referenceList(token,query,filters,referenceCursor) : readCatalogue(token,group,query);
+      void read.then(page => {
+        if (!running) return;
+        setRecords(page.items); setCursor(page.next_cursor);
+        setActive(previous => page.items.find(record => record.id === (previous?.id ?? selected)) ?? previous);
+      }).catch(error => { if (running) setLoadFailure(errorText(error)); });
+    }, query.trim() ? 160 : 0);
     return () => { running = false;window.clearTimeout(timer); };
-  }, [token, group, query, epoch, selected, onError]);
+  }, [token, group, query, filters, referenceCursor, epoch, selected, retry]);
   useEffect(() => {
     if (!selected) return;
     let running = true;
@@ -117,6 +135,35 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     try { if (!guard.current || await guard.current()) setExchange({mode,item}); }
     catch (error) { onError(error); }
   }
+  async function afterDraft(action:()=>void) {
+    try { if (!guard.current || await guard.current()) action(); }
+    catch(error){onError(error);}
+  }
+
+  function resetReferencePage() {
+    setPages([null]);setRecords(null);setCursor(null);
+  }
+
+  function applyFilters(next:ReferenceFilters) {
+    setFilters(next);resetReferencePage();
+  }
+
+  function selectRow(item:Item) {
+    void afterDraft(()=>{setActive(item);setReferenceTab("notes");onVisit(item);});
+  }
+
+  function refreshManagedReference(item:Item) {
+    onChanged();
+    void request<Item>(token,"record get",{id:item.id}).then(current=>{
+      setActive(previous=>previous?.id===current.id ? current.deleted_at?null:current : previous);
+      setChecked(previous=>{
+        const next=new Map(previous);
+        if(current.deleted_at) next.delete(current.id);
+        else if(next.has(current.id)) next.set(current.id,current);
+        return next;
+      });
+    }).catch(onError);
+  }
 
   return <main className="general-page catalogue">
     <header className="page-header"><div><h1>{name}库</h1></div>
@@ -125,23 +172,40 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
         {group === "reference" && <>
           <Button onClick={() => void openBibliography("import")}>批量导入文献</Button>
           <Button onClick={() => void openBibliography("export")}>导出文献</Button>
+          {checked.size>0&&<>
+            <Button icon={Link2} onClick={()=>void afterDraft(()=>setLinking([...checked.values()]))}>关联已选 {checked.size} 篇</Button>
+            <Button variant="ghost" onClick={()=>setChecked(new Map())}>清空选择</Button>
+          </>}
         </>}
         <Button icon={Plus} variant="primary" onClick={() => setAdding(true)}>新建{name}</Button>
       </div>
     </header>
-    <div className="catalogue-grid">
+    {notice&&<p className="muted" role="status">{notice}</p>}
+    <div className={group==="reference"&&table?"catalogue-grid reference-table-mode":"catalogue-grid"}>
       <div className="surface catalogue-list">
         <div className="toolbar"><Search size={16}/><input aria-label={"搜索" + name} placeholder={group === "reference" ? "标题、作者、DOI 或年份" : "搜索提示词"}
-          value={query} onChange={event => {setQuery(event.target.value);setCursor(null);}}/></div>
-        {records?.map(item => <button type="button" className={"recent-row" + (active?.id === item.id ? " selected" : "")}
-          key={item.id} onClick={() => { void (async () => {
-            if (!guard.current || await guard.current()) {setActive(item);setAttachments(false);onVisit(item);}
-          })(); }}>
-          <Icon size={17}/><span><strong>{label(item)}</strong><small>{group === "reference" ? field(item, "doi", "未登记 DOI") : field(item, "group", "提示词")}</small></span>
+          value={query} onChange={event => {setQuery(event.target.value);resetReferencePage();}}/></div>
+        {group==="reference"?<ReferenceList rows={records} active={active} tree={tree} table={table} filters={filters}
+          selected={new Set(checked.keys())} onFilters={applyFilters} onTable={setTable} onSelect={selectRow}
+          onCheck={(item,included)=>setChecked(previous=>{
+            const next=new Map(previous);
+            if(included)next.set(item.id,item);else next.delete(item.id);
+            return next;
+          })}/>
+          : records?.map(item => <button type="button" className={"recent-row" + (active?.id === item.id ? " selected" : "")}
+          key={item.id} onClick={()=>selectRow(item)}>
+          <Icon size={17}/><span><strong>{label(item)}</strong><small>{field(item, "group", "提示词")}</small></span>
           <ArrowRight size={15}/>
         </button>)}
-        {records?.length === 0 && <Empty icon={Icon} title={query ? "未找到匹配记录" : "还没有" + name} />}
-        {cursor && <Button onClick={() => void more()}>加载更多</Button>}
+        {loadFailure&&<div className="inline-alert" role="alert"><p>{loadFailure}</p><Button onClick={()=>setRetry(value=>value+1)}>重新读取</Button></div>}
+        {!records&&!loadFailure&&<p className="muted" role="status">正在读取{name}</p>}
+        {records?.length===0&&!loadFailure&&<Empty icon={Icon}
+          title={query||group==="reference"&&filters!==DEFAULT_REFERENCE_FILTERS?"未找到匹配记录":"还没有"+name}/>}
+        {group==="reference"?records&&(pages.length>1||cursor)&&<div className="evaluation-controls">
+          <Button disabled={pages.length===1} onClick={()=>{setRecords(null);setPages(pages.slice(0,-1));}}>上一页</Button>
+          <span className="muted">第 {pages.length} 页</span>
+          <Button disabled={!cursor} onClick={()=>{setRecords(null);setPages([...pages,cursor]);}}>下一页</Button>
+        </div>:cursor&&<Button onClick={()=>void more()}>加载更多</Button>}
       </div>
       <div className="surface catalogue-detail">
         {active ? group === "reference" ? <>
@@ -149,17 +213,27 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
             <div className="page-actions">
               <Button onClick={() => void (async () => {if (!guard.current || await guard.current()) setEditing(true);})()}>编辑文献属性</Button>
               <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此文献</Button>
+              <Button icon={Link2} onClick={()=>void afterDraft(()=>setLinking([active]))}>关联到科研对象</Button>
+              <Button icon={History} onClick={()=>setReferenceHistory(true)}>历史</Button>
+              <Button onClick={()=>void afterDraft(()=>setReferenceManagement(active))}>管理</Button>
             </div></div>
           <dl className="metadata-grid">
             <div><dt>作者</dt><dd>{words(active,"authors").join("、") || "未填写"}</dd></div>
             <div><dt>出版年份</dt><dd>{String(active.fields.year ?? "未填写")}</dd></div>
             <div><dt>DOI</dt><dd>{field(active, "doi", "未填写")}</dd></div>
+            <div><dt>类型</dt><dd>{referenceType(active)}</dd></div>
+            <div><dt>刊物或会议</dt><dd>{field(active,"venue","未填写")}</dd></div>
+            <div><dt>核验状态</dt><dd>{VERIFICATION_STATUS[field(active,"verification_status") as keyof typeof VERIFICATION_STATUS]??VERIFICATION_STATUS.unverified}</dd></div>
           </dl>
           {field(active, "abstract") && <p className="quiet-note">{field(active, "abstract")}</p>}
           {field(active, "url") && <Button icon={ArrowRight} onClick={() => void openResearchLink(field(active, "url")).catch(onError)}>打开来源</Button>}
-          <Button onClick={() => void (async () => {if (!guard.current || await guard.current()) setAttachments(value => !value);})()}>
-            {attachments ? "返回阅读笔记" : "文献附件"}</Button>
-          {attachments ? <Links key={active.id} token={token} owner={active} types={["attachment"]} epoch={epoch} guard={guard}
+          <div className="segmented reference-tabs" role="group" aria-label="文献详情">
+            {([["notes","阅读笔记"],["attachments","文献附件"],["connections","关联对象"]] as const).map(([tab,title])=>
+              <button key={tab} type="button" aria-pressed={referenceTab===tab}
+                onClick={()=>void afterDraft(()=>setReferenceTab(tab))}>{title}</button>)}
+          </div>
+          {referenceTab==="connections"?<ReferenceConnections key={active.id} token={token} reference={active} epoch={epoch}
+            onOpen={onOpenItem} onChanged={onChanged}/>:referenceTab==="attachments"? <Links key={active.id} token={token} owner={active} types={["attachment"]} epoch={epoch} guard={guard}
             onChanged={onChanged} onError={onError} onVisit={onVisit}/>
             : <Sections key={active.id} token={token} owner={active} chosen={selected === active.id ? sectionId : null} epoch={epoch} guard={guard}
               onChanged={onChanged} onError={onError} onVisit={onVisit}
@@ -187,7 +261,13 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     {previewing && active && group === "prompt" && <PromptPreview token={token} prompt={active} onClose={() => setPreviewing(false)}/>}
     {history && <TaskHistory token={token} tree={tree} onClose={() => setHistory(false)} onChanged={onChanged}/>}
     {bibliography === "import" && <BibliographyImport token={token} onClose={() => setBibliography(null)} onChanged={onChanged}/>}
-    {bibliography === "export" && <BibliographyExport token={token} rows={records ?? []} active={active} onClose={() => setBibliography(null)}/>}
+    {bibliography === "export" && <BibliographyExport token={token} rows={records ?? []} active={active}
+      chosen={[...checked.values()]} onClose={()=>setBibliography(null)}/>}
+    {linking&&<LinkReferences token={token} tree={tree} items={linking} onClose={()=>setLinking(null)}
+      onSaved={message=>{setLinking(null);setNotice(message);onChanged();}}/>}
+    {referenceHistory&&active?.kind==="reference"&&<RecordHistory token={token} record={active} onChanged={onChanged} onClose={()=>setReferenceHistory(false)}/>}
+    {referenceManagement&&<RecordManagement token={token} tree={tree} item={referenceManagement} initialMode="archive"
+      onClose={()=>setReferenceManagement(null)} onChanged={()=>refreshManagedReference(referenceManagement)}/>}
     {exchange?.mode==="import"&&<ImportDialog token={token} tree={tree} context={exchange.item}
       onClose={()=>setExchange(null)} onChanged={onChanged}/>}
     {exchange?.mode==="export"&&<ExportDialog token={token} workspaceId={workspaceId} tree={tree}
@@ -203,18 +283,35 @@ async function readCatalogue(token: string, group: "reference" | "prompt", query
 }
 
 function EditReference({token, item, onClose, onSave}: {token: string; item: Item; onClose: () => void; onSave: (record: Item) => void}) {
-  const [fields, setFields] = useState({title: label(item), authors: words(item, "authors").join("\n"), year: String(item.fields.year ?? ""),
+  const [initialIdentifiers]=useState(()=>item.fields.identifiers?JSON.stringify(item.fields.identifiers,null,2):"");
+  const [identifiers,setIdentifiers]=useState(initialIdentifiers);
+  const [fields, setFields] = useState({title: label(item), type:field(item,"type","other"),
+    authors: words(item, "authors").join("\n"), year: String(item.fields.year ?? ""), venue:field(item,"venue"),
+    publisher:field(item,"publisher"), keywords:words(item,"keywords").join("\n"), tags:words(item,"tags").join("\n"),
+    source_note:field(item,"source_note"),
     doi: field(item,"doi"), url: field(item,"url"), abstract: field(item,"abstract"), reading_status: field(item,"reading_status","unread"),
     verification_status: field(item,"verification_status","unverified")});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const change = (key: keyof typeof fields, value: string) => setFields(current => ({...current,[key]:value}));
+  const lines=(text:string)=>text.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
   async function save() {
     setBusy(true);setError("");
     try {
-      const result = await request<BatchResult>(token,"reference update", {id:item.id,expect_revision:item.revision,
-        fields:{...fields,title:fields.title.trim(),authors:fields.authors.split(/\r?\n/).map(text=>text.trim()).filter(Boolean),
-          year:fields.year ? Number(fields.year) : null,doi:fields.doi.trim() || null,url:fields.url.trim() || null,abstract:fields.abstract.trim() || null}});
+      const updated:Record<string,unknown>={...fields,title:fields.title.trim(),authors:lines(fields.authors),
+        keywords:lines(fields.keywords),tags:lines(fields.tags),year:fields.year ? Number(fields.year) : null};
+      for(const key of ["venue","publisher","doi","url","abstract","source_note"] as const)updated[key]=fields[key].trim()||null;
+      if(identifiers!==initialIdentifiers) {
+        let parsed:unknown=null;
+        try{parsed=identifiers.trim()?JSON.parse(identifiers):null;}
+        catch{throw new Error("其他标识应为 JSON 对象。");}
+        if(parsed!==null&&(typeof parsed!=="object"||Array.isArray(parsed)||
+          Object.entries(parsed).some(([key,value])=>!key.trim()||typeof value!=="string"||!value.trim()))) {
+          throw new Error("其他标识的类型和值都应填写为文本。");
+        }
+        updated.identifiers=parsed;
+      }
+      const result = await request<BatchResult>(token,"reference update", {id:item.id,expect_revision:item.revision,fields:updated});
       const saved = result.data.results[0];
       if (!saved) throw new Error("更新结果缺少文献");
       onSave(saved);
@@ -225,16 +322,28 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
     <form onSubmit={event => {event.preventDefault();void save();}}>
       <label>标题<input required value={fields.title} onChange={event => change("title",event.target.value)} autoFocus/></label>
       <div className="form-columns">
+        <label>类型<select value={fields.type} onChange={event=>change("type",event.target.value)}>
+          {Object.entries(REFERENCE_TYPES).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
         <label>作者（每行一人）<textarea rows={3} value={fields.authors} onChange={event => change("authors",event.target.value)}/></label>
         <label>出版年份<input type="number" min={1} max={9999} value={fields.year} onChange={event => change("year",event.target.value)}/></label>
+        <label>刊物或会议<input value={fields.venue} onChange={event=>change("venue",event.target.value)}/></label>
+        <label>出版机构<input value={fields.publisher} onChange={event=>change("publisher",event.target.value)}/></label>
         <label>DOI<input value={fields.doi} onChange={event => change("doi",event.target.value)}/></label>
         <label>来源网址<input type="url" value={fields.url} onChange={event => change("url",event.target.value)}/></label>
         <label>阅读状态<select value={fields.reading_status} onChange={event => change("reading_status",event.target.value)}>
-          <option value="unread">未读</option><option value="reading">阅读中</option><option value="read">已读</option></select></label>
+          {Object.entries(READING_STATUS).map(([key,title])=><option key={key} value={key}>{title}</option>)}</select></label>
         <label>核验状态<select value={fields.verification_status} onChange={event => change("verification_status",event.target.value)}>
-          <option value="unverified">待核验</option><option value="partially_verified">部分核验</option><option value="verified">已核验</option></select></label>
+          {Object.entries(VERIFICATION_STATUS).map(([key,title])=><option key={key} value={key}>{title}</option>)}</select></label>
       </div>
       <label>摘要<textarea value={fields.abstract} onChange={event => change("abstract",event.target.value)} rows={4}/></label>
+      <div className="form-columns">
+        <label>关键词（每行一个）<textarea rows={2} value={fields.keywords} onChange={event=>change("keywords",event.target.value)}/></label>
+        <label>标签（每行一个）<textarea rows={2} value={fields.tags} onChange={event=>change("tags",event.target.value)}/></label>
+      </div>
+      <label>来源说明及核验依据<textarea rows={3} value={fields.source_note} onChange={event=>change("source_note",event.target.value)}/></label>
+      <label>其他标识（JSON）<textarea rows={2} value={identifiers} onChange={event=>setIdentifiers(event.target.value)}
+        placeholder={'{"arxiv":"2301.00001"}'}/></label>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
         <Button variant="primary" type="submit" disabled={busy || !fields.title.trim()}>保存文献</Button></div>

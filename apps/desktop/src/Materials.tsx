@@ -4,7 +4,7 @@ import { errorText, field, label, openAssociatedAttachment, openResearchLink, pr
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, AttachmentUsageDialog, AttachmentVersionDialog, useAttachmentDropTarget } from "./AttachmentTools";
-import { RecordHistory } from "./RecordManagement";
+import { RecordHistory, type BatchPreview } from "./RecordManagement";
 
 const Editor=lazy(()=>import("./Editor").then(module=>({default:module.Editor})));
 export const RESOURCE_TYPES=[
@@ -207,25 +207,44 @@ export function ReferenceView({token,item,link,ownerPath,onClose,onChanged}:{
   </Modal>;
 }
 
+const LOCATORS = [["page","页码"],["section","章节"],["figure","图"],["table","表"],["paragraph","段落"],["anchor","网页锚点"]] as const;
+const locatorNames:Map<string,string>=new Map(LOCATORS);
+
+function evidenceLocator(record:Item) {
+  const value=record.fields.locator;
+  return value&&typeof value==="object"&&!Array.isArray(value)?Object.fromEntries(
+    Object.entries(value).filter((entry):entry is [string,string]=>typeof entry[1]==="string"),
+  ):{};
+}
+
 function EvidenceRows({token,ownerLink,onChanged}:{token:string;ownerLink:string;onChanged?:()=>void}){
-  const [rows,setRows]=useState<Item[]>([]);
+  const [page,setPage]=useState<List<Item>|null>(null);
+  const [pages,setPages]=useState<(string|null)[]>([null]);
   const [chosen,setChosen]=useState<Item|"new"|null>(null);
   const [refresh,setRefresh]=useState(0);
   const [failure,setFailure]=useState("");
+  const cursor=pages.at(-1)??null;
   useEffect(()=>{
     let active=true;
-    void request<List<Item>>(token,"reference_evidence list",{scope_id:ownerLink,limit:500}).then(page=>{
-      if(active)setRows(page.items);
+    setPage(null);setFailure("");
+    void request<List<Item>>(token,"reference_evidence list",{scope_id:ownerLink,limit:30,cursor}).then(result=>{
+      if(active)setPage(result);
     }).catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
-  },[ownerLink,refresh,token]);
+  },[ownerLink,refresh,token,cursor]);
   return <section className="evidence-list">
     <div className="section-title"><h2>关联证据</h2><Button icon={Plus} onClick={()=>setChosen("new")}>新增证据</Button></div>
-    {rows.map(row=><button type="button" key={row.id} className="recent-row" onClick={()=>setChosen(row)}>
+    {page?.items.map(row=><button type="button" key={row.id} className="recent-row" onClick={()=>setChosen(row)}>
       <FileText size={16}/><span><strong>{field(row,"purpose")}</strong><small>{field(row,"note")}</small></span>
-      <small>{typeof row.fields.locator==="object"&&row.fields.locator!==null&&"page" in row.fields.locator?String(row.fields.locator.page):""}</small>
+      <small>{Object.entries(evidenceLocator(row)).map(([key,value])=>(locatorNames.get(key)??key)+" "+value).join(" · ")}</small>
     </button>)}
-    {failure&&<p className="form-error" role="alert">{failure}</p>}
+    {!page&&!failure&&<p className="muted" role="status">正在读取关联证据</p>}
+    {page?.items.length===0&&<p className="muted">{cursor?"此页没有证据":"暂无证据"}</p>}
+    {page&&(pages.length>1||page.next_cursor)&&<div className="evaluation-controls">
+      <Button disabled={pages.length===1} onClick={()=>setPages(pages.slice(0,-1))}>上一页</Button>
+      <Button disabled={!page.next_cursor} onClick={()=>setPages([...pages,page.next_cursor])}>下一页</Button>
+    </div>}
+    {failure&&<div className="inline-alert" role="alert"><p>{failure}</p><Button onClick={()=>setRefresh(value=>value+1)}>重新读取</Button></div>}
     {chosen&&<EvidenceForm token={token} linkId={ownerLink} record={chosen==="new"?null:chosen}
       onClose={()=>setChosen(null)} onChanged={()=>{setChosen(null);setRefresh(value=>value+1);onChanged?.();}}/>}
   </section>;
@@ -236,31 +255,33 @@ function EvidenceForm({token,linkId,record,onClose,onChanged}:{
 }){
   const [purpose,setPurpose]=useState(record?field(record,"purpose"):"");
   const [note,setNote]=useState(record?field(record,"note"):"");
-  const locator=record?.fields.locator as Record<string,string>|null|undefined;
-  const [page,setPage]=useState(locator?.page??"");
-  const [chapter,setChapter]=useState(locator?.section??"");
+  const [locator,setLocator]=useState(()=>record?evidenceLocator(record):{});
   const [failure,setFailure]=useState("");
   const [removing,setRemoving]=useState(false);
+  const [busy,setBusy]=useState(false);
   async function save(){
+    if(busy||!purpose.trim())return;
+    setBusy(true);setFailure("");
     try{
-      const fields={purpose:purpose.trim(),note:note.trim()||null,locator:{
-        ...(page.trim()?{page:page.trim()}:{}),...(chapter.trim()?{section:chapter.trim()}:{}),
-      }};
+      const values=Object.entries(locator).map(([key,value])=>[key,value.trim()]);
+      const fields={purpose:purpose.trim(),note:note.trim()||null,locator:Object.fromEntries(values.filter(([,value])=>value))};
       await request(token,record?"reference_evidence update":"reference_evidence add",record?
         {id:record.id,expect_revision:record.revision,fields}:{fields:{...fields,relation_id:linkId}});
       onChanged();
-    }catch(error){setFailure(errorText(error));}
+    }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
-  return <Modal title={record?"编辑文献证据":"新增文献证据"} onClose={onClose}>
+  const locatorKeys=[...new Set<string>([...locatorNames.keys(),...Object.keys(locator)])];
+  return <Modal title={record?"编辑文献证据":"新增文献证据"} onClose={()=>{if(!busy)onClose();}}>
     <form onSubmit={event=>{event.preventDefault();void save();}}>
       <label>证据用途<input required value={purpose} onChange={event=>setPurpose(event.target.value)} autoFocus/></label>
-      <div className="form-columns"><label>页码<input value={page} onChange={event=>setPage(event.target.value)}/></label>
-      <label>章节<input value={chapter} onChange={event=>setChapter(event.target.value)}/></label></div>
+      <div className="form-columns">{locatorKeys.map(key=><label key={key}>{locatorNames.get(key)??key}
+        <input value={locator[key]??""} disabled={busy}
+          onChange={event=>setLocator(previous=>({...previous,[key]:event.target.value}))}/></label>)}</div>
       <label>证据说明<textarea rows={4} value={note} onChange={event=>setNote(event.target.value)}/></label>
       {failure&&<p role="alert" className="form-error">{failure}</p>}
-      <div className="modal-actions"><Button onClick={onClose}>取消</Button>
-        {record&&<Button variant="danger" onClick={()=>setRemoving(true)}>移除此条证据</Button>}
-        <Button variant="primary" type="submit">保存证据</Button></div>
+      <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
+        {record&&<Button variant="danger" disabled={busy} onClick={()=>setRemoving(true)}>移除此条证据</Button>}
+        <Button variant="primary" type="submit" disabled={busy}>保存证据</Button></div>
     </form>
     {removing&&record&&<UnlinkDialog token={token} link={record} onClose={()=>setRemoving(false)} onChanged={onChanged}/>}
   </Modal>;
@@ -271,21 +292,41 @@ export function UnlinkDialog({token,link,ownerPath,onClose,onChanged}:{
 }){
   const [failure,setFailure]=useState("");
   const [busy,setBusy]=useState(false);
+  const [plan,setPlan]=useState<{revision:number;workspaceRevision:number;evidence:number}|null>(null);
+  const [attempt,setAttempt]=useState(0);
+  const isReferenceLink=field(link,"relation_type")==="reference_link";
+  useEffect(()=>{
+    let active=true;
+    setPlan(null);setFailure("");
+    async function prepare(){
+      const current=await request<Item>(token,"record get",{id:link.id});
+      const preview=await request<BatchPreview>(token,"batch preview",{operations:[
+        {action:"delete",id:link.id,expect_revision:current.revision},
+      ]});
+      if(active)setPlan({revision:current.revision,workspaceRevision:preview.workspace_revision,
+        evidence:preview.changes.filter(change=>change.kind==="reference_evidence"&&change.deleted&&change.id!==link.id).length});
+    }
+    void prepare().catch(error=>{if(active)setFailure(errorText(error));});
+    return()=>{active=false;};
+  },[token,link.id,attempt]);
   async function remove(){
+    if(!plan||busy)return;
     setBusy(true);
     try{
-      const action={action:"delete",id:link.id,expect_revision:link.revision};
-      const plan=await request<{workspace_revision:number}>(token,"batch preview",{operations:[action]});
-      await request(token,"batch apply",{expect_workspace_revision:plan.workspace_revision,operations:[{...action,confirmed:true}]});
+      await request(token,"batch apply",{expect_workspace_revision:plan.workspaceRevision,operations:[
+        {action:"delete",id:link.id,expect_revision:plan.revision,confirmed:true},
+      ]});
       onChanged();
-    }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
+    }catch(error){setFailure(errorText(error));setPlan(null);}finally{setBusy(false);}
   }
-  return <Modal title={link.kind==="reference_evidence"?"移除证据":"解除关联"} onClose={onClose}>
+  return <Modal title={link.kind==="reference_evidence"?"移除证据":"解除关联"} onClose={()=>{if(!busy)onClose();}}>
     <p className="muted">{link.kind==="reference_evidence"?"移除选中的一条独立证据。":"解除当前对象对这条资料的引用。"}</p>
     {ownerPath&&<p>所属对象 · {ownerPath.join(" / ")}</p>}
-    {failure&&<p role="alert" className="form-error">{failure}</p>}
+    {plan&&isReferenceLink&&<p>此处关联及其 {plan.evidence} 条证据将移到回收站。其他对象可以继续引用该文献。</p>}
+    {!plan&&!failure&&<p role="status" className="muted">正在核对受影响的记录</p>}
+    {failure&&<div className="inline-alert" role="alert"><p>{failure}</p><Button onClick={()=>setAttempt(value=>value+1)}>重新预览</Button></div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
-      <Button variant="danger" onClick={()=>void remove()} disabled={busy}>确认</Button></div>
+      <Button variant="danger" onClick={()=>void remove()} disabled={busy||!plan}>确认</Button></div>
   </Modal>;
 }
 

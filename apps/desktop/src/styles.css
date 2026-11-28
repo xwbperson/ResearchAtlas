@@ -464,6 +464,15 @@ kbd {
 
 .catalogue-grid { display: grid; grid-template-columns: minmax(185px, 280px) minmax(0, 1fr); gap: 14px; }
 .catalogue-list, .catalogue-detail { height: fit-content; }
+.reference-table-mode { grid-template-columns:minmax(0,1fr); }
+.reference-list-scroll { max-height: min(50vh, 560px); overflow:auto; }
+.reference-table { max-width:none; }
+.reference-table tr[aria-selected="true"], .reference-compact-row.selected { background:var(--accent-wash); }
+.reference-compact-row { display:flex; gap:5px; align-items:center; border-bottom:1px solid var(--line); }
+.reference-compact-row .recent-row { min-width:0; border-bottom:0; }
+.reference-compact-row input, .reference-table input { width:auto; flex:none; }
+.reference-year { width:88px; }
+.reference-tabs { margin:12px 0; }
 .catalogue-detail .sections { grid-template-columns: minmax(120px, 146px) minmax(0, 1fr); gap: 9px; }
 .map-canvas { min-height: 340px; overflow: auto; margin: 14px 0; padding: 18px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
 .map-lanes { display: flex; align-items: flex-start; gap: 20px; }

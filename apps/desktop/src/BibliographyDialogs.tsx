@@ -89,42 +89,43 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
   </Modal>;
 }
 
-export function BibliographyExport({token, rows, active, onClose}: {
-  token: string; rows: Item[]; active: Item | null; onClose: () => void;
+export function BibliographyExport({token, rows, active, chosen, onClose}: {
+  token: string; rows: Item[]; active: Item | null; chosen: Item[]; onClose: () => void;
 }) {
   const [format, setFormat] = useState<BibliographyFormat>("bibtex");
-  const [range, setRange] = useState(active ? "selected" : "all");
-  const [selected, setSelected] = useState(() => new Set(active ? [active.id] : []));
-  const [archived, setArchived] = useState(false);
+  const initial=chosen.length?chosen:active?[active]:[];
+  const [range, setRange] = useState(initial.length ? "selected" : "all");
+  const [selected, setSelected] = useState(()=>new Set(initial.map(record=>record.id)));
+  const [archived, setArchived] = useState(()=>initial.some(record=>record.archived_at));
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [output, setOutput] = useState<{path: string; records: number} | null>(null);
-  const options = active && !rows.some(row => row.id === active.id) ? [active, ...rows] : rows;
+  const options = [...new Map([...initial,...rows].map(record=>[record.id,record])).values()];
 
   async function save() {
     setBusy(true); setFailure(""); setOutput(null);
     try {
-      const result = await exportBibliography(token, format, range === "all" ? null : [...selected], range === "all" && archived);
+      const result = await exportBibliography(token, format, range === "all" ? null : [...selected], archived);
       if (result) setOutput(result);
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
   }
 
   return <Modal title="导出参考文献" onClose={() => {if (!busy) onClose();}}>
     <label>格式<select value={format} disabled={busy} onChange={event => {setFormat(event.target.value as BibliographyFormat);setOutput(null);}}>
-      <option value="bibtex">BibTeX (.bib)</option><option value="ris">RIS (.ris)</option>
+      <option value="bibtex">BibTeX (.bib)</option><option value="ris">RIS (.ris)</option><option value="csv">文献清单 (.csv)</option>
     </select></label>
     <label>范围<select value={range} disabled={busy} onChange={event => {setRange(event.target.value);setOutput(null);}}>
-      <option value="all">全部文献</option><option value="selected">从当前列表勾选</option>
+      <option value="all">全部文献</option><option value="selected">已选文献</option>
     </select></label>
-    {range === "all" ? <label className="check-field"><input type="checkbox" checked={archived} disabled={busy}
+    <label className="check-field"><input type="checkbox" checked={archived} disabled={busy}
       onChange={event => {setArchived(event.target.checked);setOutput(null);}}/>包含归档文献</label>
-      : <div className="export-choices">
+    {range === "selected"&&<div className="export-choices">
         {options.map(row => <label key={row.id} className="check-field"><input type="checkbox" checked={selected.has(row.id)} disabled={busy}
           onChange={event => {
             const next = new Set(selected);
             if (event.target.checked) next.add(row.id); else next.delete(row.id);
             setSelected(next); setOutput(null);
-          }}/>{label(row)}</label>)}
+          }}/>{label(row)}{row.archived_at?"（已归档）":""}</label>)}
       </div>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {output && <p className="output-result" role="status">已导出 {output.records} 条文献 · {output.path}</p>}

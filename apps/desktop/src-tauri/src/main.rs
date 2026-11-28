@@ -642,6 +642,7 @@ async fn export_bibliography(
         let (name, extension) = match format {
             BibliographyFormat::Bibtex => ("科研文献.bib", "bib"),
             BibliographyFormat::Ris => ("科研文献.ris", "ris"),
+            BibliographyFormat::Csv => ("科研文献.csv", "csv"),
         };
         let Some(path) = choose_output(&app, "导出文献清单", name, &[extension])? else {
             return Ok(None);
