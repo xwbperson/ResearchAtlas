@@ -327,7 +327,8 @@ export function App() {
       onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>}
     {search && workspace && <GlobalSearch token={workspace.token} epoch={epoch} tree={tree} onClose={() => setSearch(false)}
       onSelect={hit => void openItem(hit.record,hit.archived)} />}
-    {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)} onChanged={changed} />}
+    {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)}
+      onChanged={changed} onOpen={item=>void openItem(item)} />}
     {exporting && workspace && <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
       tree={tree} item={screen!=="settings"&&selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
       onClose={() => setExporting(false)} />}

@@ -110,7 +110,25 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                 .unwrap_or_default();
             workspace.inspect_package(std::path::Path::new(path), &limits)
         }
-        ("import", "preview") => workspace.preview_import(decode(payload)?),
+        ("import", "preview") => {
+            let mut fields = payload.as_object().expect("checked payload").clone();
+            if let Some(review) = fields.remove("review") {
+                let key = review
+                    .as_str()
+                    .filter(|key| !key.is_empty())
+                    .ok_or_else(|| Error::new("INVALID_INPUT", "请提供要核对的包内记录键"))?;
+                let expected = fields
+                    .remove("plan")
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .ok_or_else(|| Error::new("CONFIRMATION_REQUIRED", "请先生成导入预览"))?;
+                return workspace.preview_import_record(
+                    decode(Value::Object(fields))?,
+                    key,
+                    &expected,
+                );
+            }
+            workspace.preview_import(decode(Value::Object(fields))?)
+        }
         ("import", "apply") => {
             let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
             let mut fields = payload.as_object().expect("checked payload").clone();

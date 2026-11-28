@@ -42,6 +42,8 @@ $workspace = 'D:\科研工作区'
 
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
 
+如需核对单条预览，给 `import preview` 传同一份导入选项、原 `plan` 和 `review`（包内记录键）。结果提供字段值、正文片段及散列和当前评估差异。它不会改变预览选区。遇到同 ID 和版本的模板冲突时，错误会列出本地等价版本。可通过 `template_map` 选择等价版本，或在 `copy_templates` 中指定要以独立身份保存的来源模板记录键。分类或方向包可用 `mount_at_root: true` 把选中根挂到工作区根目录。
+
 `history import-list` 列出已提交导入。可用 `--limit` 控制页长，并在 JSON 中将返回的 `next_cursor` 作为 `before_operation` 请求下一页。`history import-detail --operation-id <UUID>` 返回对应批次的处理结果及本地映射，下一页用 JSON 参数 `offset` 接收返回的 `next_offset`。确认撤销前先执行 `history preview-undo`。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。

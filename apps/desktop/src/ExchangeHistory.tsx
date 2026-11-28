@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import { Download, FileArchive, History, RotateCcw } from "lucide-react";
 import { errorText, listExportHistory, request, type ExportReceipt, type List } from "./api";
 import { Button, Empty, Modal } from "./components";
-import { OUTCOMES } from "./ImportDialog";
-import { Changes, type BatchPreview } from "./RecordManagement";
+import { ImportUndo, OUTCOMES } from "./ImportResults";
 
 interface ImportReceipt {
   operation_id: string;
@@ -55,8 +54,7 @@ function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()
   const [page,setPage]=useState<List<Receipt>|null>(null);
   const [selected,setSelected]=useState<ImportReceipt|null>(null);
   const [details,setDetails]=useState<ImportDetails|null>(null);
-  const [preview,setPreview]=useState<BatchPreview|null>(null);
-  const [operation,setOperation]=useState<string|null>(null);
+  const [undo,setUndo]=useState(false);
   const [failure,setFailure]=useState("");
   const [notice,setNotice]=useState("");
   const [attempt,setAttempt]=useState(0);
@@ -81,26 +79,10 @@ function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()
 
   async function detail(row:ImportReceipt, offset=0) {
     setSelected(row); setBusy(true); setFailure("");
-    if (offset===0) { setDetails(null); setPreview(null); setOperation(null); setNotice(""); }
+    if (offset===0) { setDetails(null); setUndo(false); setNotice(""); }
     try {
       const result=await request<ImportDetails>(token,"history import-detail",{operation_id:row.operation_id,offset});
       setDetails({...result,items:offset&&details?[...details.items,...result.items]:result.items});
-    } catch(error) { setFailure(errorText(error)); }
-    finally { setBusy(false); }
-  }
-
-  async function undo(confirm:boolean) {
-    if (!selected || (confirm && (!preview || !operation))) return;
-    setBusy(true); setFailure("");
-    try {
-      if (confirm && preview && operation) {
-        await request(token,"history undo",{operation_id:operation,batch_id:selected.operation_id,
-          expect_workspace_revision:preview.workspace_revision,confirmed:true});
-        setPreview(null); setOperation(null); setNotice("已撤销此导入批次"); onChanged();
-      } else {
-        setPreview(await request<BatchPreview>(token,"history preview-undo",{batch_id:selected.operation_id}));
-        setOperation(crypto.randomUUID()); setNotice("");
-      }
     } catch(error) { setFailure(errorText(error)); }
     finally { setBusy(false); }
   }
@@ -140,10 +122,11 @@ function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()
           {row.differences.length>0&&<small>差异 {row.differences.join("、")}</small>}
         </div>)}</div>
         {details.next_offset!==null&&<Button disabled={busy} onClick={()=>void detail(selected,details.next_offset??0)}>加载更多记录</Button>}
-        {details.changed&&!notice&&<Button icon={RotateCcw} onClick={()=>void undo(false)} disabled={busy}>预览撤销批次</Button>}
+        {details.changed&&!notice&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>预览撤销批次</Button>}
       </>}
-      {preview&&<><Changes items={preview.changes}/><Button variant="danger" onClick={()=>void undo(true)} disabled={busy}>确认撤销导入</Button></>}
     </section>}
+    {undo&&selected&&<ImportUndo token={token} batchId={selected.operation_id} onClose={()=>setUndo(false)}
+      onDone={()=>{setUndo(false);setNotice("已撤销此导入批次");onChanged();}}/>}
     {notice&&<p role="status">{notice}</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     {!page && failure && <Button onClick={()=>{setFailure("");setAttempt(value=>value+1);}}>重试读取</Button>}

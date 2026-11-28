@@ -93,7 +93,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
     {pendingManagement&&<RecordManagement token={token} item={pendingManagement} tree={tree}
       onClose={()=>setPendingManagement(null)} onChanged={onChanged}/>}
     {importTarget && <ImportDialog token={token} tree={tree} context={importTarget}
-      onClose={()=>setImportTarget(null)} onChanged={onChanged}/>}
+      onClose={()=>setImportTarget(null)} onChanged={onChanged} onOpen={onSelect}/>}
     {exportRoots && <ExportDialog token={token} workspaceId={workspaceId} tree={tree}
       item={exportItem?{id:exportItem.id,name:label(exportItem),kind:exportItem.kind,scopeId:exportItem.scope_id}:undefined}
       initialRoots={exportItem?undefined:exportRoots.map(record=>record.id)}

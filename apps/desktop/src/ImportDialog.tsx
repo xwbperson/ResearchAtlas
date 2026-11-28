@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { Check, FileArchive, FolderOpen } from "lucide-react";
-import { chooseImport, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, label, request, type Item, type List, type ResearchTask, type Template, type TreeEntry } from "./api";
+import { useMemo, useState } from "react";
+import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
+import { chooseImport, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, label, request, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
+import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
 
 type Source = { ticket: string; name: string };
 type WireRoot = { local: string } | { id: string };
@@ -14,9 +15,9 @@ type PackageDetails = {
   only_create: boolean;
   total_bytes: number;
 };
-type ImportOutcome = {record_key: string; kind: string; action: string; differences: string[]; selectable_fields: string[]};
-type Preview = { plan: string; report: {intent: string; records: ImportOutcome[]; omitted: unknown[]; asset_changes: string[]; inferred_links: unknown[]; additional_changes: unknown[]} };
+type Preview = { plan: string; report: ImportReport; entries:number;bytes:number;package_id:string;workspace_revision:number };
 type TemplateMapping = {id: string; version: number};
+type TemplateConflict = {key:string;title:string;version:number;equivalents:(TemplateMapping&{title:string})[]};
 function mountRole(details: PackageDetails): "direction" | "branch" | null {
   const {package_type, roots} = details.manifest;
   if (package_type === "topic") return "direction";
@@ -28,17 +29,15 @@ function mountRole(details: PackageDetails): "direction" | "branch" | null {
     const byId = new Map(details.records.filter(row=>row.id).map(row=>[row.id,row]));
     const kinds = new Set(roots.map(root=>("local" in root ? byKey.get(root.local) : byId.get(root.id))?.kind));
     if (kinds.has("topic")) return kinds.has("category") || kinds.has(undefined) ? null : "direction";
+    if (!kinds.has("category")) return null;
   }
   return package_type === "update" ? null : "branch";
 }
 
-export const OUTCOMES: Record<string, string> = {
-  create: "新增", reuse: "保留并复用本地记录", update: "更新", merge: "快照合并", already_applied: "已导入", skip: "跳过",
-};
-
-export function ImportDialog({token, tree, expectedTaskId, context, onClose, onChanged}: {
+export function ImportDialog({token, tree, expectedTaskId, context, onClose, onChanged, onOpen}: {
   token: string; tree: TreeEntry[]; expectedTaskId?: string; context?: Item;
   onClose: () => void; onChanged: () => void;
+  onOpen?: (item:Item)=>void;
 }) {
   const [source, setSource] = useState<Source | null>(null);
   const [details, setDetails] = useState<PackageDetails | null>(null);
@@ -47,13 +46,17 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
   const [adoptTemplate, setAdoptTemplate] = useState(false);
   const [adoptEvaluation, setAdoptEvaluation] = useState(false);
-  const [ready, setReady] = useState<{ plan: Preview; options: Record<string, unknown> } | null>(null);
-  const [summary, setSummary] = useState<Preview["report"] | null>(null);
+  const [ready, setReady] = useState<{ plan: Preview; options: Record<string, unknown>; operation:string } | null>(null);
+  const [summary, setSummary] = useState<ImportResult | null>(null);
+  const [reviewing,setReviewing]=useState<string|null>(null);
+  const [undo,setUndo]=useState(false);
+  const [undone,setUndone]=useState(false);
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState("");
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<string | null>(null);
   const [externalItems, setExternalItems] = useState<Item[]>([]);
+  const [externalQuery,setExternalQuery]=useState("");
   const [limits, setLimits] = useState(DEFAULT_PACKAGE_LIMITS);
   const [task, setTask] = useState<ResearchTask | null>(null);
   const [taskError, setTaskError] = useState("");
@@ -62,11 +65,15 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [rename, setRename] = useState<Record<string, string>>({});
   const [merge, setMerge] = useState<Record<string, string[]>>({});
   const [decisions, setDecisions] = useState<ImportOutcome[]>([]);
+  const [decisionSearch,setDecisionSearch]=useState("");
+  const [decisionPage,setDecisionPage]=useState(0);
   const [templateMap, setTemplateMap] = useState<Record<string, TemplateMapping>>({});
-  const [templateConflict, setTemplateConflict] = useState<{key: string; templates: Template[]} | null>(null);
+  const [copyTemplates,setCopyTemplates]=useState<string[]>([]);
+  const [templateConflict, setTemplateConflict] = useState<TemplateConflict | null>(null);
   const [personal, setPersonal] = useState<string[]>([]);
   const [personalConflict, setPersonalConflict] = useState<string | null>(null);
   const recordByKey = new Map(details?.records.map(record => [record.key, record]));
+  const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
   const internalIds = new Set(details?.records.map(record => record.id));
   const externalRoots = details?.manifest.roots.flatMap(root => "id" in root && !internalIds.has(root.id) ? [root.id] : []) ?? [];
   const type = details?.manifest.package_type;
@@ -74,12 +81,18 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
   const parentRole = details && mountRole(details);
   const topicScope = parentRole === "direction";
+  const mountAtRoot=parent==="root"&&parentRole==="branch"&&!externalRoots.length;
   const allPlaces = tree.filter(({ record }) => record.kind === "category");
   const candidates = allPlaces.filter(({record}) => record.fields.role === parentRole);
   const returning = sourceTask && !portable;
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
   const clearChoices = scopeRows.filter(record => record.operation === "snapshot" && record.current_evaluation_state === "clear").length;
   const omittedChoices = scopeRows.filter(record => record.operation === "snapshot" && record.current_evaluation_state === "omitted").length;
+  const term=decisionSearch.trim().normalize("NFKC").toLocaleLowerCase();
+  const decisionRows=decisions.filter(row=>[row.record_key,titles.get(row.record_key)??""]
+    .some(name=>name.normalize("NFKC").toLocaleLowerCase().includes(term)));
+  const lastDecisionPage=Math.max(0,Math.ceil(decisionRows.length/25)-1);
+  const decisionIndex=Math.min(decisionPage,lastDecisionPage);
 
   async function choose(directory?: boolean) {
     setBusy("正在读取数据包");
@@ -88,10 +101,12 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       const selected = directory === undefined ? source : await chooseImport(token, directory);
       if (!selected) return;
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
+      setUndone(false);setReviewing(null);
       setSelectedRoots([]); setPortable(false); setParent(""); setMapping({}); setMissing(null);
       setAdoptTemplate(false); setAdoptEvaluation(false);
-      setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);
-      setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);
+      setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
+      setDecisionSearch("");setDecisionPage(0);
+      setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);setExternalQuery("");
       const result = await request<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits });
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
@@ -119,11 +134,12 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     setFailure(""); setReady(null);
     try {
       const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
-      if (!returning && parent) for (const root of externalRoots) if (!links[root]) links[root] = parent;
+      if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
       const options = {
         ticket: source.ticket,
         intent: portable ? "portable-create" : null,
-        target_parent_id: returning || externalRoots.length > 0 ? null : parent || null,
+        target_parent_id: returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null,
+        mount_at_root: !returning && mountAtRoot,
         external_map: links,
         selected_roots: selectedRoots.length ? selectedRoots : null,
         adopt_content_template: !returning && adoptTemplate,
@@ -132,11 +148,12 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         rename: returning ? {} : Object.fromEntries(Object.entries(rename).filter(([, title]) => title.trim())),
         snapshot_fields: returning ? {} : merge,
         template_map: returning ? {} : templateMap,
+        copy_templates: returning ? [] : copyTemplates,
         allow_personal_updates: returning ? [] : personal,
         limits,
       };
       const plan = await request<Preview>(token, "import preview", options);
-      setReady({plan, options});
+      setReady({plan, options, operation:crypto.randomUUID()});
       setDecisions(plan.report.records.filter(record => record.selectable_fields.length > 0 || (record.action === "reuse" && details.only_create)));
       setMissing(null);
       setTemplateConflict(null); setPersonalConflict(null);
@@ -146,15 +163,17 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         const detail = error.details;
         if (errorCode(error) === "TARGET_MAPPING_REQUIRED" && "source_id" in detail) {
           setMissing(String(detail.source_id));
+          setExternalQuery("");
           try {
             const kinds = ["reference", "resource", "section", "attachment"];
-            const rows = await Promise.all(kinds.map(kind => request<List<Item>>(token, "record list", {kind, limit: 500})));
+            const rows = await Promise.all(kinds.map(kind => request<List<Item>>(token, "record list", {kind, limit: 30})));
             setExternalItems(rows.flatMap(row => row.items));
           } catch { setExternalItems([]); }
         }
         if (errorCode(error) === "TEMPLATE_CONFLICT" && "record_key" in detail) {
-          try { setTemplateConflict({key: String(detail.record_key), templates: await request<Template[]>(token, "template list")}); }
-          catch (failure) { setFailure(errorText(failure)); }
+          setTemplateConflict({key:String(detail.record_key),title:"title" in detail?String(detail.title):String(detail.record_key),
+            version:"version" in detail?Number(detail.version):0,
+            equivalents:"equivalent_templates" in detail&&Array.isArray(detail.equivalent_templates)?detail.equivalent_templates:[]});
         }
         if (errorCode(error) === "PERSONAL_UPDATE_REQUIRED" && "id" in detail) setPersonalConflict(String(detail.id));
       }
@@ -163,20 +182,49 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     }
   }
 
+  async function searchExternal() {
+    if(!externalQuery.trim()||busy)return;
+    setBusy("正在查找工作区对象");
+    try{
+      const result=await request<List<SearchHit>>(token,"search query",{query:externalQuery,include_archived:true,limit:150});
+      setExternalItems(result.items.map(hit=>hit.record).filter(record=>
+        ["category","topic","reference","resource","section","attachment"].includes(record.kind)));
+    }catch(error){setFailure(errorText(error));}finally{setBusy("");}
+  }
+
   async function apply() {
-    if (!ready) return;
+    if (!ready || busy) return;
     setBusy("正在提交导入"); setFailure("");
+    function finish(result:ImportResult) {
+      setSummary(result);setReady(null);setFailure("");onChanged();
+    }
     try {
-      const result = await request<{data: {report: Preview["report"]}}>(token, "import apply", {
-        ...ready.options, plan: ready.plan.plan, operation_id: crypto.randomUUID(),
+      const result = await request<ImportResult>(token, "import apply", {
+        ...ready.options, plan: ready.plan.plan, operation_id: ready.operation,
       });
-      setSummary(result.data.report); setReady(null); onChanged();
+      finish(result);
     } catch (error) {
-      setFailure(errorText(error)); setReady(null);
+      const committed=await request<ImportResult|null>(token,"import status",{operation_id:ready.operation}).catch(()=>null);
+      if(committed)finish(committed);
+      else{
+        setFailure(errorText(error));
+        if(errorCode(error)==="PLAN_STALE")setReady(null);
+      }
     } finally { setBusy(""); }
   }
 
-  const shown = summary ?? ready?.plan.report;
+  async function openResult(id:string) {
+    if(!onOpen||busy)return;
+    setBusy("正在定位工作区对象");setFailure("");
+    try {
+      const item=await request<Item>(token,"record get",{id});
+      if(item.deleted_at)throw new Error("该对象当前在回收站中。");
+      onClose();onOpen(item);
+    }catch(error){setFailure(errorText(error));}
+    finally{setBusy("");}
+  }
+
+  const shown = summary?.data.report ?? ready?.plan.report;
   const allowedParent = parentRole !== null && (!sourceTask || portable);
   return <Modal title="导入科研数据" wide onClose={() => { if (!busy) onClose(); }}>
     {context&&<p className="muted">从「{label(context)}」打开导入</p>}
@@ -211,15 +259,25 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           setParent(event.target.value); setReady(null);
         }}>
           <option value="">{topicScope ? "依据包内容或显式映射" : "保留包内层级，根记录可直接挂在工作区"}</option>
+          {parentRole==="branch"&&!externalRoots.length&&<option value="root">把选中根记录挂到工作区根目录</option>}
           {candidates.map(({record, depth}) => <option key={record.id} value={record.id}>{"　".repeat(Math.min(depth, 6))}{label(record)}</option>)}
         </select></label>}
-        {missing && !returning && <label>为来源 ID {missing} 选择本地记录<select value={mapping[missing] ?? ""}
-          onChange={event => { setMapping(previous => ({ ...previous, [missing]: event.target.value })); setReady(null); }}>
-          <option value="">请选择本地目标</option>
-          {allPlaces.map(({record}) => <option key={record.id} value={record.id}>{label(record)}</option>)}
-          {tree.filter(({record}) => record.kind === "topic").map(({record}) => <option key={record.id} value={record.id}>{label(record)} · 选题</option>)}
-          {externalItems.map(record => <option key={record.id} value={record.id}>{label(record)} · {record.kind}</option>)}
-        </select></label>}
+        {missing && !returning && <div className="output-result">
+          <h4>映射包外引用</h4><p className="muted">来源 ID {missing}</p>
+          <label>查找本地对象<input type="search" value={externalQuery} onChange={event=>setExternalQuery(event.target.value)}/></label>
+          <Button disabled={!externalQuery.trim()} onClick={()=>void searchExternal()}>搜索工作区</Button>
+          <label>选择本地记录<select value={mapping[missing] ?? ""}
+            onChange={event => { setMapping(previous => ({ ...previous, [missing]: event.target.value })); setReady(null); }}>
+            <option value="">请选择本地目标</option>
+            {!!mapping[missing]&&<option value={mapping[missing]}>{mapping[missing]}</option>}
+            {[...new Map([...externalItems,...tree.slice(0,100).map(({record})=>record)].map(record=>[record.id,record])).values()]
+              .filter(record=>record.id!==mapping[missing])
+              .map(record => <option key={record.id} value={record.id}>{label(record)} · {record.kind}</option>)}
+          </select></label>
+          <label>或指定本地 UUID<input value={mapping[missing]??""} onChange={event=>{
+            setMapping(previous=>({...previous,[missing]:event.target.value.trim()}));setReady(null);
+          }}/></label>
+        </div>}
         {type === "field" && <details><summary>选择部分方向</summary>
           {details.records.filter(record => record.role === "direction").map(record =>
             <label key={record.key} className="check-field"><input type="checkbox" checked={selectedRoots.includes(record.key)}
@@ -236,15 +294,29 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           }}/> 采用来源的当前评估选择</label>
           {(clearChoices > 0 || omittedChoices > 0) && <p className="muted">来源明确清空 {clearChoices} 项 · 来源省略当前选择 {omittedChoices} 项</p>}
         </>}
-        {templateConflict && !returning && <label>来源模板 {templateConflict.key} 映射到本地等价版本
-          <select value={templateMap[templateConflict.key] ? `${templateMap[templateConflict.key]?.id}/${templateMap[templateConflict.key]?.version}` : ""}
+        {templateConflict && !returning && <div className="output-result">
+          <p>来源模板 · {templateConflict.title}{templateConflict.version>0?" · v"+templateConflict.version:""}</p>
+          <label>选择本地等价版本或另存来源
+          <select value={copyTemplates.includes(templateConflict.key)?"copy":
+            templateMap[templateConflict.key]?`${templateMap[templateConflict.key]?.id}/${templateMap[templateConflict.key]?.version}`:""}
             onChange={event => {
-              const selected = templateConflict.templates.find(template => `${template.id}/${template.version}` === event.target.value);
-              if (selected) setTemplateMap(current => ({...current, [templateConflict.key]: {id: selected.id, version: selected.version}}));
+              const choice=event.target.value;
+              const selected=templateConflict.equivalents.find(template=>`${template.id}/${template.version}`===choice);
+              setTemplateMap(current=>{
+                const next={...current};
+                if(selected)next[templateConflict.key]={id:selected.id,version:selected.version};
+                else delete next[templateConflict.key];
+                return next;
+              });
+              setCopyTemplates(current=>choice==="copy"?[...new Set([...current,templateConflict.key])]:
+                current.filter(key=>key!==templateConflict.key));
               setReady(null);
             }}>
-            <option value="">请选择</option>{templateConflict.templates.map(template => <option key={`${template.id}/${template.version}`} value={`${template.id}/${template.version}`}>{template.title} v{template.version}</option>)}
-          </select></label>}
+            <option value="">请选择</option><option value="copy">以独立模板另存来源版本</option>
+            {templateConflict.equivalents.map(template => <option key={`${template.id}/${template.version}`}
+              value={`${template.id}/${template.version}`}>{template.title} v{template.version}</option>)}
+          </select></label>
+        </div>}
         {personalConflict && !returning && <label className="check-field"><input type="checkbox" checked={personal.includes(personalConflict)}
           onChange={event => { setPersonal(current => event.target.checked ? [...current, personalConflict] : current.filter(id => id !== personalConflict)); setReady(null); }}/>允许更新此个人板块 {personalConflict}</label>}
         <details><summary>排除指定记录{skip.length ? `（${skip.length}）` : ""}</summary>
@@ -255,14 +327,23 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
               onChange={event => {setSkip(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key)); setReady(null);}}/>
               {record.title || record.key} · {record.kind}</label>)}</div>
         </details>
-        {!returning && decisions.length > 0 && <details><summary>处理预览中的差异</summary>
-          {decisions.slice(0, 100).map(record => <div key={record.record_key} className="output-result">
+        {!returning && decisions.length > 0 && <details><summary>处理预览中的差异 · {decisions.length} 项</summary>
+          <label>查找有差异的记录<input type="search" value={decisionSearch}
+            onChange={event=>{setDecisionSearch(event.target.value);setDecisionPage(0);}}/></label>
+          {decisionRows.length===0&&<p className="muted">没有匹配的记录</p>}
+          {decisionRows.slice(decisionIndex*25,(decisionIndex+1)*25).map(record => <div key={record.record_key} className="output-result">
             <strong>{recordByKey.get(record.record_key)?.title ?? record.record_key}</strong>
+            {ready&&<Button variant="ghost" onClick={()=>setReviewing(record.record_key)}>核对本地与来源</Button>}
             {record.selectable_fields.map(field => <label key={field} className="check-field"><input type="checkbox" checked={Boolean(merge[record.record_key]?.includes(field))}
               onChange={event => {setMerge(current => ({...current, [record.record_key]: event.target.checked ? [...(current[record.record_key] ?? []), field] : (current[record.record_key] ?? []).filter(value => value !== field)})); setReady(null);}}/>采用来源 {field}</label>)}
             {details.only_create && ["category", "topic", "reference", "resource"].includes(record.kind) &&
               <label>新名称（另建）<input value={rename[record.record_key] ?? ""} onChange={event => {setRename(current => ({...current, [record.record_key]: event.target.value})); setReady(null);}}/></label>}
           </div>)}
+          {lastDecisionPage>0&&<div className="evaluation-controls">
+            <Button disabled={decisionIndex===0} onClick={()=>setDecisionPage(decisionIndex-1)}>上一页</Button>
+            <span className="muted">第 {decisionIndex+1} 页 / {lastDecisionPage+1} 页</span>
+            <Button disabled={decisionIndex>=lastDecisionPage} onClick={()=>setDecisionPage(decisionIndex+1)}>下一页</Button>
+          </div>}
         </details>}
       </fieldset>}
     </div>}
@@ -270,27 +351,22 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     {busy && <p role="status" className="quiet-note">{busy}</p>}
     {shown && <section className="import-preview" aria-label="导入影响">
       <h3>{summary ? "导入已提交" : "变更预览"}</h3>
-      <div className="import-counts">
-        {Object.entries(OUTCOMES).map(([key, name]) => {
-          const count = shown.records.filter(record => record.action === key).length;
-          return count ? <span className="tag" key={key}>{name} {count.toLocaleString()}</span> : null;
-        })}
-        {shown.asset_changes.length > 0 && <span className="tag">资产登记或补齐 {shown.asset_changes.length}</span>}
-        {shown.inferred_links.length > 0 && <span className="tag">补齐正文引用关系 {shown.inferred_links.length}</span>}
-        {shown.omitted.length > 0 && <span className="tag">未带入 {shown.omitted.length}</span>}
-      </div>
-      <ul>{shown.records.slice(0, 100).map(record => <li key={record.record_key}>
-        <strong>{recordByKey.get(record.record_key)?.title ?? record.record_key}</strong>
-        <span>{OUTCOMES[record.action] ?? record.action}</span>
-        {record.differences.length > 0 && <small>差异字段 {record.differences.join("、")}</small>}
-      </li>)}</ul>
-      {shown.records.length > 100 && <p className="muted">这里显示前 100 条记录。</p>}
-      {summary && <Status>当前工作区已更新</Status>}
+      {ready&&!summary&&<p className="muted">{ready.plan.entries.toLocaleString()} 个包内条目 · {ready.plan.bytes.toLocaleString()} 字节</p>}
+      {summary&&<p className="muted">导入批次 {summary.operation_id} · 工作区修订 {summary.workspace_revision}</p>}
+      <ImportReportView key={summary?.operation_id??ready?.plan.plan} report={shown} titles={titles}
+        onReview={ready&&!busy?row=>setReviewing(row.record_key):undefined}
+        onOpen={summary&&!undone&&onOpen&&!busy?id=>void openResult(id):undefined}/>
+      {summary&&<Status>{undone?"此批次已撤销":summary.changed?"当前工作区已更新":"本次无需写入业务变更"}</Status>}
     </section>}
     <div className="modal-actions">
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
+      {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>预览撤销批次</Button>}
       {details && !summary && <Button onClick={() => void preview()} disabled={!!busy}>预览变更</Button>}
       {ready && <Button icon={Check} variant="primary" onClick={() => void apply()} disabled={!!busy}>确认导入</Button>}
     </div>
+    {reviewing&&ready&&<ImportReviewDialog token={token} keyToReview={reviewing} options={ready.options} plan={ready.plan.plan}
+      onClose={()=>setReviewing(null)} onStale={()=>{setReviewing(null);setReady(null);}}/>}
+    {undo&&summary&&<ImportUndo token={token} batchId={summary.operation_id} onClose={()=>setUndo(false)}
+      onDone={()=>{setUndo(false);setUndone(true);onChanged();}}/>}
   </Modal>;
 }

@@ -303,7 +303,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
     {recordManagement&&<RecordManagement token={token} tree={tree} item={recordManagement} initialMode="archive"
       onClose={()=>setRecordManagement(null)} onChanged={()=>refreshManagedRecord(recordManagement)}/>}
     {exchange?.mode==="import"&&<ImportDialog token={token} tree={tree} context={exchange.item}
-      onClose={()=>setExchange(null)} onChanged={onChanged}/>}
+      onClose={()=>setExchange(null)} onChanged={onChanged} onOpen={onOpenItem}/>}
     {exchange?.mode==="export"&&<ExportDialog token={token} workspaceId={workspaceId} tree={tree}
       item={{id:exchange.item.id,name:label(exchange.item),kind:exchange.item.kind,scopeId:exchange.item.scope_id}}
       onClose={()=>setExchange(null)}/>}

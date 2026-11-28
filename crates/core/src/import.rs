@@ -45,6 +45,8 @@ pub struct ImportRequest {
     pub external_map: BTreeMap<Uuid, Uuid>,
     #[serde(default)]
     pub template_map: BTreeMap<String, TemplateSelection>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub copy_templates: BTreeSet<String>,
     #[serde(default)]
     pub skip_records: BTreeSet<String>,
     #[serde(default)]
@@ -92,6 +94,8 @@ struct ImportReport {
     omitted: Vec<Value>,
     additional_changes: Vec<Value>,
     inferred_links: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<Value>,
 }
 
 impl Workspace {
@@ -122,9 +126,32 @@ impl Workspace {
         package: Package,
         request: ImportRequest,
     ) -> Result<Value> {
+        self.preview_import_inner(package, request, None)
+    }
+
+    pub(crate) fn preview_import_record(
+        &self,
+        request: ImportRequest,
+        key: &str,
+        confirmed_plan: &str,
+    ) -> Result<Value> {
+        let package = Package::load(self, &request.path, &request.limits)?;
+        self.preview_import_inner(package, request, Some((key, confirmed_plan)))
+    }
+
+    fn preview_import_inner(
+        &self,
+        package: Package,
+        request: ImportRequest,
+        review: Option<(&str, &str)>,
+    ) -> Result<Value> {
         self.read(|db, manifest| {
             let intent = import_intent(&package, &request, manifest.workspace_id)?;
             let revision = revision(db)?;
+            let plan = plan_fingerprint(&package, &request, manifest.workspace_id, revision)?;
+            if review.is_some_and(|(_,expected)|expected!=plan) {
+                return Err(Error::new("PLAN_STALE","导入依据已变化，请重新预览"));
+            }
             let graph = Graph::new(&package)?;
             let mut simulation = Connection::open_in_memory()?;
             {
@@ -137,8 +164,13 @@ impl Workspace {
             let mut files = FileChanges::default();
             let operation = Uuid::new_v4();
             begin_operation(&tx, operation, "preview")?;
-            let (report, _) = execute_import(self, &tx, &mut files, operation, &graph, &request, intent, manifest.workspace_id)?;
-            let plan = plan_fingerprint(&package, &request, manifest.workspace_id, revision)?;
+            let (report, _) = execute_import(self, &tx, &mut files, operation, &graph, &request, intent, manifest.workspace_id,
+                review.map(|(key,_)|key))?;
+            if let Some((key,_))=review {
+                let record=report.records.iter().find(|record|record.record_key==key)
+                    .ok_or_else(||Error::new("INVALID_INPUT","所选记录不在预览范围内"))?;
+                return Ok(json!({"plan":plan,"record":record,"review":report.review}));
+            }
             Ok(json!({
                 "plan": plan, "workspace_id": manifest.workspace_id, "workspace_revision": revision,
                 "package_id": package.manifest.package_id, "package_fingerprint": package.fingerprint,
@@ -182,7 +214,7 @@ impl Workspace {
             }
             let graph = Graph::new(&package)?;
             let (report, changed) = execute_import(
-                self, db, files, operation, &graph, &request, intent, identity,
+                self, db, files, operation, &graph, &request, intent, identity, None,
             )?;
             Ok((
                 changed,
@@ -625,6 +657,7 @@ struct Importer<'a, 'b> {
     current: Vec<(Uuid, Option<WireRef>)>,
     root_indices: HashSet<usize>,
     inferred: Vec<(Uuid, Kind, Uuid)>,
+    review_key: Option<String>,
 }
 
 fn execute_import(
@@ -636,6 +669,7 @@ fn execute_import(
     request: &ImportRequest,
     intent: ImportIntent,
     workspace_id: Uuid,
+    review_key: Option<&str>,
 ) -> Result<(ImportReport, bool)> {
     let package = graph.package;
     for key in request.snapshot_fields.keys() {
@@ -647,6 +681,19 @@ fn execute_import(
             return Err(
                 Error::new("INVALID_IMPORT_OPTIONS", "字段合并只能用于包内快照记录")
                     .with_details(json!({"record_key": key})),
+            );
+        }
+    }
+    for key in &request.copy_templates {
+        if request.template_map.contains_key(key)
+            || graph
+                .keys
+                .get(key.as_str())
+                .is_none_or(|&index| package.records[index].kind != "template")
+        {
+            return Err(
+                Error::new("INVALID_IMPORT_OPTIONS", "请选择要另存的包内模板版本")
+                    .with_details(json!({"record_key":key})),
             );
         }
     }
@@ -666,6 +713,7 @@ fn execute_import(
             || request.adopt_current_evaluation
             || !request.external_map.is_empty()
             || !request.template_map.is_empty()
+            || !request.copy_templates.is_empty()
             || !request.allow_personal_updates.is_empty()
         {
             return Err(crate::task::scope_error(
@@ -739,11 +787,13 @@ fn execute_import(
             omitted: package.manifest.omitted.clone(),
             additional_changes: Vec::new(),
             inferred_links: Vec::new(),
+            review: None,
         },
         instantiate: Vec::new(),
         current: Vec::new(),
         root_indices,
         inferred: Vec::new(),
+        review_key: review_key.map(str::to_owned),
     };
     for root in roots {
         if graph.internal(&root, None)?.is_none() {
@@ -897,7 +947,7 @@ impl Importer<'_, '_> {
             }
         } else if record_by_id(self.editor.db, mapped)?.is_none() {
             return Err(Error::new("TARGET_MAPPING_REQUIRED", "包外映射目标不存在")
-                .with_details(json!({"mapped": mapped})));
+                .with_details(json!({"source_id": id, "mapped": mapped})));
         }
         Ok(Mapping {
             id: mapped,
@@ -917,6 +967,26 @@ impl Importer<'_, '_> {
             let id = Uuid::parse_str(&id)
                 .map_err(|_| Error::new("WORKSPACE_CORRUPT", "已记录的导入映射无效"))?;
             self.validate_previous_mount(index, raw, id)?;
+            if raw.kind == "template" {
+                let requested = self
+                    .request
+                    .template_map
+                    .get(&raw.record_key)
+                    .map(|selection| (selection.id, Some(selection.version)))
+                    .or_else(|| {
+                        self.request
+                            .copy_templates
+                            .contains(&raw.record_key)
+                            .then(|| (self.copied_template_id(raw), record_version(raw)))
+                    });
+                if requested.is_some_and(|mapping| mapping != (id, version)) {
+                    return Err(Error::new(
+                        "IMPORT_MAPPING_CONFLICT",
+                        "该模板已导入并绑定本地版本",
+                    )
+                    .with_details(json!({"record_key":raw.record_key,"id":id,"version":version})));
+                }
+            }
             return Ok((Mapping { id, version }, "already_applied", Vec::new()));
         }
         if raw.kind == "template" {
@@ -1008,6 +1078,7 @@ impl Importer<'_, '_> {
                 BodyBaseline::Omitted => BodyBaseline::Omitted,
             };
             let differences = differences(&existing, &fields, body.as_deref());
+            self.capture_review(raw, &existing, &fields, body.as_deref(), &differences)?;
             let provided_body = body.is_some();
             self.editor.update(existing, fields, body, baseline)?;
             if provided_body {
@@ -1023,13 +1094,11 @@ impl Importer<'_, '_> {
             self.asset(raw, &fields)?;
         }
         if let Some(mut existing) = candidate {
-            let mut diff = differences(&existing, &fields, None);
-            if let Some(body_path) = raw.fields.get("body_file").and_then(Value::as_str) {
-                let body = self.rewrite_links(&package.markdown(body_path)?)?;
-                if digest(body.as_bytes()) != existing.body_hash.clone().unwrap_or_default() {
-                    diff.push("body".into());
-                }
-            }
+            let incoming_body = read_body()?
+                .map(|text| self.rewrite_links(&text))
+                .transpose()?;
+            let diff = differences(&existing, &fields, incoming_body.as_deref());
+            self.capture_review(raw, &existing, &fields, incoming_body.as_deref(), &diff)?;
             if raw.op == Operation::Create {
                 return Ok((Mapping { id, version: None }, "reuse", diff));
             }
@@ -1043,9 +1112,7 @@ impl Importer<'_, '_> {
             let mut body = None;
             for field in selected {
                 if field == "body" {
-                    body = read_body()?
-                        .map(|text| self.rewrite_links(&text))
-                        .transpose()?;
+                    body = incoming_body.clone();
                 } else if mutable_field(kind, &field) {
                     if let Some(value) = fields.get(&field) {
                         patch.insert(field, value.clone());
@@ -1105,6 +1172,69 @@ impl Importer<'_, '_> {
         }
         self.queue_current(raw, id);
         Ok((Mapping { id, version: None }, "create", Vec::new()))
+    }
+
+    fn capture_review(
+        &mut self,
+        raw: &ExchangeRecord,
+        existing: &Record,
+        incoming: &Fields,
+        body: Option<&str>,
+        diff: &[String],
+    ) -> Result<()> {
+        if self.review_key.as_deref() != Some(&raw.record_key) {
+            return Ok(());
+        }
+        let selected = self.request.snapshot_fields.get(&raw.record_key);
+        let uses_source = |field: &str| {
+            raw.op == Operation::Update
+                || raw.op == Operation::Snapshot
+                    && (selected.is_some_and(|selected| selected.iter().any(|name| name == field))
+                        || self.request.adopt_content_template
+                            && matches!(field, "content_template_id" | "content_template_version"))
+        };
+        let fields=diff.iter().filter(|key|key.as_str()!="body").map(|key| json!({
+            "field":key,"local":review_value(existing.fields.get(key)),"incoming":review_value(incoming.get(key)),
+            "uses_source":uses_source(key),
+        })).collect::<Vec<_>>();
+        let body = body
+            .filter(|_| diff.iter().any(|key| key == "body"))
+            .map(|value| {
+                let before = existing
+                    .body_path
+                    .as_ref()
+                    .and_then(|path| self.editor.files.markdown(self.editor.workspace, path).ok());
+                json!({"field":"body","local":before.as_deref().map(|body|review_text(body,800)),
+                "incoming":review_text(value,800),"local_hash":existing.body_hash,
+                "incoming_hash":digest(value.as_bytes()),"uses_source":uses_source("body")})
+            });
+        let mut assessment = None;
+        if raw.op == Operation::Snapshot && matches!(existing.role(), "direction" | "topic") {
+            let current = crate::evaluation::current_evaluation(self.editor.db, existing)?;
+            let local = current
+                .map(|record| evaluation_review(record.id, &record.fields))
+                .transpose()?;
+            let incoming = match raw.reference("current_evaluation")? {
+                Some(source) => {
+                    if let Some(index) = self.graph.internal(&source, None)? {
+                        let record = &self.graph.package.records[index];
+                        json!({"state":"selected","reference":source,"summary":crate::evaluation::evaluation_summary(&record.fields).ok(),
+                            "evaluated_at":record.fields.get("evaluated_at"),"template":record.fields["template_snapshot"].get("title"),
+                            "version":record.fields["template_snapshot"].get("version")})
+                    } else {
+                        json!({"state":"selected","reference":source})
+                    }
+                }
+                None => {
+                    json!({"state":if raw.fields.contains_key("current_evaluation"){"clear"}else{"omitted"}})
+                }
+            };
+            assessment = Some(json!({"local":local,"incoming":incoming,
+                "uses_source":self.request.adopt_current_evaluation&&raw.fields.contains_key("current_evaluation")}));
+        }
+        self.report.review = Some(json!({"record_key":raw.record_key,"target_id":existing.id,
+            "title":existing.title(),"fields":fields,"body":body,"assessment":assessment}));
+        Ok(())
     }
 
     fn add_outcome(
@@ -1371,14 +1501,23 @@ impl Importer<'_, '_> {
 
     fn template(&mut self, raw: &ExchangeRecord) -> Result<(Mapping, &'static str, Vec<String>)> {
         let version = record_version(raw).ok_or_else(|| format_error("模板缺少版本"))?;
-        let id = raw.id.unwrap_or_else(|| {
+        let source_id = raw.id.unwrap_or_else(|| {
             derived_uuid(&[
                 self.graph.package.manifest.package_id.as_bytes(),
                 raw.record_key.as_bytes(),
             ])
         });
+        let copy = self.request.copy_templates.contains(&raw.record_key);
+        let id = if copy {
+            self.copied_template_id(raw)
+        } else {
+            source_id
+        };
         let mut fields = raw.fields.clone();
         fields.insert("id".into(), json!(id));
+        if copy {
+            fields.insert("builtin".into(), json!(false));
+        }
         let template: Template = serde_json::from_value(Value::Object(fields))
             .map_err(|error| format_error(error.to_string()))?;
         crate::templates::validate_template(&template)?;
@@ -1402,12 +1541,18 @@ impl Importer<'_, '_> {
         }
         if let Some(existing) = template_by_version(self.editor.db, id, version)? {
             if !equivalent_template(&template, &existing) {
+                let equivalent: Vec<_> = crate::templates::list_templates(self.editor.db)?
+                    .iter()
+                    .filter(|local| equivalent_template(&template, local))
+                    .map(|local| json!({"id":local.id,"version":local.version,"title":local.title}))
+                    .collect();
                 return Err(Error::new(
                     "TEMPLATE_CONFLICT",
-                    "同 ID 和版本的模板定义不同，请选择等价版本",
+                    "同 ID 和版本的模板定义不同，请选择等价版本或另存来源模板",
                 )
                 .with_details(
-                    json!({"record_key": raw.record_key, "id": id, "version": version}),
+                    json!({"record_key": raw.record_key, "id": id, "version": version,
+                        "title":template.title,"equivalent_templates":equivalent}),
                 ));
             }
             return Ok((
@@ -1429,6 +1574,14 @@ impl Importer<'_, '_> {
             "create",
             Vec::new(),
         ))
+    }
+
+    fn copied_template_id(&self, raw: &ExchangeRecord) -> Uuid {
+        derived_uuid(&[
+            b"import-template-copy",
+            self.graph.package.manifest.package_id.as_bytes(),
+            raw.record_key.as_bytes(),
+        ])
     }
 
     fn queue_current(&mut self, raw: &ExchangeRecord, id: Uuid) {
@@ -1517,4 +1670,24 @@ fn differences(existing: &Record, fields: &Fields, body: Option<&str>) -> Vec<St
         }
     }
     result
+}
+
+fn review_text(value: &str, limit: usize) -> Value {
+    let mut chars = value.chars();
+    let text = chars.by_ref().take(limit).collect::<String>();
+    json!({"text":text,"truncated":chars.next().is_some()})
+}
+
+fn review_value(value: Option<&Value>) -> Option<Value> {
+    value.map(|value| match value {
+        Value::String(text) => review_text(text, 280),
+        value => review_text(&value.to_string(), 280),
+    })
+}
+
+fn evaluation_review(id: Uuid, fields: &Fields) -> Result<Value> {
+    Ok(
+        json!({"id":id,"summary":crate::evaluation::evaluation_summary(fields)?,"evaluated_at":fields.get("evaluated_at"),
+        "template":fields["template_snapshot"].get("title"),"version":fields["template_snapshot"].get("version")}),
+    )
 }

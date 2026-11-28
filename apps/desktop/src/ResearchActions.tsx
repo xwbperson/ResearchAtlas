@@ -434,6 +434,7 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭窗口</Button></div>
     </Modal>
     {returning && <ImportDialog token={token} tree={tree} expectedTaskId={returning} onClose={() => setReturning(null)}
-      onChanged={() => { onChanged(); void reload().catch(error => setFailure(errorText(error))); }}/>}
+      onChanged={() => { onChanged(); void reload().catch(error => setFailure(errorText(error))); }}
+      onOpen={item=>{onClose();onOpenTarget(item);}}/>}
   </>;
 }
