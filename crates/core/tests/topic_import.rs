@@ -1,4 +1,7 @@
-use research_core::{ImportRequest, Kind, RecordQuery, ReferenceChoice, Workspace, dispatch};
+use research_core::{
+    Error, ImportRequest, Kind, RecordQuery, ReferenceChoice, Workspace, dispatch,
+    dispatch_with_import_observer,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
@@ -38,6 +41,67 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
             preview["plan"].as_str().unwrap().into(),
         )
         .unwrap()
+}
+
+#[test]
+fn observed_import_reports_progress_and_cancels_before_committing() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "导入进度").unwrap();
+    let direction = add_direction(&workspace);
+    let path = temp.path().join("topic.json");
+    fs::write(&path, serde_json::to_vec(&example()).unwrap()).unwrap();
+    let options = request(&path, direction);
+    let initial_revision = workspace.info().unwrap().workspace_revision;
+    let preview = workspace.preview_import(options.clone()).unwrap();
+
+    for stop_at in ["records", "history", "committing"] {
+        let operation = Uuid::new_v4();
+        let mut payload = serde_json::to_value(&options).unwrap();
+        payload["operation_id"] = json!(operation);
+        payload["plan"] = preview["plan"].clone();
+        let observed = std::sync::Mutex::new(Vec::new());
+        let observer = |progress: research_core::ImportProgress| {
+            observed.lock().unwrap().push(progress);
+            if progress.stage == stop_at && (stop_at == "committing" || progress.processed >= 1) {
+                return Err(Error::new("IMPORT_CANCELLED", "cancelled by user"));
+            }
+            Ok(())
+        };
+        let error = dispatch_with_import_observer(&workspace, "import apply", payload, &observer)
+            .unwrap_err();
+        assert_eq!(error.code, "IMPORT_CANCELLED");
+        assert!(
+            observed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|item| item.stage == stop_at)
+        );
+        assert_eq!(
+            workspace.info().unwrap().workspace_revision,
+            initial_revision
+        );
+        assert_eq!(workspace.info().unwrap().topic_count, 0);
+        assert!(workspace.operation_status(operation).unwrap().is_none());
+    }
+
+    let mut payload = serde_json::to_value(&options).unwrap();
+    payload["operation_id"] = json!(Uuid::new_v4());
+    payload["plan"] = preview["plan"].clone();
+    let observed = std::sync::Mutex::new(Vec::new());
+    let observer = |progress: research_core::ImportProgress| {
+        observed.lock().unwrap().push(progress);
+        Ok(())
+    };
+    dispatch_with_import_observer(&workspace, "import apply", payload, &observer).unwrap();
+    let observed = observed.lock().unwrap();
+    assert!(
+        observed
+            .iter()
+            .any(|item| item.stage == "records" && item.processed == item.total && item.total > 0)
+    );
+    assert_eq!(observed.last().unwrap().stage, "committing");
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
 }
 
 #[test]

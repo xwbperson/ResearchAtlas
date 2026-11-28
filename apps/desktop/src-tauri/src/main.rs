@@ -7,7 +7,7 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
     BackupPreview, BibliographyFormat, Error, ExportFormat, ExportHistory, ExportRequest,
     ExportScope, PackageLimits, RepairOptions, RepairPlan, RestoreDestination, Result,
-    TrashPurgePreview, Workspace, WorkspaceInfo, dispatch,
+    TrashPurgePreview, Workspace, WorkspaceInfo, dispatch, dispatch_with_import_observer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,8 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, mpsc};
-use std::time::Duration;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU8, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
@@ -26,10 +30,65 @@ struct Session {
     recent_updates: Mutex<()>,
     active: Mutex<Option<(Uuid, Workspace)>>,
     imports: Mutex<BTreeMap<Uuid, (Uuid, PathBuf)>>,
+    import_jobs: Mutex<BTreeMap<Uuid, (Uuid, Arc<ImportJob>)>>,
     repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
     restore: Mutex<Option<RestoreGrant>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     drop_targets: Mutex<Vec<(Uuid, Option<AttachmentDropTarget>)>>,
+}
+
+const IMPORT_RUNNING: u8 = 0;
+const IMPORT_CANCELLED: u8 = 1;
+const IMPORT_COMMITTING: u8 = 2;
+
+#[derive(Default)]
+struct ImportJob {
+    state: AtomicU8,
+    in_use: AtomicBool,
+}
+
+impl ImportJob {
+    fn request_cancel(&self) -> Result<bool> {
+        match self.state.compare_exchange(
+            IMPORT_RUNNING,
+            IMPORT_CANCELLED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) | Err(IMPORT_CANCELLED) => Ok(true),
+            Err(IMPORT_COMMITTING) => Ok(false),
+            Err(_) => Err(session_error()),
+        }
+    }
+
+    fn checkpoint(&self, committing: bool) -> Result<()> {
+        let state = if committing {
+            self.state
+                .compare_exchange(
+                    IMPORT_RUNNING,
+                    IMPORT_COMMITTING,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .map(|_| IMPORT_RUNNING)
+                .unwrap_or_else(|state| state)
+        } else {
+            self.state.load(Ordering::SeqCst)
+        };
+        match state {
+            IMPORT_RUNNING => Ok(()),
+            IMPORT_CANCELLED => Err(Error::new("IMPORT_CANCELLED", "导入已取消，未提交本次变更")),
+            _ => Err(Error::new("IMPORT_JOB_ACTIVE", "导入操作已进入提交")),
+        }
+    }
+}
+
+struct ActiveImportCall(Arc<ImportJob>);
+
+impl Drop for ActiveImportCall {
+    fn drop(&mut self) {
+        self.0.in_use.store(false, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +161,10 @@ impl Session {
     ) -> Result<()> {
         let mut active = self.active.lock().map_err(|_| session_error())?;
         self.imports.lock().map_err(|_| session_error())?.clear();
+        self.import_jobs
+            .lock()
+            .map_err(|_| session_error())?
+            .clear();
         self.repairs.lock().map_err(|_| session_error())?.clear();
         *self.restore.lock().map_err(|_| session_error())? = None;
         self.drop_targets
@@ -120,6 +183,18 @@ impl Session {
             .map_err(|_| session_error())?
             .as_ref()
             .map(|(token, _)| *token))
+    }
+
+    fn import_job(&self, token: Uuid, id: Uuid) -> Result<Arc<ImportJob>> {
+        self.with_selected(token, |_| {
+            self.import_jobs
+                .lock()
+                .map_err(|_| session_error())?
+                .get(&id)
+                .filter(|(session, _)| *session == token)
+                .map(|(_, job)| job.clone())
+                .ok_or_else(|| Error::new("IMPORT_JOB_NOT_FOUND", "导入操作已结束，请重新开始"))
+        })
     }
 
     fn save_restore(&self, grant: RestoreGrant, refresh: bool) -> Result<()> {
@@ -193,6 +268,34 @@ fn session_error() -> Error {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn import_cancellation_and_commit_boundary_are_mutually_exclusive() {
+        for _ in 0..32 {
+            let job = Arc::new(ImportJob::default());
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let (cancelled, committing) = std::thread::scope(|scope| {
+                let a = job.clone();
+                let a_barrier = barrier.clone();
+                let cancel = scope.spawn(move || {
+                    a_barrier.wait();
+                    a.request_cancel().unwrap()
+                });
+                let b = job.clone();
+                let commit = scope.spawn(move || {
+                    barrier.wait();
+                    b.checkpoint(true).is_ok()
+                });
+                (cancel.join().unwrap(), commit.join().unwrap())
+            });
+            assert_ne!(cancelled, committing);
+            if cancelled {
+                assert_eq!(job.checkpoint(false).unwrap_err().code, "IMPORT_CANCELLED");
+            } else {
+                assert!(!job.request_cancel().unwrap());
+            }
+        }
+    }
 
     #[test]
     fn forgetting_one_recent_workspace_only_updates_the_saved_list() {
@@ -656,12 +759,44 @@ async fn select_workspace(
 }
 
 #[tauri::command]
+fn begin_import_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<()> {
+    state.with_selected(token, |_| {
+        let mut jobs = state.import_jobs.lock().map_err(|_| session_error())?;
+        if jobs.contains_key(&job) {
+            return Err(Error::new("IMPORT_JOB_EXISTS", "导入操作标识已使用"));
+        }
+        jobs.insert(job, (token, Arc::new(ImportJob::default())));
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn cancel_import_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<bool> {
+    state.import_job(token, job)?.request_cancel()
+}
+
+#[tauri::command]
+fn end_import_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<()> {
+    state.with_selected(token, |_| {
+        let mut jobs = state.import_jobs.lock().map_err(|_| session_error())?;
+        if let Some((session, operation)) = jobs.get(&job) {
+            if *session != token || operation.in_use.load(Ordering::SeqCst) {
+                return Err(Error::new("IMPORT_JOB_ACTIVE", "导入操作仍在进行"));
+            }
+            jobs.remove(&job);
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
 async fn research_request(
     app: AppHandle,
     state: State<'_, Session>,
     token: Uuid,
     command: String,
     mut payload: Value,
+    progress_id: Option<Uuid>,
 ) -> Result<Value> {
     let workspace = state.selected(token)?;
     if matches!(
@@ -716,8 +851,45 @@ async fn research_request(
             "请通过系统文件对话框选择附件位置",
         ));
     }
+    let running = if let Some(id) = progress_id {
+        if !matches!(command.as_str(), "import preview" | "import apply") {
+            return Err(Error::new("INVALID_INPUT", "此命令不支持导入进度"));
+        }
+        let job = state.import_job(token, id)?;
+        if job
+            .in_use
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(Error::new("IMPORT_JOB_ACTIVE", "导入操作仍在进行"));
+        }
+        Some((id, ActiveImportCall(job)))
+    } else {
+        None
+    };
     worker(move || {
-        let result = dispatch(&workspace, &command, payload)?;
+        let result = if let Some((job_id, active)) = &running {
+            let last = Mutex::new((None, Instant::now() - Duration::from_secs(1)));
+            let observer = |progress: research_core::ImportProgress| {
+                active.0.checkpoint(progress.stage == "committing")?;
+                let mut previous = last.lock().map_err(|_| session_error())?;
+                let now = Instant::now();
+                if previous.0 != Some(progress.stage) || now.duration_since(previous.1) >= Duration::from_millis(150)
+                    || (progress.total > 0 && progress.processed == progress.total)
+                {
+                    *previous = (Some(progress.stage), now);
+                    let _ = app.emit("researchatlas-import-progress", serde_json::json!({
+                        "token":token,"job":job_id,"mode":if command == "import preview" {"preview"} else {"apply"},
+                        "stage":progress.stage,"processed":progress.processed,"total":progress.total,
+                        "cancellable":progress.stage != "committing",
+                    }));
+                }
+                Ok(())
+            };
+            dispatch_with_import_observer(&workspace, &command, payload, &observer)?
+        } else {
+            dispatch(&workspace, &command, payload)?
+        };
         if command == "workspace repair-schema" && result["repaired"] == true {
             resume_workspace_watcher(&app, token)?;
         }
@@ -1661,6 +1833,9 @@ fn main() {
             forget_recent_workspace,
             open_recent,
             open_last_workspace,
+            begin_import_job,
+            cancel_import_job,
+            end_import_job,
             research_request,
             preview_trash_purge,
             apply_trash_purge,

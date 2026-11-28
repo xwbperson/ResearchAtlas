@@ -24,6 +24,31 @@ use uuid::Uuid;
 mod papers;
 pub use papers::ReferenceChoice;
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ImportProgress {
+    pub stage: &'static str,
+    pub processed: usize,
+    pub total: usize,
+}
+
+pub type ImportObserver<'a> = dyn Fn(ImportProgress) -> Result<()> + 'a;
+
+fn progress(
+    observer: Option<&ImportObserver<'_>>,
+    stage: &'static str,
+    processed: usize,
+    total: usize,
+) -> Result<()> {
+    if let Some(observer) = observer {
+        observer(ImportProgress {
+            stage,
+            processed,
+            total,
+        })?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImportIntent {
@@ -126,8 +151,18 @@ impl Workspace {
     }
 
     pub fn preview_import(&self, request: ImportRequest) -> Result<Value> {
+        self.preview_import_observed(request, None)
+    }
+
+    pub(crate) fn preview_import_observed(
+        &self,
+        request: ImportRequest,
+        observer: Option<&ImportObserver<'_>>,
+    ) -> Result<Value> {
+        progress(observer, "loading", 0, 0)?;
         let package = Package::load(self, &request.path, &request.limits)?;
-        self.preview_loaded_import(package, request)
+        progress(observer, "preparing", 0, 0)?;
+        self.preview_import_inner(package, request, None, observer)
     }
 
     pub(crate) fn preview_loaded_import(
@@ -135,7 +170,7 @@ impl Workspace {
         package: Package,
         request: ImportRequest,
     ) -> Result<Value> {
-        self.preview_import_inner(package, request, None)
+        self.preview_import_inner(package, request, None, None)
     }
 
     pub(crate) fn preview_import_record(
@@ -145,7 +180,7 @@ impl Workspace {
         confirmed_plan: &str,
     ) -> Result<Value> {
         let package = Package::load(self, &request.path, &request.limits)?;
-        self.preview_import_inner(package, request, Some((key, confirmed_plan)))
+        self.preview_import_inner(package, request, Some((key, confirmed_plan)), None)
     }
 
     fn preview_import_inner(
@@ -153,6 +188,7 @@ impl Workspace {
         package: Package,
         request: ImportRequest,
         review: Option<(&str, &str)>,
+        observer: Option<&ImportObserver<'_>>,
     ) -> Result<Value> {
         self.read(|db, manifest| {
             let intent = import_intent(&package, &request, manifest.workspace_id)?;
@@ -175,7 +211,8 @@ impl Workspace {
             let operation = Uuid::new_v4();
             begin_operation(&tx, operation, "preview")?;
             let (report, _) = execute_import(self, &tx, &mut files, operation, &graph, &request, intent, manifest.workspace_id,
-                review.map(|(key,_)|key))?;
+                review.map(|(key,_)|key), observer)?;
+            progress(observer, "finishing", 0, 0)?;
             if let Some((key,_))=review {
                 let record=report.records.iter().find(|record|record.record_key==key)
                     .ok_or_else(||Error::new("INVALID_INPUT","所选记录不在预览范围内"))?;
@@ -195,8 +232,20 @@ impl Workspace {
         request: ImportRequest,
         confirmed_plan: String,
     ) -> Result<Value> {
+        self.apply_import_observed(operation, request, confirmed_plan, None)
+    }
+
+    pub(crate) fn apply_import_observed(
+        &self,
+        operation: Uuid,
+        request: ImportRequest,
+        confirmed_plan: String,
+        observer: Option<&ImportObserver<'_>>,
+    ) -> Result<Value> {
+        progress(observer, "loading", 0, 0)?;
         let package = Package::load(self, &request.path, &request.limits)?;
-        self.apply_loaded_import(operation, package, request, confirmed_plan)
+        progress(observer, "preparing", 0, 0)?;
+        self.apply_loaded_import_observed(operation, package, request, confirmed_plan, observer)
     }
 
     pub(crate) fn apply_loaded_import(
@@ -205,6 +254,17 @@ impl Workspace {
         package: Package,
         request: ImportRequest,
         confirmed_plan: String,
+    ) -> Result<Value> {
+        self.apply_loaded_import_observed(operation, package, request, confirmed_plan, None)
+    }
+
+    fn apply_loaded_import_observed(
+        &self,
+        operation: Uuid,
+        package: Package,
+        request: ImportRequest,
+        confirmed_plan: String,
+        observer: Option<&ImportObserver<'_>>,
     ) -> Result<Value> {
         let request_hash = json!({"import": request, "plan": confirmed_plan, "package_fingerprint": package.fingerprint});
         self.write_transaction(operation, &request_hash, |db, files| {
@@ -224,8 +284,10 @@ impl Workspace {
             }
             let graph = Graph::new(&package)?;
             let (report, changed) = execute_import(
-                self, db, files, operation, &graph, &request, intent, identity, None,
+                self, db, files, operation, &graph, &request, intent, identity, None, observer,
             )?;
+            // After this checkpoint the journal may publish files and commit the database.
+            progress(observer, "committing", 0, 0)?;
             Ok((
                 changed,
                 json!({
@@ -679,6 +741,7 @@ fn execute_import(
     intent: ImportIntent,
     workspace_id: Uuid,
     review_key: Option<&str>,
+    observer: Option<&ImportObserver<'_>>,
 ) -> Result<(ImportReport, bool)> {
     let package = graph.package;
     if request.topics_only {
@@ -918,7 +981,10 @@ fn execute_import(
         }
     }
     let mut task_effects = Vec::new();
-    for position in order {
+    let total = order.len();
+    progress(observer, "records", 0, total)?;
+    for (processed, position) in order.into_iter().enumerate() {
+        progress(observer, "records", processed, total)?;
         let raw = &package.records[position];
         if raw.kind == "relation" {
             let cross = raw
@@ -975,13 +1041,17 @@ fn execute_import(
             )?;
         }
     }
+    progress(observer, "records", total, total)?;
+    progress(observer, "finishing", 0, 0)?;
     for id in std::mem::take(&mut importer.instantiate) {
+        progress(observer, "finishing", 0, 0)?;
         let owner = require_record(db, id)?;
         let template = bound_template(db, &owner)?;
         importer.editor.instantiate_sections(&owner, &template)?;
     }
-    importer.create_inferred_links()?;
+    importer.create_inferred_links(observer)?;
     for (id, source) in std::mem::take(&mut importer.current) {
+        progress(observer, "finishing", 0, 0)?;
         let owner = require_record(db, id)?;
         let mapped = source
             .as_ref()
@@ -998,7 +1068,9 @@ fn execute_import(
         }
         crate::task::validate_task_effects(&importer.editor, task, &task_effects)?;
     }
-    importer.report.additional_changes = importer.editor.finish()?;
+    importer.report.additional_changes = importer
+        .editor
+        .finish_observed(|processed, total| progress(observer, "history", processed, total))?;
     for record in package
         .records
         .iter()
@@ -1876,9 +1948,10 @@ impl Importer<'_, '_> {
         Ok(())
     }
 
-    fn create_inferred_links(&mut self) -> Result<()> {
+    fn create_inferred_links(&mut self, observer: Option<&ImportObserver<'_>>) -> Result<()> {
         let mut seen = HashSet::new();
         for (owner, kind, target) in std::mem::take(&mut self.inferred) {
+            progress(observer, "finishing", 0, 0)?;
             if !seen.insert((owner, kind, target)) {
                 continue;
             }

@@ -134,6 +134,23 @@ export const DEFAULT_PACKAGE_LIMITS: PackageLimits = { entries: 250000, single_b
 export function request<T>(token: string, command: string, payload: Record<string, unknown> = {}): Promise<T> {
   return invoke<T>("research_request", { token, command, payload });
 }
+export interface ImportProgressEvent {
+  token: string; job: string; mode: "preview" | "apply";
+  stage: "loading" | "preparing" | "records" | "finishing" | "history" | "committing";
+  processed: number; total: number; cancellable: boolean;
+}
+export function beginImportJob(token: string, job: string) {
+  return invoke<void>("begin_import_job", {token, job});
+}
+export function cancelImportJob(token: string, job: string) {
+  return invoke<boolean>("cancel_import_job", {token, job});
+}
+export function endImportJob(token: string, job: string) {
+  return invoke<void>("end_import_job", {token, job});
+}
+export function importRequest<T>(token: string, command: "import preview" | "import apply", payload: Record<string, unknown>, progressId: string) {
+  return invoke<T>("research_request", {token, command, payload, progressId});
+}
 export function pickWorkspace(name?: string) {
   return invoke<ActiveWorkspace | null>("select_workspace", { createName: name ?? null });
 }

@@ -4,6 +4,24 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<Value> {
+    dispatch_inner(workspace, command, payload, None)
+}
+
+pub fn dispatch_with_import_observer(
+    workspace: &Workspace,
+    command: &str,
+    payload: Value,
+    observer: &crate::ImportObserver<'_>,
+) -> Result<Value> {
+    dispatch_inner(workspace, command, payload, Some(observer))
+}
+
+fn dispatch_inner(
+    workspace: &Workspace,
+    command: &str,
+    payload: Value,
+    observer: Option<&crate::ImportObserver<'_>>,
+) -> Result<Value> {
     if !payload.is_object() {
         return Err(Error::new("INVALID_INPUT", "请求参数必须为 JSON 对象"));
     }
@@ -128,7 +146,7 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                     &expected,
                 );
             }
-            workspace.preview_import(decode(Value::Object(fields))?)
+            workspace.preview_import_observed(decode(Value::Object(fields))?, observer)
         }
         ("import", "apply") => {
             let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
@@ -140,7 +158,12 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                 .ok_or_else(|| {
                     Error::new("CONFIRMATION_REQUIRED", "请先生成预览并提供确认的计划指纹")
                 })?;
-            workspace.apply_import(operation, decode(Value::Object(fields))?, confirmed)
+            workspace.apply_import_observed(
+                operation,
+                decode(Value::Object(fields))?,
+                confirmed,
+                observer,
+            )
         }
         ("import", "status") => Ok(json!(
             workspace.operation_status(id(&payload, "operation_id")?)?

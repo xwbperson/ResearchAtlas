@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
-import { chooseImport, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, label, request, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
+import { beginImportJob, cancelImportJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endImportJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
@@ -77,6 +78,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [undone,setUndone]=useState(false);
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState("");
+  const [notice, setNotice] = useState("");
+  const [progress, setProgress] = useState<ImportProgressEvent | null>(null);
+  const [importJob, setImportJob] = useState<string | null>(null);
+  const [cancelPending, setCancelPending] = useState(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const [cancelNote, setCancelNote] = useState("");
+  const activeJob = useRef<string | null>(null);
+  const submitting = useRef(false);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<string | null>(null);
   const [externalItems, setExternalItems] = useState<Item[]>([]);
@@ -133,7 +142,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
 
   async function choose(directory?: boolean) {
     setBusy("正在读取数据包");
-    setFailure("");
+    setFailure(""); setNotice("");
     try {
       const selected = directory === undefined ? source : await chooseImport(token, directory);
       if (!selected) return;
@@ -166,10 +175,19 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   }
 
   async function runImport(write: boolean) {
-    if (!source || !details || busy) return;
+    if (!source || !details || busy || submitting.current) return;
+    submitting.current = true;
     setBusy(write ? "正在校验并导入" : "正在核对数据差异");
-    setFailure("");
+    setFailure(""); setNotice(""); setProgress(null); setCancelNote(""); setCancelRequested(false);
+    const job = crypto.randomUUID();
+    let registered = false;
+    let stop: (() => void) | undefined;
     try {
+      stop = await listen<ImportProgressEvent>("researchatlas-import-progress", event => {
+        if (event.payload.token === token && event.payload.job === job) setProgress(event.payload);
+      });
+      await beginImportJob(token, job);
+      registered = true; activeJob.current = job; setImportJob(job);
       const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
       if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
       const options = {
@@ -192,7 +210,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         limits,
       };
       const pending = (write && ready) || {
-        plan: await request<Preview>(token, "import preview", options),
+        plan: await importRequest<Preview>(token, "import preview", options, job),
         options,
         operation: crypto.randomUUID(),
       };
@@ -207,10 +225,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       }
       let result: ImportResult;
       try {
-        result = await request<ImportResult>(token, "import apply", {
+        result = await importRequest<ImportResult>(token, "import apply", {
           ...pending.options, plan: pending.plan.plan, operation_id: pending.operation,
-        });
+        }, job);
       } catch (error) {
+        if (errorCode(error) === "IMPORT_CANCELLED") throw error;
         const committed = await request<ImportResult|null>(token, "import status", {
           operation_id: pending.operation,
         }).catch(()=>null);
@@ -219,7 +238,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       }
       setSummary(result); setReady(null); onChanged();
     } catch (error) {
-      setFailure(errorText(error));
+      if (errorCode(error) === "IMPORT_CANCELLED") setNotice("本次操作已取消，没有提交变更。");
+      else setFailure(errorText(error));
       setReady(null);
       if (error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object") {
         const detail = error.details;
@@ -243,9 +263,47 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         }
       }
     } finally {
+      if (registered) await endImportJob(token, job).catch(() => {});
+      stop?.();
+      if (activeJob.current === job) activeJob.current = null;
+      setImportJob(null); setProgress(null); setCancelNote(""); setCancelPending(false); setCancelRequested(false);
       setBusy("");
+      submitting.current = false;
     }
   }
+
+  async function cancelImport() {
+    const job = activeJob.current;
+    if (!job || cancelPending || cancelRequested) return;
+    setCancelPending(true);
+    try {
+      const accepted = await cancelImportJob(token, job);
+      if (activeJob.current !== job) return;
+      if (accepted) {
+        setCancelRequested(true);
+        setCancelNote("已请求取消，正在等待安全检查点。");
+      } else {
+        setCancelNote("已进入事务提交，请等待导入结果。");
+        setProgress(current => current ? {...current, cancellable:false} : current);
+      }
+    } catch (error) {
+      if (activeJob.current === job) setFailure(errorText(error));
+    } finally {
+      if (activeJob.current === job) setCancelPending(false);
+    }
+  }
+
+  const progressText = progress && (() => {
+    const action = progress.mode === "preview" ? "核对" : "导入";
+    switch (progress.stage) {
+      case "loading": return "正在读取并校验数据包";
+      case "preparing": return `正在准备${action}范围`;
+      case "records": return `正在${action}记录 · ${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}`;
+      case "finishing": return `正在整理${action}结果`;
+      case "history": return `正在${progress.mode === "preview" ? "核对" : "记录"}变更与索引 · ${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}`;
+      case "committing": return "正在提交事务，请等待结果";
+    }
+  })();
 
   async function searchExternal() {
     if(!externalQuery.trim()||busy)return;
@@ -426,7 +484,12 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       </fieldset>}
     </div>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
-    {busy && <p role="status" className="quiet-note">{busy}</p>}
+    {notice && <p role="status" className="quiet-note">{notice}</p>}
+    {busy && <div role="status" className="quiet-note import-progress">
+      <p>{progressText || busy}</p>
+      {(progress?.stage === "records" || progress?.stage === "history") && progress.total > 0 && <progress max={progress.total} value={progress.processed} aria-label="当前阶段进度"/>}
+      {cancelNote && <p>{cancelNote}</p>}
+    </div>}
     {shown && <section className="import-preview" aria-label="导入影响">
       <h3>{summary ? "导入已提交" : "数据差异"}</h3>
       {ready&&!summary&&<p className="muted">{ready.plan.entries.toLocaleString()} 个包内条目 · {ready.plan.bytes.toLocaleString()} 字节</p>}
@@ -437,6 +500,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       {summary&&<Status>{undone?"此批次已撤销":summary.changed?"当前工作区已更新":"本次无需写入业务变更"}</Status>}
     </section>}
     <div className="modal-actions">
+      {importJob && <Button onClick={() => void cancelImport()} disabled={cancelPending || cancelRequested || progress?.cancellable === false}>
+        {cancelRequested ? "正在取消" : busy === "正在核对数据差异" ? "取消核对" : "取消导入"}
+      </Button>}
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
       {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>撤销导入</Button>}
       {details && !summary && !returning && !topicTarget && <Button onClick={() => void runImport(false)} disabled={!!busy}>查看差异</Button>}

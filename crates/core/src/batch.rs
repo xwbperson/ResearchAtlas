@@ -677,6 +677,13 @@ impl<'a> Editor<'a> {
     }
 
     pub(crate) fn finish(self) -> Result<Vec<Value>> {
+        self.finish_observed(|_, _| Ok(()))
+    }
+
+    pub(crate) fn finish_observed(
+        self,
+        mut observe: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<Vec<Value>> {
         // The transaction receipt is finalized after the editor has recorded its changes.
         // Preview transactions without a receipt simply leave this update with no matching row.
         self.db.execute(
@@ -684,8 +691,10 @@ impl<'a> Editor<'a> {
              WHERE operation_id = ?1",
             params![self.operation.to_string(), self.source],
         )?;
-        let mut changes = Vec::with_capacity(self.before.len());
-        for (id, before) in self.before {
+        let total = self.before.len();
+        let mut changes = Vec::with_capacity(total);
+        for (processed, (id, before)) in self.before.into_iter().enumerate() {
+            observe(processed, total)?;
             let after = require_record(self.db, id)?;
             let mut saved_body = None;
             if let Some(original) = &before {
@@ -730,6 +739,7 @@ impl<'a> Editor<'a> {
                 "deleted": after.deleted_at.is_some(),
             }));
         }
+        observe(total, total)?;
         Ok(changes)
     }
 
