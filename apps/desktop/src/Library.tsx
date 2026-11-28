@@ -12,17 +12,21 @@ import { AttachmentDirectoryExportDialog, AttachmentFolderDialog, useAttachmentD
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
 import { ImportantTopics, ResearchChildren, ResearchSnapshot, useResearchOverview, type ChildListMemory } from "./ResearchOverview";
 import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
-import { TreeMoveDialog, TreeRenameDialog, type TreeDestination } from "./TreeOperations";
+import { TreeMoveDialog, TreeRenameDialog, UNCLASSIFIED_PARENT, type TreeDestination } from "./TreeOperations";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import { MaterialPicker, type MaterialKind } from "./MaterialPicker";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 export type CreateKind = "branch" | "direction" | "topic";
-type CreateTarget = { kind: CreateKind; parent?: Item };
+type CreateTarget = { kind: CreateKind; parent?: Item; unclassified?: boolean };
 const CREATE_LABELS: Record<CreateKind, string> = {
   branch: "普通分类", direction: "选题方向", topic: "具体选题",
 };
+function isUnclassifiedRoot(item:Item) {
+  return item.kind==="category" && item.fields.role==="branch" && !item.scope_id &&
+    label(item).trim().normalize("NFKC")==="未分类";
+}
 type DetailTab = "overview" | "content" | "children" | "resources" | "evaluation" | "attachments";
 
 const TAB_NAMES: Record<DetailTab, string> = {
@@ -81,7 +85,8 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
         onImport={openImport}
         onExport={openExport}
         onMove={items=>void afterDraft(()=>setPendingMove({items}))}
-        onCreate={(kind) => setCreate({ kind, parent: active })} />
+        onCreate={(kind) => setCreate(kind==="topic" && isUnclassifiedRoot(active)
+          ? {kind,unclassified:true} : {kind,parent:active})} />
         : <Empty icon={Compass} title="选择一个分类、方向或选题"
           action={<Button variant="primary" icon={Plus} onClick={() => setCreate({ kind: "branch" })}>新建分类</Button>}>
           可以从宽泛的科研领域开始，再逐层细分到可调研的方向。
@@ -198,7 +203,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
           }}>关联资料</Button>
           <Button icon={History} onClick={()=>setHistory(true)} aria-label="历史记录" title="历史记录"/>
           <Button icon={Ellipsis} onClick={()=>setManagement(true)} aria-label="更多管理操作" title="更多管理操作"/>
-          {direction && <Button icon={Plus} variant="primary" onClick={() => onCreate("topic")}>新建选题</Button>}
+          {(direction || isUnclassifiedRoot(item)) && <Button icon={Plus} variant="primary" onClick={() => onCreate("topic")}>新建选题</Button>}
           {branch && <Button icon={Plus} variant="primary" onClick={() => onCreate("direction")}>新建方向</Button>}
         </div>
       </div>
@@ -522,11 +527,12 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
   const [busy, setBusy] = useState(false);
   const kind = target?.kind ?? selectedKind;
   const fixedParent = target?.parent;
+  const unclassified = kind === "topic" && (target?.unclassified === true || !fixedParent && parentId === UNCLASSIFIED_PARENT);
   const candidates = tree.filter(({ record }) => !record.deleted_at && record.kind === "category" &&
     record.fields.role === (kind === "topic" ? "direction" : "branch"));
   const chosen = candidates.find(({ record }) => record.id === (fixedParent?.id ?? parentId))?.record;
   const parentLabel = kind === "topic" ? "主方向" : "上级分类";
-  const canCreate = Boolean(!busy && title.trim() && (chosen || (!fixedParent && kind !== "topic")));
+  const canCreate = Boolean(!busy && title.trim() && (unclassified || chosen || (!fixedParent && kind !== "topic")));
   async function create() {
     if (!canCreate) return;
     setBusy(true); setError("");
@@ -534,7 +540,7 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
       const group = kind === "topic" ? "topic" : "category";
       const fields = kind === "topic" ? { title, direction_id: chosen?.id }
         : { title, role: kind, parent_id: chosen?.id ?? null };
-      const result = await request<BatchResult>(token, group + " create", { fields });
+      const result = await request<BatchResult>(token, group + " create", {fields, ...(unclassified?{unclassified:true}:{})});
       const item = result.data.results[0];
       if (!item) throw new Error("创建结果缺少对象");
       onCreated(item);
@@ -546,14 +552,17 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
   }
   return <Modal title={target ? "新建" + CREATE_LABELS[kind] : "新建科研对象"} onClose={()=>{if(!busy)onCancel();}}>
     <form onSubmit={event => { event.preventDefault(); void create(); }}>
-      {!target && <label>类型<select value={kind} disabled={busy} onChange={event => setSelectedKind(event.target.value as CreateKind)}>
+      {!target && <label>类型<select value={kind} disabled={busy} onChange={event => {
+        setSelectedKind(event.target.value as CreateKind);setParentId("");
+      }}>
         {Object.entries(CREATE_LABELS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>}
-      {!fixedParent && kind==="topic" && !candidates.length && <p className="muted">请先创建一个选题方向。</p>}
       <label>名称<input required value={title} disabled={busy} onChange={event => setTitle(event.target.value)} autoFocus /></label>
       {fixedParent ? <label>{parentLabel}<input value={label(chosen ?? fixedParent)} readOnly /></label>
-      : <label>{parentLabel}<select required={kind === "topic"} disabled={busy} value={chosen?.id ?? ""} onChange={event => setParentId(event.target.value)}>
+      : target?.unclassified ? <label>{parentLabel}<input value="未分类" readOnly /></label>
+      : <label>{parentLabel}<select required={kind === "topic"} disabled={busy} value={unclassified ? UNCLASSIFIED_PARENT : chosen?.id ?? ""} onChange={event => setParentId(event.target.value)}>
         <option value="">{kind === "topic" ? "请选择方向" : "工作区根目录"}</option>
+        {kind==="topic" && <option value={UNCLASSIFIED_PARENT}>未分类</option>}
         {candidates.map(({ record, depth }) => <option key={record.id} value={record.id}>
           {"　".repeat(Math.min(depth, 8))}{label(record)}
         </option>)}

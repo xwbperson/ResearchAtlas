@@ -308,6 +308,86 @@ fn deleting_and_restoring_a_topic_moves_its_saved_markdown_with_it() {
 }
 
 #[test]
+fn unclassified_keeps_subtrees_and_topic_content_when_deleting_a_category() {
+    let (_root, ws) = setup();
+    let loose = Uuid::new_v4();
+    dispatch(
+        &ws,
+        "topic create",
+        json!({"id":loose,"fields":{"title":"待整理选题"},"unclassified":true}),
+    )
+    .unwrap();
+    let staging_direction = ws.record(loose).unwrap().scope_id.unwrap();
+    let staging_root = ws.record(staging_direction).unwrap().scope_id.unwrap();
+    assert_eq!(ws.record(staging_direction).unwrap().title(), "待归类选题");
+    assert_eq!(ws.record(staging_root).unwrap().title(), "未分类");
+    assert_eq!(ws.record(staging_root).unwrap().scope_id, None);
+
+    let parent = Uuid::new_v4();
+    let branch = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":parent,"fields":{"role":"branch","title":"待删除分类"}},
+        {"action":"create","kind":"category","id":branch,"fields":{"role":"branch","title":"子分类","parent_id":parent}},
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"原方向","parent_id":branch}},
+        {"action":"create","kind":"topic","id":topic,"fields":{"title":"待整理选题","direction_id":direction}}
+    ]})).unwrap();
+    let section = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let body = "# 保留的调研正文\n";
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[{"action":"update","id":section.id,
+        "expect_revision":section.revision,"expect_body_hash":section.body_hash,"fields":{},"body":body}]})).unwrap();
+    let remove = |id| {
+        let operation = json!({"action":"delete","id":id,"expect_revision":ws.record(id).unwrap().revision,
+            "confirmed":true,"keep_children_unclassified":true});
+        let preview = ws.preview_batch(json!({"operations":[operation]}))?;
+        ws.apply_batch(Uuid::new_v4(), json!({"expect_workspace_revision":preview["workspace_revision"],"operations":[operation]}))
+    };
+
+    remove(parent).unwrap();
+    assert!(ws.record(parent).unwrap().deleted_at.is_some());
+    assert_eq!(ws.record(branch).unwrap().scope_id, Some(staging_root));
+    assert_eq!(ws.record(direction).unwrap().scope_id, Some(branch));
+    assert_eq!(ws.record(topic).unwrap().scope_id, Some(direction));
+    assert_eq!(
+        remove(direction).unwrap_err().code,
+        "UNCLASSIFIED_NAME_CONFLICT"
+    );
+    assert!(ws.record(direction).unwrap().deleted_at.is_none());
+    assert_eq!(ws.record(topic).unwrap().scope_id, Some(direction));
+
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"update","id":topic,
+        "expect_revision":ws.record(topic).unwrap().revision,"fields":{"title":"要保留的选题"}}]}),
+    )
+    .unwrap();
+    remove(direction).unwrap();
+    assert!(ws.record(direction).unwrap().deleted_at.is_some());
+    assert!(ws.record(topic).unwrap().deleted_at.is_none());
+    assert_eq!(ws.record(topic).unwrap().scope_id, Some(staging_direction));
+    assert_eq!(ws.markdown(section.id).unwrap().body.as_deref(), Some(body));
+
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"restore","id":direction,
+        "expect_revision":ws.record(direction).unwrap().revision,"descendants":true}]}),
+    )
+    .unwrap();
+    assert_eq!(ws.record(direction).unwrap().scope_id, Some(branch));
+    assert_eq!(ws.record(topic).unwrap().scope_id, Some(staging_direction));
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn a_deleted_branch_can_restore_to_root_after_its_former_parent_is_deleted() {
     let (_root, ws) = setup();
     let parent = Uuid::new_v4();

@@ -507,15 +507,15 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
         }
         (group, "add" | "create") if group_kind(group).is_some() => {
             let kind = group_kind(group).ok_or_else(|| unsupported(command))?;
-            run_single(
-                workspace,
-                &payload,
-                json!({
-                    "action": "create", "kind": kind, "id": payload.get("id"),
-                    "fields": payload.get("fields").cloned().unwrap_or_else(|| json!({})),
-                    "body": payload.get("body"),
-                }),
-            )
+            let mut mutation = json!({
+                "action": "create", "kind": kind, "id": payload.get("id"),
+                "fields": payload.get("fields").cloned().unwrap_or_else(|| json!({})),
+                "body": payload.get("body"),
+            });
+            if let Some(unclassified) = payload.get("unclassified") {
+                mutation["unclassified"] = unclassified.clone();
+            }
+            run_single(workspace, &payload, mutation)
         }
         (group, "update" | "set-content" | "move" | "archive" | "delete" | "restore")
             if group_kind(group).is_some() =>
@@ -537,10 +537,16 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                     }
                     mutation
                 }
-                "move" => json!({
-                    "action": "move", "id": record.id, "expect_revision": expected,
-                    "parent_id": payload.get("parent_id"), "sort_order": payload.get("sort_order"),
-                }),
+                "move" => {
+                    let mut mutation = json!({
+                        "action": "move", "id": record.id, "expect_revision": expected,
+                        "parent_id": payload.get("parent_id"), "sort_order": payload.get("sort_order"),
+                    });
+                    if let Some(unclassified) = payload.get("unclassified") {
+                        mutation["unclassified"] = unclassified.clone();
+                    }
+                    mutation
+                }
                 "archive" => json!({
                     "action": "archive", "id": record.id, "expect_revision": expected,
                     "archived": payload.get("archived").and_then(Value::as_bool).unwrap_or(true),
@@ -555,6 +561,9 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
                     }
                     if let Some(token) = payload.get("attachment_usage_token") {
                         mutation["attachment_usage_token"] = token.clone();
+                    }
+                    if let Some(keep_children) = payload.get("keep_children_unclassified") {
+                        mutation["keep_children_unclassified"] = keep_children.clone();
                     }
                     mutation
                 }

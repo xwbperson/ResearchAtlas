@@ -52,6 +52,8 @@ enum Mutation {
         id: Option<Uuid>,
         fields: Fields,
         body: Option<String>,
+        #[serde(default)]
+        unclassified: bool,
     },
     Update {
         id: Uuid,
@@ -67,6 +69,8 @@ enum Mutation {
         expect_revision: i64,
         parent_id: Option<Uuid>,
         sort_order: Option<i64>,
+        #[serde(default)]
+        unclassified: bool,
     },
     Convert {
         id: Uuid,
@@ -103,6 +107,8 @@ enum Mutation {
         attachment_disposition: Option<AttachmentDisposition>,
         #[serde(default)]
         attachment_usage_token: Option<String>,
+        #[serde(default)]
+        keep_children_unclassified: bool,
     },
     Restore {
         id: Uuid,
@@ -831,11 +837,23 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                 Mutation::Create {
                     kind,
                     id,
-                    fields,
+                    mut fields,
                     body,
+                    unclassified,
                 } => {
                     if fields.contains_key("current_evaluation_id") || kind == Kind::Attachment {
                         return Err(Error::new("INVALID_INPUT", "请使用对应的评分或附件操作"));
+                    }
+                    if unclassified {
+                        let field = match kind {
+                            Kind::Topic => "direction_id",
+                            Kind::Category => "parent_id",
+                            _ => return Err(Error::new("INVALID_TARGET", "未分类只接收分类、方向或具体选题")),
+                        };
+                        if fields.get(field).is_some_and(|value| !value.is_null()) {
+                            return Err(Error::new("INVALID_TARGET", "请选择指定位置或未分类"));
+                        }
+                        fields.insert(field.into(), json!(crate::organize::unclassified_destination(editor, kind)?));
                     }
                     json!(editor.create(NewRecord {
                         kind,
@@ -860,8 +878,17 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     expect_revision,
                     parent_id,
                     sort_order,
+                    unclassified,
                 } => {
                     let record = editor.check_baseline(id, expect_revision)?;
+                    let parent_id = if unclassified {
+                        if parent_id.is_some() {
+                            return Err(Error::new("INVALID_TARGET", "请选择指定位置或未分类"));
+                        }
+                        Some(crate::organize::unclassified_destination(editor, record.kind)?)
+                    } else {
+                        parent_id
+                    };
                     json!(editor.move_record(record, parent_id, sort_order)?)
                 }
                 Mutation::Convert {
@@ -929,6 +956,7 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     confirmed,
                     attachment_disposition,
                     attachment_usage_token,
+                    keep_children_unclassified,
                 } => {
                     if !preview && (!confirmed || batch.expect_workspace_revision.is_none()) {
                         return Err(Error::new(
@@ -937,6 +965,12 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                         ));
                     }
                     let record = editor.check_baseline(id, expect_revision)?;
+                    if keep_children_unclassified {
+                        if attachment_disposition.is_some() {
+                            return Err(Error::new("INVALID_TARGET", "请为附件文件夹选择附件处置方式"));
+                        }
+                        crate::organize::keep_children_unclassified(editor, &record)?;
+                    }
                     if let Some(disposition) = attachment_disposition {
                         editor.delete_attachment_folder(record, disposition)?
                     } else if record.kind == Kind::Attachment {

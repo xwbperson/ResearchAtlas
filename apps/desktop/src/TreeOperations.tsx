@@ -2,6 +2,8 @@ import { useState } from "react";
 import { errorText, label, request, type Item, type TreeEntry } from "./api";
 import { Button, Modal } from "./components";
 
+export const UNCLASSIFIED_PARENT = "unclassified";
+
 export interface TreeDestination {
   parent_id: string | null;
   anchor?: {id: string; side: "before" | "after"};

@@ -3,7 +3,7 @@ import { Archive, ArrowLeftRight, FolderTree, History, RotateCcw, Trash2 } from 
 import { applyTrashPurge, errorCode, errorText, field, itemType, label, previewTrashPurge, request,
   type BatchResult, type Item, type List, type Markdown, type TrashPurgePreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
-import { ancestorIds } from "./TreeOperations";
+import { ancestorIds, UNCLASSIFIED_PARENT } from "./TreeOperations";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
 export interface BatchPreview { workspace_revision:number; changes:Change[] }
@@ -19,6 +19,7 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
   const [parent,setParent]=useState(initialParent??item.scope_id??"");
   const [newDirection,setNewDirection]=useState(label(item)+"方向");
   const [order,setOrder]=useState(String(item.fields.sort_order??0));
+  const [keepChildren,setKeepChildren]=useState(false);
   const [failure,setFailure]=useState("");
   const [busy,setBusy]=useState(false);
   const branch=item.kind==="category"&&item.fields.role==="branch";
@@ -35,10 +36,13 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
     try {
       const current=await request<Item>(token,"record get",{id:item.id});
       const baseline={action:mode,id:item.id,expect_revision:current.revision};
-      const action=mode==="move" ? {...baseline,parent_id:parent||null,sort_order:Number(order)}
+      const action=mode==="move" ? (parent===UNCLASSIFIED_PARENT
+        ? {...baseline,unclassified:true,sort_order:Number(order)}
+        : {...baseline,parent_id:parent||null,sort_order:Number(order)})
         :mode==="convert" ? {...baseline,role:branch?"direction":"branch",
           new_direction_title:!branch&&newDirection.trim()?newDirection.trim():null}
-        :mode==="archive"?{...baseline,archived:!item.archived_at}:baseline;
+        :mode==="archive"?{...baseline,archived:!item.archived_at}
+        :keepChildren?{...baseline,keep_children_unclassified:true}:baseline;
       if(mode==="convert"||mode==="delete"){
         const checked=await request<BatchPreview>(token,"batch preview",{operations:[action]});
         await request(token,"batch apply",{expect_workspace_revision:checked.workspace_revision,
@@ -63,6 +67,7 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
     {mode==="move"&&<div className="form-columns">
       <label>{item.kind==="topic"?"目标主方向":"上级分类"}<select value={parent} disabled={busy} onChange={event=>{setParent(event.target.value);setFailure("");}}>
         <option value="">{item.kind==="topic"?"请选择主方向":"工作区根目录"}</option>
+        <option value={UNCLASSIFIED_PARENT}>未分类</option>
         {parents.map(({record,depth})=><option value={record.id} key={record.id}>{"　".repeat(Math.min(depth,7))}{label(record)}</option>)}
       </select></label>
       <label>排序值<input type="number" step="1" value={order} disabled={busy} onChange={event=>{setOrder(event.target.value);setFailure("");}}/></label>
@@ -72,8 +77,16 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
       {!branch&&<label>{directTopics?"承接直属选题的新方向":"用于承接可恢复选题的新方向（可选）"}
         <input value={newDirection} disabled={busy} onChange={event=>{setNewDirection(event.target.value);setFailure("");}}/></label>}
     </>}
-    {mode==="delete"&&<p className="quiet-note">{item.kind==="topic"
-      ?"选题、调研板块和正文将一起移到回收站。":"此对象及其下属内容将一起移到回收站。"}</p>}
+    {mode==="delete"&&<>
+      {item.kind==="category"&&<label className="check-field">
+        <input type="checkbox" checked={keepChildren} disabled={busy}
+          onChange={event=>{setKeepChildren(event.target.checked);setFailure("");}}/>
+        保留下属节点并移到未分类
+      </label>}
+      <p className="quiet-note">{keepChildren
+        ? "只删除当前节点及其自身内容，下属节点会连同各自的内容转到「未分类」。"
+        : item.kind==="topic" ? "选题、调研板块和正文将一起移到回收站。" : "此对象及其下属内容将一起移到回收站。"}</p>
+    </>}
     {mode==="archive"&&<p className="quiet-note">{item.archived_at?"取消归档后，对象会重新出现在默认列表。":"归档项目可通过筛选查看。"}</p>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>

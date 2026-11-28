@@ -2,7 +2,7 @@ use crate::batch::{Editor, NewRecord, bind_template, bound_template, ensure_acti
 use crate::diagnostics::parse_id;
 use crate::domain::{ensure_structure, is_content_owner};
 use crate::journal::derived_uuid;
-use crate::records::{active_children, find_identity, require_record};
+use crate::records::{active_children, find_identity, normalize, require_record};
 use crate::templates::{
     DIRECTORY_TEMPLATE_ID, Template, default_template, directory_template, equivalent_template,
     persist_template, template_by_version,
@@ -12,6 +12,98 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use uuid::Uuid;
+
+pub(crate) fn unclassified_destination(editor: &mut Editor<'_>, kind: Kind) -> Result<Uuid> {
+    if !matches!(kind, Kind::Category | Kind::Topic) {
+        return Err(Error::new(
+            "INVALID_TARGET",
+            "未分类只接收分类、方向或具体选题",
+        ));
+    }
+    let root = staging_category(editor, "未分类", "branch", None)?;
+    match kind {
+        Kind::Topic => staging_category(editor, "待归类选题", "direction", Some(root)),
+        _ => Ok(root),
+    }
+}
+
+fn staging_category(
+    editor: &mut Editor<'_>,
+    title: &str,
+    role: &str,
+    parent_id: Option<Uuid>,
+) -> Result<Uuid> {
+    if let Some(mut existing) =
+        find_identity(editor.db, Kind::Category, parent_id, &normalize(title))?
+    {
+        if existing.role() != role {
+            return Err(Error::new(
+                "UNCLASSIFIED_NAME_CONFLICT",
+                format!("「{title}」已有同名节点且类型不匹配，请先改名或移动"),
+            ));
+        }
+        if existing.archived_at.is_some() {
+            existing.archived_at = None;
+            existing = editor.save(existing, false)?;
+        }
+        return Ok(existing.id);
+    }
+    Ok(editor
+        .create(NewRecord {
+            kind: Kind::Category,
+            id: Uuid::new_v4(),
+            fields: into_fields(json!({"title":title,"role":role,"parent_id":parent_id}))?,
+            body: None,
+            instantiate: false,
+        })?
+        .id)
+}
+
+pub(crate) fn keep_children_unclassified(editor: &mut Editor<'_>, owner: &Record) -> Result<()> {
+    ensure_active(owner)?;
+    if owner.kind != Kind::Category {
+        return Err(Error::new(
+            "INVALID_TARGET",
+            "只有分类和方向可以保留下属节点",
+        ));
+    }
+    let kind = if owner.role() == "branch" {
+        Kind::Category
+    } else {
+        Kind::Topic
+    };
+    let children = active_children(editor.db, kind, owner.id)?;
+    if children.is_empty() {
+        return Ok(());
+    }
+    let destination = unclassified_destination(editor, kind)?;
+    if destination == owner.id {
+        return Err(Error::new(
+            "INVALID_TARGET",
+            "请先移走未分类中要保留的节点，再删除此节点",
+        ));
+    }
+    for child in children {
+        if find_identity(
+            editor.db,
+            kind,
+            Some(destination),
+            &normalize(child.title()),
+        )?
+        .is_some()
+        {
+            return Err(Error::new(
+                "UNCLASSIFIED_NAME_CONFLICT",
+                format!(
+                    "未分类中已有同名节点「{}」，请先改名或移动其中一个",
+                    child.title()
+                ),
+            ));
+        }
+        editor.move_record(child, Some(destination), None)?;
+    }
+    Ok(())
+}
 
 pub(crate) struct Conversion {
     pub(crate) migrate_to: Option<Uuid>,
