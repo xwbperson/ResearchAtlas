@@ -1,0 +1,173 @@
+# 发给 AI 的 ResearchAtlas 具体选题调研导入模板
+
+把这份文件发给 AI，再告诉它选题名称、所属方向、研究边界和你关心的问题。已有初步方案、实验条件或检索截止日期时，也一并提供。
+
+- **作为新选题导入**。可直接说「请按本模板调研『[选题名称]』，所属方向是『[方向名称]』，返回可直接导入的结果。没有实际附件时只返回一个 JSON。」
+- **回写已建好的选题**。先在选题页点 **生成调研任务 → 具体选题调研**，在「选择现有板块的授权与上下文」中勾选 **允许更新**。需要接续原文时勾选 **附上正文**。点 **登记并预览 → 导出任务包**，把任务 ZIP 和本文件一起发给 AI，并说明要回写哪些板块。
+
+## 给 AI 的调研要求
+
+围绕用户给出的具体选题，明确研究对象、科学问题、可检验假设和适用边界。根据可访问的原始论文、标准或公开资料，说明已有方法、局限、预期差异和证据出处。把拟议创新、实验设计和预期结果写成待验证的方案。暂未找到可靠出处的判断标为待核验，并给出下一步检索方向。
+
+按下面的板块键组织 Markdown。完整调研可填写 14 个科研板块。用户指定部分板块时按指定范围交付。个人笔记和个人兴趣由用户填写。
+
+| 板块键 | 板块 | 调研内容 |
+| --- | --- | --- |
+| `overview` | 选题介绍 | 研究对象、目标、约束和预期产出 |
+| `foundations` | 相关基础知识 | 必要概念、模型、协议或算法 |
+| `state_of_art` | 相关研究现状 | 代表方案、假设、数据和已知结论 |
+| `frontier` | 前沿进展 | 近期成果、日期、出处及对本选题的影响 |
+| `gaps` | 研究缺口与证据 | 已有工作在哪些条件下仍有不足，以及对应证据 |
+| `hypotheses` | 科学问题与假设 | 可检验的问题、变量、适用边界和反例 |
+| `approach` | 潜在研究方案 | 机制或实验方案、候选实现与取舍 |
+| `novelty` | 创新点与相关工作对比 | 和最接近的工作逐项对照，注明尚待验证的差异 |
+| `feasibility` | 可行性分析 | 所需知识、数据、设备、时间与实现难点 |
+| `validation` | 验证与评价设想 | 基线、场景、变量控制、核心指标与判定标准 |
+| `publication` | 发表潜力 | 适合的贡献类型、可补强的证据和相关发表方向 |
+| `risks` | 风险与待解决问题 | 不确定性、可能失败的条件和备选方案 |
+| `next_steps` | 下一步调研 | 优先阅读、复现及最小验证计划 |
+| `synthesis` | 综合分析 | 关键结论、证据强度和下一步判断依据 |
+
+## 生成新选题包
+
+1. 没有实际附件时，只交付一个 UTF-8 文件 `具体选题调研结果.json`。只能回复文本时，发一个完整 JSON 代码块。实际携带附件时，交付一个 ZIP，根目录为 `package.json`，文件放在 `assets/` 等包内目录。
+2. JSON 顶层只含 `manifest` 和 `records`。一个选题用 `package_type: "topic"`。批量调研多个选题时用 `"selection"`，`roots` 列出各选题的本地键。每次生成新的 `package_id`，`created_at` 使用实际打包时间和时区。
+3. 所有记录使用 `op: "create"` 和唯一的 `record_key`。根记录使用 `kind: "topic"`。可用 `title`、`summary`、`keywords`、`research_as_of` 和 `decision_status: "candidate"` 描述选题。由用户在应用中选择目标方向，因此把方向名称作为调研上下文，并省略选题的 `direction` 字段。分类、方向、工作区 ID 和任务 ID 均省略。
+4. 每个有正文的板块写一条 `kind: "section"`。在 `fields` 内填写 `owner`、`owner_type: "topic"`、`key`、`title` 和 `content_status: "draft"`。Markdown 写进同一记录的 `body` 字符串，和 `fields` 同级。没写的板块可省略。新选题会显示模板中尚未填写的板块。
+5. 要让文献进入工作区文献库，为实际引用的每篇文献建立 `reference`，用 `reference_link` 从选题或板块关联到文献。填写题名 `title` 和类型 `type`，可补作者 `authors`（字符串数组）、年份 `year`（整数）、刊物 `venue`、发布机构 `publisher`、`doi`、其他标识 `identifiers` 和原始链接 `url`。同一篇文献在包内共用一个文献记录键。可在关联的 `note` 中说明用途，正文注明可核实的页码、章节或结论出处。仅写在 Markdown 里的引文会随正文保存。
+
+### 单文件 JSON 示例
+
+示例文献为合成记录。交付时替换选题、正文、UUID 和时间，按可核实资料填写书目。类型可用 `article`（期刊论文）、`conference`（会议论文）、`preprint`（预印本）、`book`、`standard`、`thesis`、`report` 或 `other`。没有可核实文献时可省略示例中的文献和关联。
+
+```json
+{
+  "manifest": {
+    "format": "research-topic-package",
+    "schema_version": "1.0",
+    "package_id": "a0a1222c-0f6b-44a3-9cb5-497888bd6032",
+    "package_type": "topic",
+    "title": "队列感知的双链路选择",
+    "created_at": "2026-11-28T00:00:00Z",
+    "source": { "kind": "ai" },
+    "roots": [{ "local": "topic" }],
+    "records_file": "records.json"
+  },
+  "records": [
+    {
+      "record_key": "topic",
+      "kind": "topic",
+      "op": "create",
+      "fields": {
+        "title": "队列感知的双链路选择",
+        "summary": "比较队列感知策略在突发流量下的尾时延表现。",
+        "keywords": ["多链路", "尾时延"],
+        "decision_status": "candidate"
+      }
+    },
+    {
+      "record_key": "hypotheses",
+      "kind": "section",
+      "op": "create",
+      "body": "## 待验证假设\n\n在两条链路速率接近时，按排队状态选择链路可能降低第 95 百分位时延。需要检验链路速率不对称时是否仍成立。",
+      "fields": { "owner": { "local": "topic" }, "owner_type": "topic", "key": "hypotheses", "title": "科学问题与假设", "content_status": "draft" }
+    },
+    {
+      "record_key": "validation",
+      "kind": "section",
+      "op": "create",
+      "body": "## 对照实验\n\n以固定轮询为基线。控制到达过程和链路速率，记录尾时延、吞吐量及排队长度。",
+      "fields": { "owner": { "local": "topic" }, "owner_type": "topic", "key": "validation", "title": "验证与评价设想", "content_status": "draft" }
+    },
+    {
+      "record_key": "paper",
+      "kind": "reference",
+      "op": "create",
+      "fields": { "title": "双链路调度对照研究（合成示例）", "type": "article", "authors": ["示例作者"], "year": 2024 }
+    },
+    {
+      "record_key": "paper_link",
+      "kind": "relation",
+      "op": "create",
+      "fields": {
+        "relation_type": "reference_link",
+        "from": { "local": "topic" },
+        "from_type": "topic",
+        "to": { "local": "paper" },
+        "to_type": "reference",
+        "note": "用于说明如何登记对照方法的文献来源。"
+      }
+    }
+  ]
+}
+```
+
+### 随 ZIP 导入论文 PDF
+
+使用同一份 JSON 结构，把文件命名为 `package.json`。对每份实际带入的论文 PDF，在 `records` 数组中补充附件和文献附件关联。下例中的 `paper` 引用上方文献。文件路径须与 ZIP 内实际文件对应。有真实 PDF 字节时，程序可计算 `sha256` 和 `size_bytes`，这两项可省略。
+
+```json
+[
+  {
+    "record_key": "paper_pdf",
+    "kind": "attachment",
+    "op": "create",
+    "fields": { "display_name": "paper.pdf", "asset_file": "assets/paper.pdf" }
+  },
+  {
+    "record_key": "paper_pdf_link",
+    "kind": "relation",
+    "op": "create",
+    "fields": {
+      "relation_type": "attachment_link",
+      "from": { "local": "paper" },
+      "from_type": "reference",
+      "to": { "local": "paper_pdf" },
+      "to_type": "attachment"
+    }
+  }
+]
+```
+
+带实际 PDF 的新文献须填写题名和可核对的标识或出处。**DOI 选填**。无 DOI 时，可用其他标准标识、原始文章网页链接，或作者（或发布机构）加发表年份（或刊物）。只有网页或书目信息时，可以返回 JSON 并登记文献 URL。只有正文或书目时省略附件记录。
+
+导入人在已有方向打开 **导入具体选题 → 选择 JSON 或 ZIP**，核对目标和预览后确认。PDF 按 SHA-256 复用实际字节，文件改名也可以匹配。若书目或版本有冲突，在预览中选择复用、保留哪版 PDF、另建条目或跳过，再重新预览。已关联的文献可在文献库、选题和方向的资料汇总中查看。
+
+## 回写一个已有选题
+
+收到本机导出的任务 ZIP 时，以包内 `task.json` 的实际授权和基线为准。根据 `scope.update_rules` 确定可写入的板块 UUID。结合 `context/existing_records.json`、`templates/versions.json` 和用户提供的授权板块清单，将板块 UUID 对应到标题和键。UUID 无法对应时，请用户补充映射。
+
+无附件的任务结果优先返回一个 UTF-8 JSON。下例演示更新一个板块。填写实际任务 ID、工作区 ID、板块 UUID 和基线，多个获准更新的板块各增加一条记录和对应的 `roots` 引用。
+
+```json
+{
+  "manifest": {
+    "format": "research-topic-package",
+    "schema_version": "1.0",
+    "package_id": "<新的 UUID>",
+    "package_type": "update",
+    "title": "队列感知的双链路选择 · 方案调研",
+    "created_at": "<实际打包时间，含时区>",
+    "source": { "kind": "ai", "task_id": "<task.json 的 task_id>" },
+    "source_workspace_id": "<task.json 的 workspace_id>",
+    "roots": [{ "local": "validation" }],
+    "records_file": "records.json"
+  },
+  "records": [
+    {
+      "record_key": "validation",
+      "kind": "section",
+      "op": "update",
+      "id": "<本次授权的验证与评价设想板块 UUID>",
+      "expect_revision": 1,
+      "expect_body_hash": null,
+      "body": "## 验证计划\n\n在同一突发到达过程下比较固定轮询和队列感知策略，逐组报告尾时延、吞吐量和结果波动。",
+      "fields": { "content_status": "draft" }
+    }
+  ]
+}
+```
+
+实际交付时，从 `task.json` 的 `baseline` 原样复制每条记录的修订号和正文散列。原值为 `null` 时保留 `null`。每个 `body` 写入回写后应保留的完整板块正文。若需新增书目或其他结构化记录，按 `scope.create_rules` 和随任务附带的交换包规范处理。
+
+导入人在原工作区打开 **提示词 → 调研任务历史 → 回写结果**，选择文件，预览后确认。若期间改过授权板块正文，重新生成任务，使用新的基线。只需填写一个板块时，也可让 AI 返回一个 Markdown 文件，在目标板块使用 **导入 Markdown** 核对并保存。

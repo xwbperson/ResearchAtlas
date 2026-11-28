@@ -2,15 +2,15 @@
 
 把这份文件发给 AI，并另说一句「请按本文件调研 **方向名称**，返回 `方向调研结果.json`」。AI 可以在另一台电脑上完成调研。若你有要求，可在同一句话中补充范围、检索截止日期或重点问题。
 
-**AI 的交付物只有一个 JSON。** 示例里的 `content/history.md` 对应「发展历程」，`content/approaches.md` 对应「主流技术路线」。这些路径在 JSON 中用来配对板块和正文。AI 把全文写在顶层 `markdown` 的同名键下。
+**AI 交付一个可直接导入的 JSON。** 这份说明用于新建一个选题方向，并填写方向层面的调研正文。要在已有方向下新增具体选题，请使用 [具体选题调研模板](AI具体选题调研导入模板.md)。
 
 ## 给 AI 的任务说明
 
 1. 调研用户指定的方向。按示例中的 16 个普通板块组织资料，每板块写一篇可单独阅读的 Markdown。将示意内容换成实际调研文本。对材料不足的板块写明待核验问题和下一步检索计划。
 2. 将结论、证据和推测分别表述。引用文献时给出核实过的题名、作者、年份、DOI 或来源网址，并说明它支持哪项判断。文献页码、章节、检索截止日期等信息按实际情况填写。未知的可选资料可省略。
-3. 返回**一个 UTF-8 JSON 文件** `方向调研结果.json`，顶层包含 `manifest`、`records`、`markdown`。如果只能输出文本，请给出完整的单个 JSON 代码块，方便用户保存。JSON 使用双引号，Markdown 的换行在字符串内写成 `\n`，引号写成 `\"`。
+3. 返回**一个 UTF-8 JSON 文件** `方向调研结果.json`，顶层只包含 `manifest` 和 `records`。每份 Markdown 正文写在对应板块记录的 `body` 字符串，和 `fields` 同级。只有文本输出能力时，返回一个完整的 JSON 代码块。JSON 字符串中的换行写成 `\n`，引号写成 `\"`。
 4. 每次生成新 UUID 作为 `manifest.package_id`，填实际打包时间 ISO 8601。保留示例的 `format`、`schema_version`、`package_type` 和 `records_file`。此任务生成独立方向包。使用包内 `{"local":"record_key"}` 建立引用，由用户在导入时决定目录归属。省略本地 ID、任务 ID、工作区 ID、文件清单、现有对象基线和当前评分指针。
-5. 在 `records` 中保留一个 `kind: "category"`、`fields.role: "direction"` 的根对象。给每个非个人板块写一条 `kind: "section"`，以 `owner: {"local":"direction"}` 指向根。所有记录用 `op: "create"`。保留示例的板块 `key`，`record_key` 则是包内唯一的引用名。每个 `body_file` 对应 `markdown` 中的同名键。
+5. 在 `records` 中保留一个 `kind: "category"`、`fields.role: "direction"` 的根对象。给每个非个人板块写一条 `kind: "section"`，以 `fields.owner: {"local":"direction"}` 指向根。所有记录用 `op: "create"`。保留示例的板块 `key`，每条记录使用唯一的 `record_key`。
 6. 方向属性的填写规则见下表。调研正文设为草稿，个人笔记、关注度、核验状态和当前评分留给用户处理。
 
 ## 方向属性字段
@@ -29,7 +29,7 @@
 | `sort_order` | 可选整数，默认可填 `0`。板块内可按顺序填整数 |
 | `source_note` | 可选字符串，可简述资料范围及需要人工核验的事项 |
 
-板块记录的 `fields` 使用 `owner`、`owner_type`、`key`、`title` 定位板块。正文路径统一用 `content/英文板块键.md`。可选字段包括 `sort_order`、`content_status`、`research_as_of` 和 `source_note`。工作区会按其内容模板生成个人笔记板块，供用户自行填写。
+板块记录的 `fields` 使用 `owner`、`owner_type`、`key`、`title` 定位板块。可选字段包括 `sort_order`、`content_status`、`research_as_of` 和 `source_note`。独立新增方向默认使用「目录结构」模板，包内提供的板块会按记录导入。需要个人笔记或跟踪调研完整度时，可在方向页通过「应用内容模板」选择「方向调研」。
 
 ## 完整单文件 JSON 示例
 
@@ -82,41 +82,23 @@
         "source_note": "AI 调研草稿，来源待人工核验。"
       }
     },
-    {"record_key":"section_overview","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"overview","title":"方向概述","body_file":"content/overview.md","sort_order":0,"content_status":"draft"}},
-    {"record_key":"section_significance","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"significance","title":"研究意义","body_file":"content/significance.md","sort_order":1,"content_status":"draft"}},
-    {"record_key":"section_foundations","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"foundations","title":"基础知识","body_file":"content/foundations.md","sort_order":2,"content_status":"draft"}},
-    {"record_key":"section_history","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"history","title":"发展历程","body_file":"content/history.md","sort_order":3,"content_status":"draft"}},
-    {"record_key":"section_state_of_art","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"state_of_art","title":"研究现状","body_file":"content/state_of_art.md","sort_order":4,"content_status":"draft"}},
-    {"record_key":"section_frontier","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"frontier","title":"前沿进展","body_file":"content/frontier.md","sort_order":5,"content_status":"draft"}},
-    {"record_key":"section_approaches","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"approaches","title":"主流技术路线","body_file":"content/approaches.md","sort_order":6,"content_status":"draft"}},
-    {"record_key":"section_questions","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"questions","title":"核心研究问题","body_file":"content/questions.md","sort_order":7,"content_status":"draft"}},
-    {"record_key":"section_gaps","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"gaps","title":"现有研究缺口","body_file":"content/gaps.md","sort_order":8,"content_status":"draft"}},
-    {"record_key":"section_opportunities","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"opportunities","title":"潜在突破口","body_file":"content/opportunities.md","sort_order":9,"content_status":"draft"}},
-    {"record_key":"section_applications","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"applications","title":"应用场景","body_file":"content/applications.md","sort_order":10,"content_status":"draft"}},
-    {"record_key":"section_requirements","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"requirements","title":"研究条件","body_file":"content/requirements.md","sort_order":11,"content_status":"draft"}},
-    {"record_key":"section_learning_path","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"learning_path","title":"学习路线","body_file":"content/learning_path.md","sort_order":12,"content_status":"draft"}},
-    {"record_key":"section_publication_landscape","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"publication_landscape","title":"发表情况","body_file":"content/publication_landscape.md","sort_order":13,"content_status":"draft"}},
-    {"record_key":"section_outlook","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"outlook","title":"发展前景","body_file":"content/outlook.md","sort_order":14,"content_status":"draft"}},
-    {"record_key":"section_synthesis","kind":"section","op":"create","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"synthesis","title":"综合分析","body_file":"content/synthesis.md","sort_order":15,"content_status":"draft"}}
-  ],
-  "markdown": {
-    "content/overview.md": "## 方向概述\n\n[界定研究对象、背景、范围与边界。]\n",
-    "content/significance.md": "## 研究意义\n\n[分别说明学术价值与实际价值。]\n",
-    "content/foundations.md": "## 基础知识\n\n[整理必需的协议、理论、算法和术语。]\n",
-    "content/history.md": "## 发展历程\n\n[按时间列代表工作与路线变化。]\n",
-    "content/state_of_art.md": "## 研究现状\n\n[总结常用方法、成熟程度及已解决的问题。]\n",
-    "content/frontier.md": "## 前沿进展\n\n[写近年代表性成果、时间、原始出处与影响。]\n",
-    "content/approaches.md": "## 主流技术路线\n\n[比较各路线的原理、前提、适用场景和代价。]\n",
-    "content/questions.md": "## 核心研究问题\n\n[列出主要研究问题与关键挑战。]\n",
-    "content/gaps.md": "## 现有研究缺口\n\n[逐条写缺口、依据和待核验事项。]\n",
-    "content/opportunities.md": "## 潜在突破口\n\n[写可测试的想法与成立条件。]\n",
-    "content/applications.md": "## 应用场景\n\n[说明业务需求、场景、指标与约束。]\n",
-    "content/requirements.md": "## 研究条件\n\n[列知识、数据、设备、工具与算力条件。]\n",
-    "content/learning_path.md": "## 学习路线\n\n[列前置知识、教材、标准、论文和实践的先后。]\n",
-    "content/publication_landscape.md": "## 发表情况\n\n[列有来源的会议、期刊和常见贡献类型。]\n",
-    "content/outlook.md": "## 发展前景\n\n[判断趋势、可能的延展方向和主要风险。]\n",
-    "content/synthesis.md": "## 综合分析\n\n[总结优先研究的问题、理由与下一步。]\n"
-  }
+    {"record_key":"section_overview","kind":"section","op":"create","body":"## 方向概述\n\n[界定研究对象、背景、范围与边界。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"overview","title":"方向概述","sort_order":0,"content_status":"draft"}},
+    {"record_key":"section_significance","kind":"section","op":"create","body":"## 研究意义\n\n[分别说明学术价值与实际价值。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"significance","title":"研究意义","sort_order":1,"content_status":"draft"}},
+    {"record_key":"section_foundations","kind":"section","op":"create","body":"## 基础知识\n\n[整理必需的协议、理论、算法和术语。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"foundations","title":"基础知识","sort_order":2,"content_status":"draft"}},
+    {"record_key":"section_history","kind":"section","op":"create","body":"## 发展历程\n\n[按时间列代表工作与路线变化。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"history","title":"发展历程","sort_order":3,"content_status":"draft"}},
+    {"record_key":"section_state_of_art","kind":"section","op":"create","body":"## 研究现状\n\n[总结常用方法、成熟程度及已解决的问题。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"state_of_art","title":"研究现状","sort_order":4,"content_status":"draft"}},
+    {"record_key":"section_frontier","kind":"section","op":"create","body":"## 前沿进展\n\n[写近年代表性成果、时间、原始出处与影响。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"frontier","title":"前沿进展","sort_order":5,"content_status":"draft"}},
+    {"record_key":"section_approaches","kind":"section","op":"create","body":"## 主流技术路线\n\n[比较各路线的原理、前提、适用场景和代价。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"approaches","title":"主流技术路线","sort_order":6,"content_status":"draft"}},
+    {"record_key":"section_questions","kind":"section","op":"create","body":"## 核心研究问题\n\n[列出主要研究问题与关键挑战。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"questions","title":"核心研究问题","sort_order":7,"content_status":"draft"}},
+    {"record_key":"section_gaps","kind":"section","op":"create","body":"## 现有研究缺口\n\n[逐条写缺口、依据和待核验事项。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"gaps","title":"现有研究缺口","sort_order":8,"content_status":"draft"}},
+    {"record_key":"section_opportunities","kind":"section","op":"create","body":"## 潜在突破口\n\n[写可测试的想法与成立条件。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"opportunities","title":"潜在突破口","sort_order":9,"content_status":"draft"}},
+    {"record_key":"section_applications","kind":"section","op":"create","body":"## 应用场景\n\n[说明业务需求、场景、指标与约束。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"applications","title":"应用场景","sort_order":10,"content_status":"draft"}},
+    {"record_key":"section_requirements","kind":"section","op":"create","body":"## 研究条件\n\n[列知识、数据、设备、工具与算力条件。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"requirements","title":"研究条件","sort_order":11,"content_status":"draft"}},
+    {"record_key":"section_learning_path","kind":"section","op":"create","body":"## 学习路线\n\n[列前置知识、教材、标准、论文和实践的先后。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"learning_path","title":"学习路线","sort_order":12,"content_status":"draft"}},
+    {"record_key":"section_publication_landscape","kind":"section","op":"create","body":"## 发表情况\n\n[列有来源的会议、期刊和常见贡献类型。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"publication_landscape","title":"发表情况","sort_order":13,"content_status":"draft"}},
+    {"record_key":"section_outlook","kind":"section","op":"create","body":"## 发展前景\n\n[判断趋势、可能的延展方向和主要风险。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"outlook","title":"发展前景","sort_order":14,"content_status":"draft"}},
+    {"record_key":"section_synthesis","kind":"section","op":"create","body":"## 综合分析\n\n[总结优先研究的问题、理由与下一步。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"synthesis","title":"综合分析","sort_order":15,"content_status":"draft"}}
+  ]
 }
 ```
 
@@ -136,14 +118,8 @@
 
 ## 用户怎样手动导入
 
-当前应用的交换包入口读取 ZIP 或目录包。你运行本机转换脚本时，脚本才会把 JSON 中的各段正文写成 `.md` 文件，并和清单一起放进一个导入目录。
+1. 保存 AI 返回的 `方向调研结果.json`。如果 AI 回复的是代码块，只保存 JSON 本体。
+2. 在 ResearchAtlas 顶部选 **导入 → 选择 JSON 或 ZIP**，直接打开 JSON。选择上级普通分类或工作区根目录，点 **预览变更**。核对方向、板块和关联记录后点 **确认导入**，再到方向的 **调研** 页查看正文。
+3. 如果要更新已有方向，在该方向登记调研任务并授权板块，再从原任务回写。更新需要原工作区、任务、板块 UUID、修订号和正文基线。 [方向任务回写步骤](科研内容填写指南.md#7-让-ai-返回可导入的调研结果)
 
-1. 保存 AI 返回的 `方向调研结果.json`。若回复里有代码围栏，只保存 JSON 本体。
-2. 从本项目根目录打开 **PowerShell 7**，把命令中的 JSON 路径改为你保存的位置。命令会在 JSON 旁生成同名的 `-导入包` 文件夹。
-
-   ```powershell
-   .\scripts\convert-direction-research-json.ps1 -InputPath 'D:\交换\方向调研结果.json'
-   ```
-
-3. 在 ResearchAtlas 选择 **导入 → 选择目录包**，打开生成的文件夹。在 **挂载到普通分类** 中选择希望放入的上级分类，点击 **预览变更**。核对方向属性、板块正文和关联记录后点 **确认导入**。
-4. 如工作区已有同名方向，先看预览是复用还是另建。需要将正文更新到一个确切的已有方向时，在该方向登记原任务并授权板块，再走任务回写，因为更新需要本地对象的 ID、修订号和正文基线。
+旧版结果如果已保存为含 `manifest`、`records`、`markdown` 的 JSON，可用 [旧版转换脚本](../scripts/convert-direction-research-json.ps1) 生成目录包，然后从顶部 **导入 → 选择目录包** 打开。
