@@ -186,7 +186,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
           <Button icon={SlidersHorizontal} onClick={() => setEdit(true)}>编辑属性</Button>
           <Button icon={Clipboard} onClick={() => setPrompt(true)}>生成提示词</Button>
           <Button icon={Sparkles} onClick={() => setTask(true)}>生成调研任务</Button>
-          <Button icon={Upload} onClick={()=>onImport(item)}>{branch?"导入领域或方向":direction?"导入方向包":"导入选题包"}</Button>
+          <Button icon={Upload} onClick={()=>onImport(item)}>{branch?"导入领域或方向":direction?"导入具体选题":"导入选题包"}</Button>
           <Button icon={Download} onClick={()=>onExport([item])}>导出</Button>
           <Button icon={GitFork} onClick={()=>onMap(item)}>查看关系图谱</Button>
           <Button icon={Link2} onClick={()=>{

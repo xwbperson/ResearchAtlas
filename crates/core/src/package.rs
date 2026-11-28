@@ -132,6 +132,7 @@ pub(crate) struct ExchangeRecord {
     pub(crate) expect_revision: Option<i64>,
     #[serde(default)]
     pub(crate) expect_body_hash: BodyBaseline,
+    pub(crate) body: Option<String>,
     pub(crate) fields: Fields,
     #[serde(default, rename = "provenance")]
     _provenance: Option<Value>,
@@ -151,6 +152,13 @@ impl ExchangeRecord {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordsFile {
+    records: Vec<ExchangeRecord>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonPackage {
+    manifest: ExchangeManifest,
     records: Vec<ExchangeRecord>,
 }
 
@@ -188,6 +196,7 @@ impl Package {
                 id: None,
                 expect_revision: None,
                 expect_body_hash: BodyBaseline::default(),
+                body: None,
                 fields,
                 _provenance: None,
             })
@@ -236,10 +245,15 @@ impl Package {
     pub(crate) fn contains_file(&self, name: &str) -> bool {
         self.entries_by_name.contains_key(name)
     }
-    pub(crate) fn has_body_bytes(&self, name: &str) -> bool {
-        self.entries_by_name
-            .get(name)
-            .is_some_and(|entry| entry.size > 0)
+
+    pub(crate) fn has_nonempty_body(&self, record: &ExchangeRecord) -> bool {
+        record.body.as_ref().is_some_and(|body| !body.is_empty())
+            || record
+                .fields
+                .get("body_file")
+                .and_then(Value::as_str)
+                .and_then(|name| self.entries_by_name.get(name))
+                .is_some_and(|entry| entry.size > 0)
     }
     pub(crate) fn load(workspace: &Workspace, path: &Path, limits: &PackageLimits) -> Result<Self> {
         limits.verify()?;
@@ -247,8 +261,23 @@ impl Package {
         if is_reparse_point(&metadata) {
             return Err(Error::new(
                 "UNSAFE_PATH",
-                "请选择普通目录或 ZIP 文件作为数据包",
+                "请选择普通 JSON、ZIP 文件或目录作为数据包",
             ));
+        }
+        if metadata.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            return Self::load_json(
+                path,
+                PathBuf::new(),
+                None,
+                BTreeMap::new(),
+                1,
+                metadata.len(),
+                limits,
+            );
         }
         let (root, stage) = if metadata.is_dir() {
             (path.canonicalize()?, None)
@@ -261,17 +290,36 @@ impl Package {
         } else {
             return Err(Error::new("UNSAFE_PATH", "数据包不是普通文件或目录"));
         };
+        let (entries_by_name, entries, total_bytes) = list_files(&root, limits)?;
+        if entries_by_name.contains_key("package.json") {
+            if entries_by_name.contains_key("manifest.json")
+                || entries_by_name.contains_key("records.json")
+            {
+                return Err(format_error(
+                    "请在数据包中使用一份 package.json 或一组 manifest.json 和 records.json",
+                ));
+            }
+            let path = path_below(&root, "package.json")?;
+            return Self::load_json(
+                &path,
+                root,
+                stage,
+                entries_by_name,
+                entries,
+                total_bytes,
+                limits,
+            );
+        }
         let manifest_path = path_below(&root, "manifest.json")?;
         let source: Value = read_json(&manifest_path, MANIFEST_BYTES.min(limits.single_bytes))?;
         let manifest: ExchangeManifest = serde_json::from_value(source.clone())
             .map_err(|error| format_error(format!("manifest.json：{error}")))?;
         validate_manifest(&manifest)?;
-        let (entries_by_name, entries, total_bytes) = list_files(&root, limits)?;
         let records_path = path_below(&root, &manifest.records_file)?;
         let records_source: RecordsFile =
             read_json(&records_path, RECORDS_BYTES.min(limits.single_bytes))?;
         validate_records(&manifest, &records_source.records, limits)?;
-        validate_files(&manifest, &records_source.records, &entries_by_name)?;
+        validate_files(&manifest, &records_source.records, &entries_by_name, false)?;
         let content = entries_by_name
             .iter()
             .filter(|(name, _)| name.as_str() != "manifest.json")
@@ -286,6 +334,44 @@ impl Package {
             fingerprint,
             entries,
             total_bytes,
+            entries_by_name,
+            root,
+            _stage: stage,
+        })
+    }
+
+    fn load_json(
+        path: &Path,
+        root: PathBuf,
+        stage: Option<tempfile::TempDir>,
+        mut entries_by_name: BTreeMap<String, PackageFile>,
+        entries: usize,
+        total_bytes: u64,
+        limits: &PackageLimits,
+    ) -> Result<Self> {
+        let source: Value = read_json(
+            path,
+            RECORDS_BYTES
+                .min(limits.single_bytes)
+                .min(limits.total_bytes),
+        )?;
+        entries_by_name.remove("package.json");
+        let content = entries_by_name
+            .iter()
+            .map(|(path, file)| (path, &file.hash, file.size))
+            .collect::<Vec<_>>();
+        let fingerprint = digest(&serde_json::to_vec(&(&source, &content))?);
+        let JsonPackage { manifest, records } = serde_json::from_value(source)
+            .map_err(|error| format_error(format!("单文件数据包：{error}")))?;
+        validate_manifest(&manifest)?;
+        validate_records(&manifest, &records, limits)?;
+        validate_files(&manifest, &records, &entries_by_name, true)?;
+        Ok(Self {
+            manifest,
+            records,
+            fingerprint,
+            total_bytes,
+            entries,
             entries_by_name,
             root,
             _stage: stage,
@@ -315,6 +401,18 @@ impl Package {
         Ok(body)
     }
 
+    pub(crate) fn record_body(&self, record: &ExchangeRecord) -> Result<Option<String>> {
+        if let Some(body) = &record.body {
+            return Ok(Some(body.clone()));
+        }
+        record
+            .fields
+            .get("body_file")
+            .and_then(Value::as_str)
+            .map(|path| self.markdown(path))
+            .transpose()
+    }
+
     pub(crate) fn has_update(&self) -> bool {
         self.manifest.package_type == PackageType::Update
             || self
@@ -329,6 +427,42 @@ impl Package {
                 .records
                 .iter()
                 .all(|record| record.op == Operation::Create)
+    }
+
+    pub(crate) fn topic_import_roots(&self) -> Option<HashSet<&str>> {
+        if !matches!(
+            self.manifest.package_type,
+            PackageType::Topic | PackageType::Selection
+        ) || !self.only_create()
+            || self.manifest.source.task_id.is_some()
+            || self
+                .records
+                .iter()
+                .any(|row| matches!(row.kind.as_str(), "category" | "prompt"))
+        {
+            return None;
+        }
+        let topics: Vec<_> = self
+            .records
+            .iter()
+            .filter(|row| row.kind == "topic")
+            .collect();
+        let by_key: HashSet<_> = topics.iter().map(|row| row.record_key.as_str()).collect();
+        let by_id: BTreeMap<_, _> = topics
+            .iter()
+            .filter_map(|row| row.id.map(|id| (id, row.record_key.as_str())))
+            .collect();
+        let roots: HashSet<_> = self
+            .manifest
+            .roots
+            .iter()
+            .map(|reference| match reference {
+                WireRef::Local { local } => by_key.get(local.as_str()).copied(),
+                WireRef::Id { id } => by_id.get(id).copied(),
+            })
+            .collect::<Option<_>>()?;
+        (!roots.is_empty() && roots == by_key && roots.len() == self.manifest.roots.len())
+            .then_some(roots)
     }
 }
 
@@ -422,6 +556,16 @@ fn validate_records(
         if record.op != Operation::Create && record.id.is_none() {
             return Err(format_error(format!("记录 {key} 缺少持久对象 ID")));
         }
+        if let Some(body) = &record.body {
+            if !matches!(record.kind.as_str(), "section" | "resource" | "prompt")
+                || record.fields.contains_key("body_file")
+            {
+                return Err(format_error(format!(
+                    "记录 {key} 的内嵌正文类型或文件引用冲突"
+                )));
+            }
+            check_decoded_size(key, body.len() as u64, BODY_BYTES.min(limits.single_bytes))?;
+        }
         if record.kind == "template" {
             if record.op == Operation::Update {
                 return Err(format_error("评分和内容模板版本不能原地更新"));
@@ -452,7 +596,7 @@ fn validate_records(
                     "记录 {key} 缺少有效的 expect_revision"
                 )));
             }
-            if record.fields.contains_key("body_file")
+            if (record.body.is_some() || record.fields.contains_key("body_file"))
                 && matches!(record.expect_body_hash, BodyBaseline::Omitted)
             {
                 return Err(format_error(format!("记录 {key} 缺少显式正文基线")));
@@ -486,11 +630,14 @@ fn validate_files(
     manifest: &ExchangeManifest,
     records: &[ExchangeRecord],
     files: &BTreeMap<String, PackageFile>,
+    embedded: bool,
 ) -> Result<()> {
     let mut declared = HashSet::new();
     if let Some(list) = &manifest.files {
         for file in list {
-            if file.path == "manifest.json" || !declared.insert(file.path.as_str()) {
+            if matches!(file.path.as_str(), "manifest.json" | "package.json")
+                || !declared.insert(file.path.as_str())
+            {
                 return Err(format_error("清单的文件引用重复或包含清单自身"));
             }
             let actual = files
@@ -513,11 +660,12 @@ fn validate_files(
                 return Err(format_error("正式快照的文件清单须包含散列和字节数"));
             }
         }
-        if !declared.contains("records.json") {
+        if !embedded && !declared.contains("records.json") {
             return Err(format_error("文件清单未声明 records.json"));
         }
     }
-    if manifest.source.kind == "export" && declared.len() + 1 != files.len() {
+    let expected_entries = declared.len() + usize::from(!embedded);
+    if manifest.source.kind == "export" && expected_entries != files.len() {
         return Err(format_error("正式快照需在清单中列出所有实际文件"));
     }
     for record in records {

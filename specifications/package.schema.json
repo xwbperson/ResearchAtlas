@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://researchatlas.invalid/specifications/package.schema.json",
+  "title": "ResearchAtlas 单文件科研交换包 1.0",
+  "type": "object",
+  "required": ["manifest", "records"],
+  "properties": {
+    "manifest": { "$ref": "manifest.schema.json" },
+    "records": { "$ref": "records.schema.json#/properties/records" }
+  },
+  "additionalProperties": false
+}

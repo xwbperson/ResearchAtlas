@@ -5,6 +5,39 @@ use std::{collections::BTreeMap, fs, io::Read, path::Path};
 use uuid::Uuid;
 
 #[test]
+fn single_json_schema_checks_nested_manifest_and_inline_markdown() {
+    let manifest = public_schema(Some("manifest")).unwrap();
+    let records = public_schema(Some("records")).unwrap();
+    let registry = jsonschema::Registry::new()
+        .add(
+            "https://researchatlas.invalid/specifications/manifest.schema.json",
+            manifest,
+        )
+        .unwrap()
+        .add(
+            "https://researchatlas.invalid/specifications/records.schema.json",
+            records,
+        )
+        .unwrap()
+        .prepare()
+        .unwrap();
+    let schema = public_schema(Some("package")).unwrap();
+    let validator = jsonschema::options()
+        .with_registry(&registry)
+        .offline()
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap();
+    let mut example: Value = serde_json::from_str(include_str!(
+        "../../../docs/v0.1.4/examples/最小选题导入.json"
+    ))
+    .unwrap();
+    validator.validate(&example).unwrap();
+    example["records"][1]["fields"]["body_file"] = json!("also.md");
+    assert!(!validator.is_valid(&example));
+}
+
+#[test]
 fn official_schemas_accept_the_supplied_examples_and_generated_task() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1.4/examples");
     for kind in ["manifest", "records"] {

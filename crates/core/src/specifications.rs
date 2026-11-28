@@ -5,6 +5,10 @@ use std::fs;
 
 const SCHEMAS: &[(&str, &[u8])] = &[
     (
+        "package.schema.json",
+        include_bytes!("../../../specifications/package.schema.json"),
+    ),
+    (
         "manifest.schema.json",
         include_bytes!("../../../specifications/manifest.schema.json"),
     ),
@@ -18,6 +22,10 @@ const SCHEMAS: &[(&str, &[u8])] = &[
     ),
 ];
 const EXAMPLES: &[(&str, &[u8])] = &[
+    (
+        "最小选题导入.json",
+        include_bytes!("../../../docs/v0.1.4/examples/最小选题导入.json"),
+    ),
     (
         "最小方向包示例/manifest.json",
         include_bytes!("../../../docs/v0.1.4/examples/最小方向包示例/manifest.json"),
@@ -67,7 +75,7 @@ pub fn public_schema(name: Option<&str>) -> Result<Value> {
             .ok_or_else(|| {
                 Error::new(
                     "SCHEMA_NOT_FOUND",
-                    "可用 Schema 为 manifest、records 和 task",
+                    "可用 Schema 为 package、manifest、records 和 task",
                 )
             })?;
         return Ok(serde_json::from_slice(bytes)?);

@@ -37,6 +37,8 @@ pub struct ImportRequest {
     pub intent: Option<ImportIntent>,
     #[serde(default)]
     pub target_parent_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub topics_only: bool,
     #[serde(default)]
     pub mount_at_root: bool,
     #[serde(default)]
@@ -105,10 +107,12 @@ impl Workspace {
             "manifest": package.manifest, "fingerprint": package.fingerprint,
             "entries": package.entries, "total_bytes": package.total_bytes,
             "only_create": package.only_create(), "contains_update": package.has_update(),
+            "supports_topic_import": package.topic_import_roots().is_some(),
             "records": package.records.iter().map(|record| json!({
                 "key": record.record_key, "kind": record.kind, "operation": record.op, "id": record.id,
                 "title": record.fields.get("title").or_else(|| record.fields.get("display_name")),
                 "role": record.fields.get("role"),
+                "parent": record.fields.get("parent").or_else(|| record.fields.get("direction")),
                 "current_evaluation_state": match record.fields.get("current_evaluation") {
                     None => "omitted", Some(Value::Null) => "clear", Some(_) => "selected",
                 },
@@ -327,13 +331,10 @@ impl<'a> Graph<'a> {
             .collect();
         let mut markdown_refs = HashMap::new();
         for (index, record) in package.records.iter().enumerate() {
-            if let Some(path) = record
-                .fields
-                .get("body_file")
-                .and_then(Value::as_str)
-                .filter(|path| package.has_body_bytes(path))
-            {
-                let body = package.markdown(path)?;
+            if !package.has_nonempty_body(record) {
+                continue;
+            }
+            if let Some(body) = package.record_body(record)? {
                 let refs = crate::links::logical_links(&body)
                     .into_iter()
                     .map(|link| (link.reference, link.kind))
@@ -673,6 +674,9 @@ fn execute_import(
     review_key: Option<&str>,
 ) -> Result<(ImportReport, bool)> {
     let package = graph.package;
+    if request.topics_only {
+        verify_topic_import(db, graph, request, intent)?;
+    }
     for key in request.snapshot_fields.keys() {
         if graph
             .keys
@@ -837,6 +841,9 @@ fn execute_import(
             }
         }
         let (mapping, action, differences) = importer.record(position)?;
+        if request.topics_only {
+            importer.verify_topic_mapping(raw, mapping.id)?;
+        }
         if let Some(task) = &task {
             if raw.kind == "template" {
                 if action == "create"
@@ -915,7 +922,88 @@ fn execute_import(
     Ok((importer.report, changed))
 }
 
+fn verify_topic_import(
+    db: &Connection,
+    graph: &Graph<'_>,
+    request: &ImportRequest,
+    intent: ImportIntent,
+) -> Result<()> {
+    let package = graph.package;
+    let roots = package.topic_import_roots().ok_or_else(|| {
+        Error::new(
+            "INVALID_TOPIC_PACKAGE",
+            "请选择以具体选题为根的新增包。目录、方向、快照及任务结果请从对应入口导入。",
+        )
+    })?;
+    if intent != ImportIntent::PortableCreate
+        || request.mount_at_root
+        || request.selected_roots.as_ref().is_some_and(|keys| {
+            keys.is_empty() || keys.iter().any(|key| !roots.contains(key.as_str()))
+        })
+    {
+        return Err(Error::new(
+            "INVALID_IMPORT_OPTIONS",
+            "当前方向导入仅允许选中包内具体选题",
+        ));
+    }
+    let direction = request
+        .target_parent_id
+        .ok_or_else(|| Error::new("INVALID_TARGET", "请指定接收选题的方向"))?;
+    let target = require_record(db, direction)?;
+    if target.kind != Kind::Category || target.role() != "direction" || target.deleted_at.is_some()
+    {
+        return Err(Error::new(
+            "INVALID_TARGET",
+            "选题导入目标必须是有效的选题方向",
+        ));
+    }
+    for row in &package.records {
+        if row.kind != "topic"
+            && let Some(owner) = owner_ref(row)?
+            && graph.internal(&owner, None)?.is_none()
+        {
+            return Err(Error::new(
+                "INVALID_TOPIC_PACKAGE",
+                "选题包内的板块和关联须归属于包内对象",
+            )
+            .with_details(json!({"record_key":row.record_key})));
+        }
+    }
+    Ok(())
+}
+
 impl Importer<'_, '_> {
+    fn verify_topic_mapping(&self, raw: &ExchangeRecord, id: Uuid) -> Result<()> {
+        if raw.kind == "template" {
+            return Ok(());
+        }
+        let expected_owner = if raw.kind == "topic" {
+            self.request.target_parent_id
+        } else if let Some(owner) = owner_ref(raw)? {
+            Some(self.resolve(&owner, None)?.id)
+        } else {
+            return Ok(());
+        };
+        let record = require_record(self.editor.db, id)?;
+        let actual_owner = if record.kind == Kind::AttachmentFolder {
+            record.identifier("owner_id")?
+        } else {
+            record.scope_id
+        };
+        if record.kind != raw.entity_kind()?
+            || record.deleted_at.is_some()
+            || actual_owner != expected_owner
+        {
+            return Err(Error::new(
+                "TOPIC_IMPORT_TARGET_MISMATCH",
+                "已有同身份对象的归属与此次选题导入不一致",
+            )
+            .with_details(
+                json!({"record_key":raw.record_key,"id":id,"expected_owner":expected_owner}),
+            ));
+        }
+        Ok(())
+    }
     fn resolve(&self, reference: &WireRef, version: Option<u32>) -> Result<Mapping> {
         if let Some(index) = self.graph.internal(reference, version)? {
             return self.mapping.get(&index).cloned().ok_or_else(|| {
@@ -1035,13 +1123,7 @@ impl Importer<'_, '_> {
         } else {
             false
         };
-        let read_body = || -> Result<Option<String>> {
-            raw.fields
-                .get("body_file")
-                .and_then(Value::as_str)
-                .map(|name| package.markdown(name))
-                .transpose()
-        };
+        let read_body = || package.record_body(raw);
         let mut candidate = record_by_id(self.editor.db, id)?;
         if candidate.is_none() && raw.op != Operation::Update {
             candidate = self.semantic_match(kind, &fields, renamed)?;

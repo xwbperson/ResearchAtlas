@@ -30,4 +30,4 @@ npm.cmd run typecheck
 
 Windows 安装复测在项目根目录运行 `.\scripts\test-windows-install.ps1`。逐项结果与剩余条件见 [Windows 验收记录](docs/Windows验收记录.md)。
 
-从程序首页创建或打开本地工作区。界面可导入 ZIP 或目录包，也可用 CLI 执行相同的预览和提交。Markdown 正文可以在软件或外部编辑器中编辑。工作区的 AGENTS.md 和 specifications 目录提供外部调研接口、机器可读 Schema 和合成数据样例。
+从程序首页创建或打开本地工作区。通用导入接受 JSON、ZIP 或目录包，可选择方向和挂载位置。方向页的“导入具体选题”将新增选题及其资料挂到当前方向。CLI 复用同一预览和提交逻辑。Markdown 正文可以在软件或外部编辑器中编辑。工作区的 AGENTS.md 和 specifications 目录提供外部调研接口、机器可读 Schema 和合成数据样例。

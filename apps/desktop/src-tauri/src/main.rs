@@ -1066,7 +1066,7 @@ async fn choose_import(
             dialog.blocking_pick_folder()
         } else {
             dialog
-                .add_filter("ZIP 数据包", &["zip"])
+                .add_filter("科研数据包（JSON / ZIP）", &["json", "zip"])
                 .blocking_pick_file()
         };
         let Some(selection) = selection else {

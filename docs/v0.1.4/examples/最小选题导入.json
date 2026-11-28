@@ -1,0 +1,47 @@
+{
+  "manifest": {
+    "format": "research-topic-package",
+    "schema_version": "1.0",
+    "package_id": "7a4a4523-840d-4500-a800-02aa57aa309c",
+    "package_type": "topic",
+    "title": "合成选题导入示例",
+    "created_at": "2026-11-28T00:00:00Z",
+    "source": { "kind": "manual" },
+    "roots": [{ "local": "topic" }],
+    "records_file": "records.json"
+  },
+  "records": [
+    {
+      "record_key": "topic",
+      "kind": "topic",
+      "op": "create",
+      "fields": { "title": "共享信道竞争的尾延迟对照实验", "summary": "合成选题，供试用导入流程。" }
+    },
+    {
+      "record_key": "overview",
+      "kind": "section",
+      "op": "create",
+      "body": "# 研究问题\n\n比较不同竞争窗口配置下的尾延迟。",
+      "fields": { "owner": { "local": "topic" }, "owner_type": "topic", "key": "overview", "title": "选题介绍" }
+    },
+    {
+      "record_key": "paper",
+      "kind": "reference",
+      "op": "create",
+      "fields": { "title": "合成参考文献", "type": "article", "doi": "10.0000/researchatlas.topic-example" }
+    },
+    {
+      "record_key": "paper_link",
+      "kind": "relation",
+      "op": "create",
+      "fields": {
+        "relation_type": "reference_link",
+        "from": { "local": "topic" },
+        "from_type": "topic",
+        "to": { "local": "paper" },
+        "to_type": "reference",
+        "note": "供对照实验查阅。"
+      }
+    }
+  ]
+}

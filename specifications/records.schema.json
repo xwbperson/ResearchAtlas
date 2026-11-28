@@ -77,6 +77,10 @@
               }
             ]
           },
+          "body": {
+            "type": "string",
+            "description": "内嵌 Markdown 正文，可用于板块、科研资源说明或提示词。"
+          },
           "fields": {
             "type": "object"
           },
@@ -141,18 +145,26 @@
               "properties": {
                 "op": {
                   "const": "update"
-                },
-                "fields": {
-                  "required": [
-                    "body_file"
-                  ]
                 }
-              }
+              },
+              "anyOf": [
+                { "required": ["body"] },
+                { "properties": { "fields": { "required": ["body_file"] } } }
+              ]
             },
             "then": {
               "required": [
                 "expect_body_hash"
               ]
+            }
+          },
+          {
+            "if": { "required": ["body"] },
+            "then": {
+              "properties": {
+                "kind": { "enum": ["section", "resource", "prompt"] },
+                "fields": { "not": { "required": ["body_file"] } }
+              }
             }
           },
           {
@@ -3043,11 +3055,14 @@
                   "title",
                   "applicable_to",
                   "variables",
-                  "body_file",
                   "output_mode"
                 ]
               }
-            }
+            },
+            "anyOf": [
+              { "required": ["body"] },
+              { "properties": { "fields": { "required": ["body_file"] } } }
+            ]
           }
         }
       ]

@@ -40,6 +40,10 @@ $workspace = 'D:\科研工作区'
 & $cli --workspace $workspace --json export html --path 'D:\交换\科研报告.html'
 ```
 
+import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或目录。单文件布局以 manifest 和 records 为根字段，ZIP 中采用此布局时文件名为 package.json。内嵌正文使用记录顶层的 body。携带 PDF 时用 attachment 及 attachment_link 关联至 reference，再通过 reference_link 将文献和具体选题关联。
+
+在已有方向下导入纯新增选题时，JSON 参数可传 topics_only: true 和目标方向 UUID target_parent_id。如需选择部分选题或通用包中的部分方向，可在 selected_roots 数组填写包内 record_key。预览和确认提交使用同一组参数。
+
 普通分类和选题方向未指定内容模板时默认使用目录结构模板。标准包若只包含这些节点的 create 记录，预览与提交只建立节点和归属。包内选题、板块和正文按记录导入。具体选题的默认空板块和刚应用模板的空板块没有正文文件。首次写正文时，在当前 expect_revision 外显式传入 expect_body_hash 为 null。
 
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。
@@ -98,4 +102,4 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
 
-协议结构见同目录的 manifest.schema.json、records.schema.json 和 task.schema.json。应用在结构校验后检查对象关系、工作区身份、文件路径和散列。examples 目录中的名称、研究文本和评分是合成数据。
+协议结构见同目录的 package.schema.json、manifest.schema.json、records.schema.json 和 task.schema.json。应用在结构校验后检查对象关系、工作区身份、文件路径和散列。examples 目录中的名称、研究文本和评分是合成数据。

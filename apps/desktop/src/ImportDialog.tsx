@@ -8,18 +8,20 @@ import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, t
 type Source = { ticket: string; name: string };
 type WireRoot = { local: string } | { id: string };
 type PackageRecord = { key: string; id: string | null; kind: string; title: string | null; role: string | null; operation: string;
+  parent?: WireRoot | null;
   current_evaluation_state: "clear" | "selected" | "omitted" };
 type PackageDetails = {
   manifest: { title: string; package_type: string; source: {kind: string; task_id?: string}; roots: WireRoot[]; source_workspace_id: string | null };
   records: PackageRecord[];
   only_create: boolean;
+  supports_topic_import: boolean;
   total_bytes: number;
 };
 type Preview = { plan: string; report: ImportReport; entries:number;bytes:number;package_id:string;workspace_revision:number };
 type TemplateMapping = {id: string; version: number};
 type TemplateConflict = {key:string;title:string;version:number;equivalents:(TemplateMapping&{title:string})[]};
-function mountRole(details: PackageDetails): "direction" | "branch" | null {
-  const {package_type, roots} = details.manifest;
+function mountRole(details: PackageDetails, roots = details.manifest.roots): "direction" | "branch" | null {
+  const {package_type} = details.manifest;
   if (package_type === "topic") return "direction";
   if (package_type === "direction" && roots.some(root => "id" in root && !details.records.some(row=>row.id===root.id))) {
     return "direction";
@@ -34,6 +36,25 @@ function mountRole(details: PackageDetails): "direction" | "branch" | null {
   return package_type === "update" ? null : "branch";
 }
 
+function selectablePaths(records: PackageRecord[]) {
+  const byKey = new Map(records.map(record => [record.key, record]));
+  const byId = new Map(records.filter(record => record.id).map(record => [record.id, record]));
+  return records.filter(record => record.role === "direction" || record.kind === "topic").map(record => {
+    const names = [record.title ?? record.key];
+    const visited = new Set([record.key]);
+    let ancestor = record.parent;
+    while (ancestor && typeof ancestor === "object" && names.length < 32) {
+      const row = "local" in ancestor ? byKey.get(ancestor.local) : byId.get(ancestor.id);
+      if (!row || visited.has(row.key)) break;
+      visited.add(row.key);
+      names.push(row.title ?? row.key);
+      ancestor = row.parent;
+    }
+    if (ancestor && names.length === 32) names.push("…");
+    return {record, path:names.reverse().join(" / ")};
+  });
+}
+
 export function ImportDialog({token, tree, expectedTaskId, context, onClose, onChanged, onOpen}: {
   token: string; tree: TreeEntry[]; expectedTaskId?: string; context?: Item;
   onClose: () => void; onChanged: () => void;
@@ -44,6 +65,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [parent, setParent] = useState("");
   const [portable, setPortable] = useState(false);
   const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
+  const [scopeQuery, setScopeQuery] = useState("");
+  const [scopePage, setScopePage] = useState(0);
   const [adoptTemplate, setAdoptTemplate] = useState(false);
   const [adoptEvaluation, setAdoptEvaluation] = useState(false);
   const [ready, setReady] = useState<{ plan: Preview; options: Record<string, unknown>; operation:string } | null>(null);
@@ -74,18 +97,25 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [personalConflict, setPersonalConflict] = useState<string | null>(null);
   const recordByKey = new Map(details?.records.map(record => [record.key, record]));
   const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
+  const topicTarget = context?.kind === "category" && context.fields.role === "direction" ? context : null;
   const internalIds = new Set(details?.records.map(record => record.id));
-  const externalRoots = details?.manifest.roots.flatMap(root => "id" in root && !internalIds.has(root.id) ? [root.id] : []) ?? [];
+  const effectiveRoots: WireRoot[] | undefined = selectedRoots.length ? selectedRoots.map(local => ({local})) : details?.manifest.roots;
+  const externalRoots = effectiveRoots?.flatMap(root => "id" in root && !internalIds.has(root.id) ? [root.id] : []) ?? [];
   const type = details?.manifest.package_type;
   const sourceTask = Boolean(details?.manifest.source.task_id);
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
-  const parentRole = details && mountRole(details);
+  const parentRole = details && mountRole(details, effectiveRoots);
   const topicScope = parentRole === "direction";
   const mountAtRoot=parent==="root"&&parentRole==="branch"&&!externalRoots.length;
   const allPlaces = tree.filter(({ record }) => record.kind === "category");
   const candidates = allPlaces.filter(({record}) => record.fields.role === parentRole);
   const returning = sourceTask && !portable;
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
+  const scopePaths = useMemo(() => details ? selectablePaths(details.records) : [], [details]);
+  const eligibleScopePaths = scopePaths.filter(({record}) => topicTarget ? record.kind === "topic" : record.role === "direction");
+  const scopeTerm = scopeQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const scopeMatches = eligibleScopePaths.filter(({path}) => path.normalize("NFKC").toLocaleLowerCase().includes(scopeTerm));
+  const scopeLastPage = Math.max(0, Math.ceil(scopeMatches.length / 40) - 1);
   const clearChoices = scopeRows.filter(record => record.operation === "snapshot" && record.current_evaluation_state === "clear").length;
   const omittedChoices = scopeRows.filter(record => record.operation === "snapshot" && record.current_evaluation_state === "omitted").length;
   const term=decisionSearch.trim().normalize("NFKC").toLocaleLowerCase();
@@ -103,6 +133,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
       setSelectedRoots([]); setPortable(false); setParent(""); setMapping({}); setMissing(null);
+      setScopeQuery(""); setScopePage(0);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
       setDecisionSearch("");setDecisionPage(0);
@@ -111,7 +142,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
       }
-      if (context && context.kind!=="section" && result.manifest.package_type !== "workspace_exchange") {
+      if (topicTarget && !result.supports_topic_import) {
+        setFailure("此入口接收以具体选题为根的新增包。请用右上角「导入」处理目录、方向或快照。"); return;
+      }
+      if (!topicTarget && context && context.kind!=="section" && result.manifest.package_type !== "workspace_exchange") {
         const role = mountRole(result);
         const place = [context.id, context.scope_id].find(id=>allPlaces.some(({record})=>record.id===id && record.fields.role===role));
         if (place) setParent(place);
@@ -138,7 +172,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       const options = {
         ticket: source.ticket,
         intent: portable ? "portable-create" : null,
-        target_parent_id: returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null,
+        topics_only: Boolean(topicTarget),
+        target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null),
         mount_at_root: !returning && mountAtRoot,
         external_map: links,
         selected_roots: selectedRoots.length ? selectedRoots : null,
@@ -225,11 +260,12 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   }
 
   const shown = summary?.data.report ?? ready?.plan.report;
-  const allowedParent = parentRole !== null && (!sourceTask || portable);
-  return <Modal title="导入科研数据" wide onClose={() => { if (!busy) onClose(); }}>
-    {context&&<p className="muted">从「{label(context)}」打开导入</p>}
+  const allowedParent = !topicTarget && parentRole !== null && (!sourceTask || portable);
+  return <Modal title={topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
+    {topicTarget ? <p className="quiet-note">目标方向 · {label(topicTarget)}</p>
+      : context && <p className="muted">从「{label(context)}」打开导入</p>}
     <div className="import-files">
-      <Button icon={FileArchive} onClick={() => void choose(false)} disabled={!!busy}>选择 ZIP</Button>
+      <Button icon={FileArchive} onClick={() => void choose(false)} disabled={!!busy}>选择 JSON 或 ZIP</Button>
       <Button icon={FolderOpen} onClick={() => void choose(true)} disabled={!!busy}>选择目录包</Button>
       {source && <span className="muted">{source.name}</span>}
       {source && !details && <Button onClick={() => void choose()} disabled={!!busy}>按当前限额读取</Button>}
@@ -278,13 +314,25 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             setMapping(previous=>({...previous,[missing]:event.target.value.trim()}));setReady(null);
           }}/></label>
         </div>}
-        {type === "field" && <details><summary>选择部分方向</summary>
-          {details.records.filter(record => record.role === "direction").map(record =>
+        {(topicTarget || type === "field" || type === "selection") && eligibleScopePaths.length > 0 &&
+          <details><summary>{topicTarget ? "选择部分选题" : "选择部分方向"}{selectedRoots.length ? " · 已选 " + selectedRoots.length + " 项" : ""}</summary>
+          <label>{topicTarget ? "搜索选题" : "搜索方向或分类路径"}<input type="search" value={scopeQuery} onChange={event => {
+            setScopeQuery(event.target.value); setScopePage(0);
+          }}/></label>
+          <p className="muted">{selectedRoots.length ? "将导入已选的 " + selectedRoots.length + " 项及其依赖。" : "未勾选时按包内原范围导入。"}</p>
+          {scopeMatches.slice(scopePage * 40, scopePage * 40 + 40).map(({record,path}) =>
             <label key={record.key} className="check-field"><input type="checkbox" checked={selectedRoots.includes(record.key)}
               onChange={event => {
                 setSelectedRoots(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
                 setReady(null);
-              }}/>{record.title ?? record.key}</label>)}</details>}
+              }}/>{path}</label>)}
+          {!scopeMatches.length && <p className="muted">没有匹配项</p>}
+          {scopeLastPage > 0 && <div className="inline-actions">
+            <Button disabled={scopePage === 0} onClick={()=>setScopePage(page=>page-1)}>上一页</Button>
+            <span className="muted">第 {scopePage+1} / {scopeLastPage+1} 页</span>
+            <Button disabled={scopePage === scopeLastPage} onClick={()=>setScopePage(page=>page+1)}>下一页</Button>
+          </div>}
+        </details>}
         {sourceSnapshot && !returning && <>
           <label className="check-field"><input type="checkbox" checked={adoptTemplate} onChange={event => {
             setAdoptTemplate(event.target.checked); setReady(null);
