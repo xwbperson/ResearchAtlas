@@ -288,6 +288,11 @@ kbd {
 .tree-search, .toolbar input { min-width: 0; display: block; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); height: 34px; padding: 0 9px; }
 .tree-search { width: calc(100% - 12px); margin: 0 6px 10px; }
 .tree-list { min-height: 0; overflow-y: auto; flex: 1; }
+.tree-row.tree-unclassified { position:sticky; top:0; z-index:1; background:var(--background); border-bottom:1px solid var(--line); }
+.tree-row.tree-unclassified:hover { background:var(--layer); }
+.tree-row.tree-unclassified.active { background:var(--accent-wash); }
+.tree-empty-unclassified > svg:first-child { margin-inline-start:3px; color:var(--muted); }
+.tree-unclassified-action { padding-inline-start:25px; }
 .tree-row { position:relative; display: flex; min-height: var(--tree-row-height); align-items: center; border-left: 2px solid transparent; border-radius: 5px; }
 .tree-row:hover { background: var(--layer); }
 .tree-row.active { background: var(--accent-wash); border-left-color: var(--accent); color: var(--accent); }
@@ -306,7 +311,7 @@ kbd {
 .tree-node .topic-icon { color: var(--muted); }
 .tree-empty { color: var(--muted); padding: 14px; line-height: 1.6; }
 .tree-filter { color:var(--muted); font-size:.81rem; display:flex; align-items:center; gap:5px; padding:3px 6px 7px; }
-.tree-context { z-index:12; position:fixed; display:grid; min-width:146px; padding:4px; box-shadow:var(--shadow);
+.tree-context { z-index:12; position:fixed; display:grid; min-width:146px; max-height:calc(100vh - 16px); overflow:auto; padding:4px; box-shadow:var(--shadow);
   border-radius:7px; border:1px solid var(--line); background:var(--paper); }
 .tree-context .button { justify-content:flex-start; }
 .tree-move-candidates,.tree-move-preview { max-height:24vh; overflow:auto; padding:5px 8px; }

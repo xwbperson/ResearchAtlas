@@ -4,6 +4,11 @@ import { Button, Modal } from "./components";
 
 export const UNCLASSIFIED_PARENT = "unclassified";
 
+export function isUnclassifiedRoot(item:Item) {
+  return item.kind==="category" && item.fields.role==="branch" && !item.scope_id &&
+    label(item).trim().normalize("NFKC")==="未分类";
+}
+
 export interface TreeDestination {
   parent_id: string | null;
   anchor?: {id: string; side: "before" | "after"};

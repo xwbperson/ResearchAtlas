@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronDown, ChevronRight, FileText, Folder, Plus, Target } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { ChevronDown, ChevronRight, FileText, Folder, Inbox, Plus, Target } from "lucide-react";
 import { label, type Item, type TreeEntry } from "./api";
 import { Button } from "./components";
-import { ancestorIds, moveRoots, type TreeDestination } from "./TreeOperations";
+import { ancestorIds, isUnclassifiedRoot, moveRoots, type TreeDestination } from "./TreeOperations";
 
 const treeMime = "application/x-researchatlas-node";
 const minWidth = 170;
@@ -66,11 +66,12 @@ type DropPlacement = "inside" | "before" | "after";
 type ActiveDrop = {id:string; placement:DropPlacement};
 type Menu = {id:string; x:number; y:number; origin:HTMLButtonElement};
 
-export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archived,onArchiveToggle,onMove,onRename,onManage,onExport}: {
+export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCreateUnclassified,archived,onArchiveToggle,onMove,onRename,onManage,onImport,onExport}: {
   workspaceId:string;tree:TreeEntry[];selected:string|null;onSelect:(item:Item)=>void;onCreate:()=>void;
+  onCreateUnclassified:()=>void;
   archived:boolean;onArchiveToggle:()=>void;onMove:(items:Item[],destination?:TreeDestination)=>void;
   onRename:(item:Item)=>void;onManage:(item:Item)=>void;
-  onExport:(items:Item[])=>void;
+  onImport:(item:Item)=>void;onExport:(items:Item[])=>void;
 }) {
   const key=`researchatlas.tree.expanded.${workspaceId}`;
   const [expanded,setExpanded] = useState<Set<string>>(()=>{
@@ -82,9 +83,12 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
   const [checked,setChecked]=useState(new Set<string>());
   const [drop,setDrop]=useState<ActiveDrop|null>(null);
   const [menu,setMenu]=useState<Menu|null>(null);
+  const [showEmptyUnclassified,setShowEmptyUnclassified]=useState(false);
   const drag=useRef<Item[] | null>(null);
   const menuRef=useRef<HTMLDivElement>(null);
   const children=useMemo(()=>byParent(tree),[tree]);
+  const roots=children.get(null)??[];
+  const unclassified=roots.find(isUnclassifiedRoot);
   const known=useMemo(()=>new Map(tree.map(({record})=>[record.id,record])),[tree]);
   const selectedPath=selected ? ancestorIds(selected,known).join(",") : "";
   const checkedRows=tree.flatMap(({record})=>checked.has(record.id)?[record]:[]);
@@ -94,6 +98,12 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
     if (!selectedPath) return;
     setExpanded(previous=>new Set([...previous,...selectedPath.split(",")]));
   },[selected,selectedPath]);
+  useLayoutEffect(()=>{
+    const element=menuRef.current;
+    if(!menu||!element)return;
+    element.style.left=`${Math.max(8,Math.min(menu.x,window.innerWidth-element.offsetWidth-8))}px`;
+    element.style.top=`${Math.max(8,Math.min(menu.y,window.innerHeight-element.offsetHeight-8))}px`;
+  },[menu]);
   useEffect(()=>{
     if(!menu)return;
     menuRef.current?.querySelector("button")?.focus();
@@ -110,9 +120,11 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
 
   const visible:TreeEntry[]=[];
   if(normalized) {
-    visible.push(...tree.filter(({record})=>label(record).normalize("NFKC").toLocaleLowerCase().includes(normalized)).slice(0,200));
+    visible.push(...tree.filter(({record})=>record.id!==unclassified?.id && label(record).normalize("NFKC").toLocaleLowerCase().includes(normalized)).slice(0,200));
+    if(unclassified)visible.unshift({record:unclassified,depth:0});
   } else {
-    const pending=[...(children.get(null)??[])].reverse().map(record=>({record,depth:0}));
+    const pending=roots.filter(record=>record!==unclassified).reverse().map(record=>({record,depth:0}));
+    if(unclassified)pending.push({record:unclassified,depth:0});
     while(pending.length){
       const next=pending.pop();
       if(!next)break;
@@ -139,7 +151,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
   }
 
   function openMenu(record:Item, origin:HTMLButtonElement, x:number, y:number) {
-    setMenu({id:record.id,origin,x:Math.max(8,Math.min(x,window.innerWidth-166)),y:Math.max(8,Math.min(y,window.innerHeight-165))});
+    setMenu({id:record.id,origin,x,y});
   }
 
   function keyed(event:KeyboardEvent<HTMLButtonElement>, record:Item) {
@@ -164,7 +176,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
     const ratio=(event.clientY-top)/height;
     const inside=target.kind==="category" && target.fields.role===(kind==="topic"?"direction":"branch");
     if(inside&&ratio>=0.25&&ratio<=0.75)return {id:target.id,placement:"inside"};
-    if(target.kind!==kind)return null;
+    if(target===unclassified||target.kind!==kind)return null;
     return {id:target.id,placement:ratio<0.5?"before":"after"};
   }
 
@@ -181,15 +193,24 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
       <Button onClick={()=>onMove(checkedRows)} disabled={!checkedRows.length}>批量移动</Button>
     </div>}
     <div className="tree-list">
-      {visible.length===0&&<div className="tree-empty">{normalized?"没有匹配节点":"工作区尚无分类"}</div>}
+      {!unclassified&&<div className="tree-row tree-unclassified" style={{paddingInlineStart:4}}>
+        <button type="button" className="tree-node tree-empty-unclassified" aria-expanded={showEmptyUnclassified}
+          onClick={()=>setShowEmptyUnclassified(open=>!open)}>
+          {showEmptyUnclassified?<ChevronDown size={14}/>:<ChevronRight size={14}/>}<Inbox size={16}/><span>未分类</span>
+        </button>
+      </div>}
+      {!unclassified&&showEmptyUnclassified&&<div className="tree-unclassified-action">
+        <Button variant="ghost" icon={Plus} onClick={onCreateUnclassified}>新建待归类选题</Button>
+      </div>}
       {visible.map(({record,depth})=>{
         const open=expanded.has(record.id);
         const count=children.get(record.id)?.length??0;
-        const Icon=treeIcon(record);
+        const pinned=record===unclassified;
+        const Icon=pinned?Inbox:treeIcon(record);
         const path=normalized ? ancestorIds(record.id,known).reverse().flatMap(id=>{
           const item=known.get(id);return item?[label(item)]:[];
         }) : [];
-        return <div className={`tree-row${selected===record.id?" active":""}`} key={record.id}
+        return <div className={`tree-row${pinned?" tree-unclassified":""}${selected===record.id?" active":""}`} key={record.id}
           style={{paddingInlineStart:normalized?4:Math.min(depth,10)*14+4}}
           data-drop={drop?.id===record.id?drop.placement:undefined}
           onDragOver={event=>{
@@ -230,12 +251,15 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
           </button>
         </div>;
       })}
+      {!visible[unclassified?1:0]&&<div className="tree-empty">
+        {normalized?"没有其他匹配节点":"暂无其他分类"}
+      </div>}
     </div>
-    {menu&&menuItem&&<div className="tree-context" ref={menuRef} role="group" aria-label={`${label(menuItem)} 操作`}
-      style={{left:menu.x,top:menu.y}}>
+    {menu&&menuItem&&<div className="tree-context" ref={menuRef} role="group" aria-label={`${label(menuItem)} 操作`}>
       <Button variant="ghost" onClick={()=>{setMenu(null);onRename(menuItem);}}>重命名</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onMove(checked.has(menuItem.id)?checkedRows:[menuItem]);}}>移动</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onManage(menuItem);}}>管理节点</Button>
+      <Button variant="ghost" onClick={()=>{setMenu(null);onImport(menuItem);}}>导入</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onExport(checked.has(menuItem.id)?checkedRows:[menuItem]);}}>导出</Button>
     </div>}
   </aside>;

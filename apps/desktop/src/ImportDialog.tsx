@@ -27,7 +27,7 @@ function mountRole(details: PackageDetails, roots = details.manifest.roots): "di
   if (package_type === "direction" && roots.some(root => "id" in root && !details.records.some(row=>row.id===root.id))) {
     return "direction";
   }
-  if (package_type === "selection") {
+  if (package_type === "selection" || package_type === "workspace_exchange") {
     const byKey = new Map(details.records.map(row=>[row.key,row]));
     const byId = new Map(details.records.filter(row=>row.id).map(row=>[row.id,row]));
     const kinds = new Set(roots.map(root=>("local" in root ? byKey.get(root.local) : byId.get(root.id))?.kind));
@@ -63,7 +63,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
 }) {
   const [source, setSource] = useState<Source | null>(null);
   const [details, setDetails] = useState<PackageDetails | null>(null);
-  const [parent, setParent] = useState("");
+  const [chosenParent, setParent] = useState<string|null>(null);
   const [portable, setPortable] = useState(false);
   const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
   const [scopeQuery, setScopeQuery] = useState("");
@@ -109,9 +109,13 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
   const parentRole = details && mountRole(details, effectiveRoots);
   const topicScope = parentRole === "direction";
-  const mountAtRoot=parent==="root"&&parentRole==="branch"&&!externalRoots.length;
-  const allPlaces = tree.filter(({ record }) => record.kind === "category");
-  const candidates = allPlaces.filter(({record}) => record.fields.role === parentRole);
+  const candidates = tree.filter(({record}) => record.kind === "category" && record.fields.role === parentRole);
+  const defaultParent = candidates.find(({record}) => record.id === context?.id)?.record.id ?? "";
+  const canMountAtRoot = parentRole === "branch" && !externalRoots.length;
+  const parent = chosenParent !== null && (chosenParent === "" ||
+    (chosenParent === "root" && canMountAtRoot) || candidates.some(({record}) => record.id === chosenParent))
+    ? chosenParent : defaultParent;
+  const mountAtRoot = parent === "root";
   const returning = sourceTask && !portable;
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
   const scopePaths = useMemo(() => details ? selectablePaths(details.records) : [], [details]);
@@ -135,7 +139,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       if (!selected) return;
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
-      setSelectedRoots([]); setPortable(false); setParent(""); setMapping({}); setMissing(null);
+      setSelectedRoots([]); setPortable(false); setParent(null); setMapping({}); setMissing(null);
       setScopeQuery(""); setScopePage(0);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
@@ -148,11 +152,6 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       }
       if (topicTarget && !result.supports_topic_import) {
         setFailure("此入口接收以具体选题为根的新增包。请用右上角「导入」处理目录、方向或快照。"); return;
-      }
-      if (!topicTarget && context && context.kind!=="section" && result.manifest.package_type !== "workspace_exchange") {
-        const role = mountRole(result);
-        const place = [context.id, context.scope_id].find(id=>allPlaces.some(({record})=>record.id===id && record.fields.role===role));
-        if (place) setParent(place);
       }
       setDetails(result);
       if (result.manifest.source.task_id) {
@@ -270,10 +269,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   }
 
   const shown = summary?.data.report ?? ready?.plan.report;
-  const allowedParent = !topicTarget && parentRole !== null && (!sourceTask || portable);
+  const allowedParent = !topicTarget && parentRole !== null && !returning;
   return <Modal title={topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
     {topicTarget ? <p className="quiet-note">目标方向 · {label(topicTarget)}</p>
-      : context && <p className="muted">从「{label(context)}」打开导入</p>}
+      : context?.kind === "topic" ? <p className="quiet-note">当前选题 · {label(context)}。更新目标按包内记录匹配。</p>
+      : context && !details && <p className="quiet-note">{context.kind === "category" ? "默认上级分类" : "当前板块"} · {label(context)}</p>}
     <div className="import-files">
       <Button icon={FileArchive} onClick={() => void choose(false)} disabled={!!busy}>选择 JSON 或 ZIP</Button>
       {!topicTarget && <Button icon={FolderOpen} onClick={() => void choose(true)} disabled={!!busy}>选择目录包</Button>}
@@ -301,11 +301,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             {task.status !== "open" && " · 任务已关闭或取消"}</p>}
           {taskError && <p className="form-error">{taskError}</p>}
         </div>}
-        {allowedParent && <label>{topicScope ? "目标方向" : "挂载到普通分类"}<select value={parent} onChange={event => {
+        {allowedParent && <label>{topicScope ? "目标方向" : "上级分类"}<select value={parent} onChange={event => {
           setParent(event.target.value); setReady(null);
         }}>
           <option value="">{topicScope ? "依据包内容或显式映射" : "保留包内层级，根记录可直接挂在工作区"}</option>
-          {parentRole==="branch"&&!externalRoots.length&&<option value="root">把选中根记录挂到工作区根目录</option>}
+          {canMountAtRoot&&<option value="root">把选中根记录挂到工作区根目录</option>}
           {candidates.map(({record, depth}) => <option key={record.id} value={record.id}>{"　".repeat(Math.min(depth, 6))}{label(record)}</option>)}
         </select></label>}
         {missing && !returning && <div className="output-result">

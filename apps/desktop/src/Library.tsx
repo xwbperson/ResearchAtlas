@@ -12,7 +12,7 @@ import { AttachmentDirectoryExportDialog, AttachmentFolderDialog, useAttachmentD
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
 import { ImportantTopics, ResearchChildren, ResearchSnapshot, useResearchOverview, type ChildListMemory } from "./ResearchOverview";
 import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
-import { TreeMoveDialog, TreeRenameDialog, UNCLASSIFIED_PARENT, type TreeDestination } from "./TreeOperations";
+import { isUnclassifiedRoot, TreeMoveDialog, TreeRenameDialog, UNCLASSIFIED_PARENT, type TreeDestination } from "./TreeOperations";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import { MaterialPicker, type MaterialKind } from "./MaterialPicker";
@@ -23,10 +23,6 @@ type CreateTarget = { kind: CreateKind; parent?: Item; unclassified?: boolean };
 const CREATE_LABELS: Record<CreateKind, string> = {
   branch: "普通分类", direction: "选题方向", topic: "具体选题",
 };
-function isUnclassifiedRoot(item:Item) {
-  return item.kind==="category" && item.fields.role==="branch" && !item.scope_id &&
-    label(item).trim().normalize("NFKC")==="未分类";
-}
 type DetailTab = "overview" | "content" | "children" | "resources" | "evaluation" | "attachments";
 
 const TAB_NAMES: Record<DetailTab, string> = {
@@ -73,7 +69,8 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       onMove={(items,destination)=>void afterDraft(()=>setPendingMove({items,destination}))}
       onRename={item=>void afterDraft(async()=>{setPendingRename(await request<Item>(token,"record get",{id:item.id}));})}
       onManage={item=>void afterDraft(()=>setPendingManagement(item))}
-      onExport={openExport}
+      onImport={openImport} onExport={openExport}
+      onCreateUnclassified={()=>void afterDraft(()=>setCreate({kind:"topic",unclassified:true}))}
       onCreate={() => setCreate("general")} />
     <div className="tree-separator" role="separator" aria-label="分类树宽度" aria-orientation="vertical" tabIndex={0}
       aria-valuemin={170} aria-valuemax={470} aria-valuenow={width??(window.innerWidth<=1150?193:240)}
