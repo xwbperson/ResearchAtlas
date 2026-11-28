@@ -29,6 +29,7 @@ mod queries;
 mod records;
 mod repair;
 mod report_html;
+mod research_overview;
 mod specifications;
 mod task;
 mod templates;

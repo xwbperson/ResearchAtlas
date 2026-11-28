@@ -154,7 +154,7 @@ pub(crate) fn evaluation_summary(fields: &Fields) -> Result<ScoreSummary> {
     scores_and_summary(fields).map(|(_, summary, _)| summary)
 }
 
-fn current_evaluation(db: &Connection, owner: &Record) -> Result<Option<Record>> {
+pub(crate) fn current_evaluation(db: &Connection, owner: &Record) -> Result<Option<Record>> {
     let Some(id) = owner.identifier("current_evaluation_id")? else {
         return Ok(None);
     };
@@ -171,7 +171,7 @@ fn current_evaluation(db: &Connection, owner: &Record) -> Result<Option<Record>>
     Ok(Some(evaluation))
 }
 
-fn comparison_template(evaluation: &Record) -> Result<Value> {
+pub(crate) fn comparison_template(evaluation: &Record) -> Result<Value> {
     let snapshot = evaluation
         .fields
         .get("template_snapshot")

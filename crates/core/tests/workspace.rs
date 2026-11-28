@@ -3,6 +3,103 @@ use serde_json::json;
 use uuid::Uuid;
 
 #[test]
+fn research_overview_counts_active_scope_and_reads_only_selected_scores_and_real_sections() {
+    use research_core::{Kind, RecordQuery, dispatch};
+    let temporary = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temporary.path().join("工作区"), "概览验收").unwrap();
+    let [
+        branch,
+        direction,
+        topic,
+        hidden,
+        reference,
+        score,
+        child_score,
+        template,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    let snapshot = json!({"title":"验收评分","template_id":template,"version":1,"dimensions":[
+        {"key":"value","title":"价值","min":0,"max":10,"weight":1,"direction":"higher_better","anchors":{}}
+    ]});
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","id":branch,"kind":"category","fields":{"title":"概览分类","role":"branch"}},
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"概览方向","role":"direction","parent_id":branch}},
+        {"action":"create","id":topic,"kind":"topic","fields":{"title":"概览选题","direction_id":direction}},
+        {"action":"create","id":hidden,"kind":"topic","fields":{"title":"旧选题","direction_id":direction}},
+        {"action":"create","id":reference,"kind":"reference","fields":{"title":"概览文献","type":"article"}},
+        {"action":"create","kind":"relation","fields":{"from_id":direction,"from_type":"category","to_id":reference,
+            "to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","id":score,"kind":"evaluation","fields":{"owner_id":direction,"owner_type":"category",
+            "owner_role_at_evaluation":"direction","template_snapshot":snapshot,"scores":[{"dimension_key":"value","value":6}]}},
+        {"action":"create","id":child_score,"kind":"evaluation","fields":{"owner_id":topic,"owner_type":"topic",
+            "owner_role_at_evaluation":"topic","template_snapshot":snapshot,"scores":[{"dimension_key":"value","value":9}]}}
+    ]})).unwrap();
+    let overview = |id| dispatch(&ws, "workspace research-overview", json!({"id":id})).unwrap();
+    assert!(overview(direction)["current"].is_null());
+    assert_eq!(overview(direction)["child_scores"], json!([]));
+    ws.select_evaluation(
+        Uuid::new_v4(),
+        direction,
+        ws.record(direction).unwrap().revision,
+        Some(score),
+    )
+    .unwrap();
+    ws.select_evaluation(
+        Uuid::new_v4(),
+        topic,
+        ws.record(topic).unwrap().revision,
+        Some(child_score),
+    )
+    .unwrap();
+    let sections = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let hypotheses = sections
+        .iter()
+        .find(|row| row.fields["key"] == "hypotheses")
+        .unwrap();
+    let private = sections
+        .iter()
+        .find(|row| row.fields["key"] == "personal_notes")
+        .unwrap();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"archive","id":hidden,"archived":true,"expect_revision":ws.record(hidden).unwrap().revision},
+        {"action":"update","id":hypotheses.id,"expect_revision":hypotheses.revision,"expect_body_hash":hypotheses.body_hash,
+          "body":"# 已登记问题\n\n比较 **方案甲** 和方案乙。\n\n```text\n不进入概览\n```"},
+        {"action":"update","id":private.id,"expect_revision":private.revision,"expect_body_hash":private.body_hash,"body":"私有笔记"}
+    ]})).unwrap();
+    let data = overview(direction);
+    assert_eq!(data["references"], 1);
+    assert_eq!(data["topics"], 1);
+    assert_eq!(data["current"]["summary"]["score"], 6.0);
+    assert_eq!(data["child_scores"][0]["summary"]["score"], 9.0);
+    assert_eq!(overview(branch)["directions"], 1);
+    let topic_data = overview(topic);
+    let summary = topic_data["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(hypotheses.id))
+        .unwrap();
+    let body = summary["excerpt"].as_str().unwrap();
+    assert!(body.contains("方案甲") && !body.contains('*') && !body.contains("不进入概览"));
+    assert!(!topic_data.to_string().contains("私有笔记"));
+    assert_eq!(
+        dispatch(
+            &ws,
+            "workspace research-overview",
+            json!({"id":direction,"include_archived":true})
+        )
+        .unwrap()["topics"],
+        2
+    );
+}
+
+#[test]
 fn home_activity_uses_actual_order_and_hides_archived_branches_and_builtin_content() {
     use research_core::dispatch;
 

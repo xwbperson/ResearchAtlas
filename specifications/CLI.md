@@ -7,6 +7,7 @@
 | 目标 | 命令 |
 | --- | --- |
 | 创建、查看或检查工作区 | workspace create、workspace info、workspace home-activity、workspace doctor |
+| 分类、方向和具体选题的范围统计与概览 | workspace research-overview --id <UUID> |
 | 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create |
 | 正文 | section list、section get、section set-content |
 | 搜索 | search query |
@@ -19,6 +20,8 @@
 | 接口规范 | schema version、schema export --name records |
 
 在 PowerShell 中用 --input 传入 UTF-8 JSON 文件。--input - 从标准输入读取 JSON。批处理命令使用对象 ID 和修订号。首次登记资源说明需要显式传入空散列。
+
+`workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。默认排除归档子项。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 
 ```powershell
 $cli = 'C:\路径\到\research-cli.exe'

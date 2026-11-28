@@ -13,6 +13,10 @@ pub fn dispatch(workspace: &Workspace, command: &str, payload: Value) -> Result<
     match (group, action) {
         ("workspace", "info") => Ok(json!(workspace.info()?)),
         ("workspace", "home-activity") => Ok(json!(workspace.home_activity(decode(payload)?)?)),
+        ("workspace", "research-overview") => workspace.research_overview(
+            id(&payload, "id")?,
+            payload.get("include_archived") == Some(&Value::Bool(true)),
+        ),
         ("workspace", "doctor") => Ok(json!(workspace.doctor()?)),
         ("workspace", "constraints") => Ok(json!(workspace.research_constraints()?)),
         ("workspace", "save-constraints") => {

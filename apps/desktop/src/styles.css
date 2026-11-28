@@ -329,6 +329,14 @@ kbd {
 .detail-body { padding: 21px clamp(18px, 3vw, 45px); min-width: 0; flex: 1; }
 .overview { display: flex; flex-direction: column; gap: 21px; }
 .overview-text p { margin-top: 8px; max-width: 72ch; color: var(--muted); line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.research-metrics { grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); }
+.research-metrics small { color:var(--muted); }
+.research-summary article { border-bottom:1px solid var(--line); padding:10px 0; }
+.research-summary .section-title { margin:0; }
+.research-summary p { margin:6px 0 0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.research-columns { margin:8px 0; }
+.research-columns summary { cursor:pointer; }
+.research-columns label { display:flex; gap:5px; align-items:center; }
 .metadata-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; border-top: 1px solid var(--line); padding-top: 13px; }
 .metadata-grid dt { font-size: .81rem; color: var(--muted); margin-bottom: 4px; }
 .metadata-grid dd { overflow-wrap: anywhere; }

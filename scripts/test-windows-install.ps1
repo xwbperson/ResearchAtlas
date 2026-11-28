@@ -417,6 +417,18 @@ try {
         throw '安装版首页活动出现顺序、路径或生命周期错误。'
     }
 
+    $questions = (Invoke-ResearchCli @('section','list','--scope-id',$otherDirection)).data.items |
+        Where-Object { $_.fields.key -eq 'questions' } | Select-Object -First 1
+    if (!$questions) { throw '安装版方向缺少关键问题板块。' }
+    $null = Invoke-ResearchCli @('section','set-content') @{
+        id=$questions.id;expect_revision=$questions.revision;expect_body_hash=$questions.body_hash;body='**安装验收问题**'
+    }
+    $overview = (Invoke-ResearchCli @('workspace','research-overview','--id',$otherDirection)).data
+    if ($overview.topics -lt 1 -or $overview.attachments -lt 1 -or $overview.resources -lt 1 -or
+        !($overview.summaries | Where-Object { $_.id -eq $questions.id -and $_.excerpt -eq '安装验收问题' })) {
+        throw '安装版科研概览的资料统计或板块摘要错误。'
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -482,6 +494,7 @@ if (Test-Path -LiteralPath $builtCli -PathType Leaf) {
     AssetReclamationVerified = $true
     AttachmentVersionVerified = $true
     HomeActivityVerified = $true
+    ResearchOverviewVerified = $true
     WebView2Started = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true

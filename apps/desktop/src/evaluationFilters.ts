@@ -59,6 +59,7 @@ export function filterEvaluations(tree: TreeEntry[], overview: EvaluationOvervie
     const score = evaluation?.summary.score;
     return score != null && score >= minimum - 1e-9 && score <= maximum + 1e-9;
   })).sort((left, right) => {
+    if (filters.order === "manual") return 0;
     const score = (row: typeof left) => row.evaluation?.summary.score ?? -1;
     const order = filters.order === "score" && comparable ? score(right) - score(left)
       : filters.order === "updated" ? right.record.updated_at.localeCompare(left.record.updated_at) : 0;

@@ -10,6 +10,7 @@ import { RecordHistory, RecordManagement } from "./RecordManagement";
 import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog, RESOURCE_TYPES, resourceType } from "./Materials";
 import { AttachmentDirectoryExportDialog, AttachmentFolderDialog, useAttachmentDropTarget } from "./AttachmentTools";
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
+import { ImportantTopics, ResearchChildren, ResearchSnapshot, useResearchOverview } from "./ResearchOverview";
 import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
 import { TreeMoveDialog, TreeRenameDialog, type TreeDestination } from "./TreeOperations";
 
@@ -60,6 +61,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
     <section className="work-area">
       {active ? <Detail key={active.id} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
         guard={guard} archived={archived} onSelect={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError}
+        onMove={items=>void afterDraft(()=>setPendingMove({items}))}
         onCreate={(kind) => setCreate({ kind, parent: active })} />
         : <Empty icon={Compass} title="选择一个分类、方向或选题"
           action={<Button variant="primary" icon={Plus} onClick={() => setCreate({ kind: "branch", parent: null })}>新建分类</Button>}>
@@ -78,13 +80,15 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   </div>;
 }
 
-function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect, onVisit, onChanged, onError, onCreate }: {
+function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect, onVisit, onChanged, onError, onMove, onCreate }: {
   token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard; archived:boolean;
   onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
   onVisit: (item: Item) => void;
+  onMove: (items:Item[])=>void;
   onCreate: (kind: CreateKind) => void;
 }) {
   const [tab, setTab] = useState<DetailTab>(sectionId ? "content" : "overview");
+  const [jumpSection,setJumpSection]=useState(sectionId);
   const [edit, setEdit] = useState(false);
   const [prompt, setPrompt] = useState(false);
   const [task, setTask] = useState(false);
@@ -98,6 +102,8 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
     : direction ? ["overview", "content", "children", "resources", "evaluation", "attachments"]
     : ["overview", "content", "resources", "evaluation", "attachments"];
   const directChildren = tree.filter(({ record }) => record.scope_id === item.id).map(({ record }) => record);
+  const overview=useResearchOverview(token,item.id,archived,epoch);
+  const keyTopics=directChildren.filter(record=>field(record,"decision_status")==="prioritized"||field(record,"attention")==="high");
   const path = useMemo(() => {
     const indexed = new Map(tree.map(({ record }) => [record.id, record]));
     const items: Item[] = [];
@@ -109,11 +115,16 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
     return items.reverse();
   }, [item.scope_id, tree]);
 
-  useEffect(() => { if (sectionId) setTab("content"); }, [sectionId]);
+  useEffect(() => { if (sectionId) {setJumpSection(sectionId);setTab("content");} }, [sectionId]);
 
   async function changeTab(next: DetailTab) {
     if (next === tab || (guard.current && !await guard.current())) return;
     setTab(next);
+  }
+
+  async function openSection(id:string){
+    if(guard.current&&!await guard.current())return;
+    setJumpSection(id);setTab("content");
   }
 
   return <>
@@ -144,6 +155,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
           {researchStatus[field(item, "research_status")] ?? "未调研"}
         </Status>
         {item.kind === "topic" && <span className="tag">{decisionStatus[field(item, "decision_status")] ?? "候选"}</span>}
+        {field(item,"attention")==="high"&&<span className="tag">高关注</span>}
         {words(item, "keywords").map((keyword, index) => <span className="tag" key={keyword + index}>{keyword}</span>)}
       </div>
       <div className="detail-progress"><ContentProgress token={token} owner={item.id} epoch={epoch}/>
@@ -156,25 +168,18 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, onSelect
     <div className="detail-body">
       {tab === "overview" && <div className="overview">
         <section className="overview-text"><h2>研究概述</h2><p>{field(item, "summary") || "尚未填写简介。"}</p></section>
-        {directChildren.length > 0 && <section><div className="section-title"><h2>{branch ? "直接子分类" : "具体选题"}</h2><Button onClick={() => void changeTab("children")}>查看全部<ArrowDownRight size={15}/></Button></div>
-          <RecordRows records={directChildren.slice(0, 5)} onSelect={onSelect} />
+        <ResearchSnapshot item={item} branch={branch} children={directChildren} {...overview}
+          onSection={id=>void openSection(id)}/>
+        {directChildren.length > 0 && <section><div className="section-title"><h2>{branch ? "直接子分类" : keyTopics.length?"重点选题":"具体选题"}</h2><Button onClick={() => void changeTab("children")}>查看全部<ArrowDownRight size={15}/></Button></div>
+          {branch?<RecordRows records={directChildren.slice(0,5)} onSelect={onSelect}/>:
+            <ImportantTopics items={(keyTopics.length?keyTopics:directChildren).slice(0,5)} data={overview.data} onOpen={onSelect}/>}
         </section>}
-        <dl className="metadata-grid">
-          <div><dt>调研截止日期</dt><dd>{field(item, "research_as_of", "未填写")}</dd></div>
-          <div><dt>当前修订</dt><dd>{item.revision}</dd></div>
-          <div><dt>上次更新</dt><dd>{new Date(item.updated_at).toLocaleString()}</dd></div>
-        </dl>
         <RelatedObjects token={token} owner={item} tree={tree} epoch={epoch} onSelect={onSelect} onChanged={onChanged}/>
       </div>}
-      {tab === "content" && <Sections token={token} owner={item} chosen={sectionId} epoch={epoch}
+      {tab === "content" && <Sections token={token} owner={item} chosen={jumpSection} epoch={epoch}
         guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
-      {tab === "children" && <div>
-        <div className="section-title"><h2>{branch ? "子分类" : "具体选题"}</h2>
-          {branch && <Button icon={Plus} onClick={() => onCreate("branch")}>添加普通分类</Button>}
-        </div>
-        {directChildren.length ? <RecordRows records={directChildren} onSelect={onSelect} />
-          : <Empty icon={List} title={branch ? "还没有子分类" : "还没有具体选题"} />}
-      </div>}
+      {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} data={overview.data}
+        onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}/>}
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
         guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}
