@@ -665,6 +665,7 @@ struct Importer<'a, 'b> {
     root_indices: HashSet<usize>,
     inferred: Vec<(Uuid, Kind, Uuid)>,
     review_key: Option<String>,
+    review_topic_papers: HashSet<usize>,
     papers: papers::Plan,
 }
 
@@ -682,10 +683,10 @@ fn execute_import(
     let package = graph.package;
     if request.topics_only {
         verify_topic_import(db, graph, request, intent)?;
-    } else if !request.reference_choices.is_empty() {
+    } else if !package.only_create() && !request.reference_choices.is_empty() {
         return Err(Error::new(
             "INVALID_IMPORT_OPTIONS",
-            "文献及 PDF 冲突处理适用于方向页的具体选题导入",
+            "文献及 PDF 冲突处理适用于新增选题的导入",
         ));
     }
     for key in request.snapshot_fields.keys() {
@@ -763,10 +764,81 @@ fn execute_import(
         params![package.manifest.package_id.to_string(), package.fingerprint, operation.to_string()],
     )?;
     let (mut order, mut root_indices, mut roots) = graph.selected(request)?;
-    let papers = if request.topics_only {
-        papers::plan(db, graph, &order, request)?
+    let paper_order = if request.topics_only {
+        Some(order.clone())
+    } else if package.only_create() {
+        let topics: Vec<_> = order
+            .iter()
+            .filter_map(|&index| {
+                let record = &package.records[index];
+                (record.kind == "topic").then(|| record.record_key.clone())
+            })
+            .collect();
+        if topics.is_empty() {
+            None
+        } else {
+            // Limit bibliographic matching to materials reachable from the selected topics.
+            // A temporary root override avoids pulling their ancestor classifications into scope.
+            let mut topic_scope = request.clone();
+            topic_scope.selected_roots = Some(topics);
+            topic_scope.target_parent_id = Some(Uuid::nil());
+            topic_scope.mount_at_root = false;
+            Some(graph.selected(&topic_scope)?.0)
+        }
     } else {
-        papers::Plan::default()
+        None
+    };
+    if paper_order.is_none() && !request.reference_choices.is_empty() {
+        return Err(Error::new(
+            "INVALID_IMPORT_OPTIONS",
+            "当前范围没有可处理的选题文献",
+        ));
+    }
+    let mut review_topic_papers: HashSet<_> = paper_order
+        .as_ref()
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    let materials: HashSet<_> = review_topic_papers
+        .iter()
+        .copied()
+        .filter(|&index| {
+            matches!(
+                package.records[index].kind.as_str(),
+                "reference" | "attachment"
+            )
+        })
+        .collect();
+    // A shared paper can also have links and evidence owned outside the topic subtree.
+    if !materials.is_empty() {
+        for &index in &order {
+            let record = &package.records[index];
+            if record.kind == "relation" {
+                for field in ["from", "to"] {
+                    if let Some(reference) = record.reference(field)?
+                        && let Some(position) = graph.internal(&reference, None)?
+                        && materials.contains(&position)
+                    {
+                        review_topic_papers.insert(index);
+                    }
+                }
+            }
+        }
+        for &index in &order {
+            let record = &package.records[index];
+            if record.kind == "reference_evidence"
+                && let Some(reference) = record.reference("relation")?
+                && let Some(position) = graph.internal(&reference, None)?
+                && review_topic_papers.contains(&position)
+            {
+                review_topic_papers.insert(index);
+            }
+        }
+    }
+    let papers = match paper_order {
+        Some(paper_order) => papers::plan(db, graph, &paper_order, &order, request)?,
+        None => papers::Plan::default(),
     };
     let effective_request;
     let request = if papers.skipped.is_empty() {
@@ -827,6 +899,7 @@ fn execute_import(
         root_indices,
         inferred: Vec::new(),
         review_key: review_key.map(str::to_owned),
+        review_topic_papers,
         papers,
     };
     for root in roots {
@@ -1176,7 +1249,7 @@ impl Importer<'_, '_> {
             Some(require_record(self.editor.db, *target)?)
         } else {
             let mut candidate = record_by_id(self.editor.db, id)?;
-            if self.request.topics_only
+            if self.review_topic_papers.contains(&index)
                 && let Some(existing) = candidate.as_ref()
                 && existing.kind == kind
                 && existing.deleted_at.is_none()
@@ -1191,7 +1264,9 @@ impl Importer<'_, '_> {
                     && ["from_id", "to_id", "relation_type"]
                         .iter()
                         .any(|field| existing.fields.get(*field) != fields.get(*field));
-                if changed_asset || remapped_link {
+                let remapped_evidence = kind == Kind::ReferenceEvidence
+                    && existing.fields.get("relation_id") != fields.get("relation_id");
+                if changed_asset || remapped_link || remapped_evidence {
                     id = derived_uuid(&[
                         b"scoped-topic-import",
                         id.as_bytes(),

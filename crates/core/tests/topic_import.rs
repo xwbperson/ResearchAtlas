@@ -341,6 +341,216 @@ fn papers_without_doi_match_by_bytes_and_pdf_version_choices_are_explicit() {
 }
 
 #[test]
+fn general_create_import_checks_topic_papers_and_keeps_other_references_in_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "通用导入文献").unwrap();
+    let direction = add_direction(&workspace);
+    let metadata =
+        json!({"title":"无 DOI 的论文","type":"article","authors":["示例作者"],"year":2024});
+    let pdf = b"%PDF-1.4\n% same paper\n%%EOF\n";
+    let original = temp.path().join("original.zip");
+    paper_zip(
+        &original,
+        "已有选题",
+        metadata.clone(),
+        "original.pdf",
+        pdf,
+        None,
+    );
+    apply(&workspace, request(&original, direction));
+    let existing = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let original_link = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|row| row.fields["relation_type"] == "reference_link")
+        .unwrap();
+    let original_evidence = Uuid::new_v4();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"create","kind":"reference_evidence","id":original_evidence,
+                    "fields":{"relation_id":original_link.id,"purpose":"已有选题的证据"}}
+            ]}),
+        )
+        .unwrap();
+
+    let mut document = example();
+    document["manifest"]["package_id"] = json!(Uuid::new_v4());
+    document["manifest"]["package_type"] = json!("field");
+    document["manifest"]["roots"] = json!([{"local":"field"}]);
+    document["records"][0]["fields"]["title"] = json!("新目录中的选题");
+    document["records"][0]["fields"]["direction"] = json!({"local":"new_direction"});
+    document["records"][2]["fields"] = metadata.clone();
+    document["records"][3]["id"] = json!(original_link.id);
+    document["records"].as_array_mut().unwrap().extend([
+        json!({"record_key":"field","kind":"category","op":"create",
+            "fields":{"title":"新目录","role":"branch"}}),
+        json!({"record_key":"new_direction","kind":"category","op":"create",
+            "fields":{"title":"新方向","role":"direction","parent":{"local":"field"}}}),
+        json!({"record_key":"pdf","kind":"attachment","op":"create",
+            "fields":{"display_name":"renamed.pdf","asset_file":"assets/renamed.pdf"}}),
+        json!({"record_key":"paper_pdf","kind":"relation","op":"create",
+            "fields":{"relation_type":"attachment_link","from":{"local":"paper"},"from_type":"reference",
+                "to":{"local":"pdf"},"to_type":"attachment"}}),
+        json!({"record_key":"direction_paper","kind":"reference","op":"create",
+            "fields":{"title":"方向历史资料","type":"article"}}),
+        json!({"record_key":"direction_pdf","kind":"attachment","op":"create",
+            "fields":{"display_name":"direction.pdf","asset_file":"assets/direction.pdf"}}),
+        json!({"record_key":"direction_paper_link","kind":"relation","op":"create",
+            "fields":{"relation_type":"reference_link","from":{"local":"new_direction"},"from_type":"category",
+                "to":{"local":"direction_paper"},"to_type":"reference"}}),
+        json!({"record_key":"direction_pdf_link","kind":"relation","op":"create",
+            "fields":{"relation_type":"attachment_link","from":{"local":"direction_paper"},"from_type":"reference",
+                "to":{"local":"direction_pdf"},"to_type":"attachment"}}),
+        json!({"record_key":"shared_direction_link","kind":"relation","op":"create",
+            "fields":{"relation_type":"reference_link","from":{"local":"new_direction"},"from_type":"category",
+                "to":{"local":"paper"},"to_type":"reference"}}),
+        json!({"record_key":"paper_evidence","id":original_evidence,"kind":"reference_evidence","op":"create",
+            "fields":{"relation":{"local":"paper_link"},"purpose":"新选题的证据"}}),
+    ]);
+    let package = temp.path().join("field.zip");
+    let mut zip = ZipWriter::new(fs::File::create(&package).unwrap());
+    zip.start_file("package.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    zip.start_file("assets/renamed.pdf", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(pdf).unwrap();
+    zip.start_file("assets/direction.pdf", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"%PDF-1.4\n% direction material\n%%EOF\n")
+        .unwrap();
+    zip.finish().unwrap();
+    let result = apply(
+        &workspace,
+        ImportRequest {
+            path: package,
+            ..Default::default()
+        },
+    );
+    assert!(
+        result["data"]["report"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["record_key"] == "paper"
+                && row["action"] == "reuse"
+                && row["target"]["id"] == json!(existing.id))
+    );
+    let imported_records = result["data"]["report"]["records"].as_array().unwrap();
+    let new_link = imported_records
+        .iter()
+        .find(|row| row["record_key"] == "paper_link")
+        .unwrap();
+    let new_evidence = imported_records
+        .iter()
+        .find(|row| row["record_key"] == "paper_evidence")
+        .unwrap();
+    assert_ne!(new_link["target"]["id"], json!(original_link.id));
+    assert_ne!(new_evidence["target"]["id"], json!(original_evidence));
+    let evidence_id = Uuid::parse_str(new_evidence["target"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        workspace.record(evidence_id).unwrap().fields["relation_id"],
+        new_link["target"]["id"]
+    );
+    assert_eq!(workspace.info().unwrap().reference_count, 2);
+
+    document["manifest"]["package_id"] = json!(Uuid::new_v4());
+    document["records"][0]["fields"]["title"] = json!("跳过共享文献的选题");
+    document["records"].as_array_mut().unwrap().retain(|row| {
+        !matches!(
+            row["record_key"].as_str(),
+            Some(
+                "direction_paper" | "direction_pdf" | "direction_paper_link" | "direction_pdf_link"
+            )
+        )
+    });
+    let skipped = temp.path().join("field-skip.zip");
+    let mut zip = ZipWriter::new(fs::File::create(&skipped).unwrap());
+    zip.start_file("package.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    zip.start_file("assets/renamed.pdf", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"%PDF-1.4\n% another version\n%%EOF\n")
+        .unwrap();
+    zip.finish().unwrap();
+    let mut skip_request = ImportRequest {
+        path: skipped,
+        ..Default::default()
+    };
+    assert_eq!(
+        workspace
+            .preview_import(skip_request.clone())
+            .unwrap_err()
+            .code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    skip_request
+        .reference_choices
+        .insert("paper".into(), ReferenceChoice::Skip);
+    apply(&workspace, skip_request);
+    assert_eq!(workspace.info().unwrap().reference_count, 2);
+
+    let conflict = temp.path().join("conflict.zip");
+    paper_zip(
+        &conflict,
+        "通用入口的选题",
+        metadata,
+        "new-version.pdf",
+        b"%PDF-1.4\n% another version\n%%EOF\n",
+        None,
+    );
+    let mut general = request(&conflict, direction);
+    general.topics_only = false;
+    assert_eq!(
+        workspace.preview_import(general.clone()).unwrap_err().code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    general.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: existing.id,
+            keep_incoming_pdfs: false,
+        },
+    );
+    apply(&workspace, general);
+    assert_eq!(workspace.info().unwrap().reference_count, 2);
+
+    let invalid = temp.path().join("missing-metadata.zip");
+    paper_zip(
+        &invalid,
+        "信息不全",
+        json!({"title":"未知出处","type":"article"}),
+        "missing.pdf",
+        b"%PDF-1.4\n% different paper\n%%EOF\n",
+        None,
+    );
+    let mut general = request(&invalid, direction);
+    general.topics_only = false;
+    assert_eq!(
+        workspace.preview_import(general).unwrap_err().code,
+        "REFERENCE_METADATA_REQUIRED"
+    );
+    assert!(workspace.doctor().unwrap().healthy);
+}
+
+#[test]
 fn paper_pdfs_require_identifying_metadata_and_verify_declared_sha256() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "书目与散列校验").unwrap();

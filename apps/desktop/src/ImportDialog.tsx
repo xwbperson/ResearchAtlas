@@ -289,7 +289,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       {!summary && <fieldset disabled={!!busy} className="import-options">
         {sourceTask && details.only_create && !expectedTaskId && (
           <label className="check-field"><input type="checkbox" checked={portable} onChange={event => {
-            setPortable(event.target.checked); setReady(null);
+            setPortable(event.target.checked); setReady(null); setReferenceChoices({}); setReferenceConflicts([]);
           }}/> 作为普通新增包导入</label>
         )}
         {returning && <div className="output-result">
@@ -334,7 +334,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             <label key={record.key} className="check-field"><input type="checkbox" checked={selectedRoots.includes(record.key)}
               onChange={event => {
                 setSelectedRoots(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
-                setReady(null);
+                setReady(null); setReferenceChoices({}); setReferenceConflicts([]);
               }}/>{path}</label>)}
           {!scopeMatches.length && <p className="muted">没有匹配项</p>}
           {scopeLastPage > 0 && <div className="inline-actions">
@@ -385,6 +385,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
               else delete next[key];
               return next;
             });
+            if(choice)setRename(current=>{const next={...current};delete next[key];return next;});
             setReady(null);
           }}/>}
         <details><summary>排除指定记录{skip.length ? `（${skip.length}）` : ""}</summary>
@@ -392,7 +393,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           <div className="export-choices">{details.records.filter(record => skip.includes(record.key) ||
             `${record.key} ${record.title ?? ""}`.toLowerCase().includes(skipQuery.trim().toLowerCase())).slice(0, 100).map(record =>
             <label key={record.key} className="check-field"><input type="checkbox" checked={skip.includes(record.key)}
-              onChange={event => {setSkip(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key)); setReady(null);}}/>
+              onChange={event => {setSkip(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
+                setReady(null);setReferenceChoices({});setReferenceConflicts([]);}}/>
               {record.title || record.key} · {record.kind}</label>)}</div>
         </details>
         {!returning && decisions.length > 0 && <details><summary>处理数据差异 · {decisions.length} 项</summary>
@@ -406,7 +408,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
               onChange={event => {setMerge(current => ({...current, [record.record_key]: event.target.checked ? [...(current[record.record_key] ?? []), field] : (current[record.record_key] ?? []).filter(value => value !== field)})); setReady(null);}}/>采用来源 {field}</label>)}
             {details.only_create && ["category", "topic", "reference", "resource"].includes(record.kind) &&
               !(topicTarget && record.kind === "reference") &&
-              <label>新名称（另建）<input value={rename[record.record_key] ?? ""} onChange={event => {setRename(current => ({...current, [record.record_key]: event.target.value})); setReady(null);}}/></label>}
+              <label>新名称（另建）<input value={rename[record.record_key] ?? ""} onChange={event => {
+                const value=event.target.value;
+                setRename(current => ({...current, [record.record_key]: value}));
+                if(record.kind==="reference" && value.trim())setReferenceChoices(current=>{
+                  const next={...current};delete next[record.record_key];return next;
+                });
+                setReady(null);
+              }}/></label>}
           </div>)}
           {lastDecisionPage>0&&<div className="evaluation-controls">
             <Button disabled={decisionIndex===0} onClick={()=>setDecisionPage(decisionIndex-1)}>上一页</Button>

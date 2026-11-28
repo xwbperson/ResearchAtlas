@@ -222,6 +222,7 @@ pub(super) fn plan(
     db: &Connection,
     graph: &Graph<'_>,
     order: &[usize],
+    all_order: &[usize],
     request: &ImportRequest,
 ) -> Result<Plan> {
     let package = graph.package;
@@ -231,14 +232,10 @@ pub(super) fn plan(
         .filter(|row| row.kind == "reference")
         .collect();
     for key in request.reference_choices.keys() {
-        if graph
-            .keys
-            .get(key.as_str())
-            .is_none_or(|&index| package.records[index].kind != "reference")
-        {
+        if !incoming_refs.iter().any(|row| row.record_key == *key) {
             return Err(Error::new(
                 "INVALID_IMPORT_OPTIONS",
-                "文献处理选项必须指向包内文献",
+                "文献处理选项必须指向当前选题范围内的文献",
             ));
         }
     }
@@ -310,7 +307,8 @@ pub(super) fn plan(
             .flatten()
             .filter(|file| !already_imported.contains_key(&file.relation))
             .collect::<Vec<_>>();
-        if request.rename.contains_key(key) {
+        let renamed = request.rename.contains_key(key);
+        if renamed && (request.topics_only || request.reference_choices.contains_key(key)) {
             return Err(Error::new(
                 "INVALID_IMPORT_OPTIONS",
                 "请选择文献冲突中的处理方式",
@@ -318,7 +316,17 @@ pub(super) fn plan(
         }
         let title = required_string(source, "title")?;
         let identifiable = files.is_empty() || has_metadata(source);
-        let choice = request.reference_choices.get(key);
+        if renamed && !identifiable {
+            return Err(Error::new(
+                "REFERENCE_METADATA_REQUIRED",
+                "带 PDF 的文献需要题名及可核对的标识或出处。没有 DOI 时可填写其他标识、原始链接，或作者与年份、刊物。",
+            ).with_details(json!({"record_key":key,"title":title})));
+        }
+        let separate = ReferenceChoice::Separate;
+        let choice = request
+            .reference_choices
+            .get(key)
+            .or_else(|| renamed.then_some(&separate));
         if matches!(choice, Some(ReferenceChoice::Skip)) {
             skipped_papers.insert(row.record_key.clone());
             result.skipped.insert(row.record_key.clone());
@@ -396,7 +404,7 @@ pub(super) fn plan(
         });
         let (resolved, keep_pdfs) = match choice {
             Some(ReferenceChoice::Reuse { id, keep_incoming_pdfs }) if candidates.contains(id) => (Some(*id), *keep_incoming_pdfs),
-            Some(ReferenceChoice::Separate) if identifiable && previous.is_none() && !candidates.is_empty() => (None, true),
+            Some(ReferenceChoice::Separate) if identifiable && previous.is_none() && (!candidates.is_empty() || renamed) => (None, true),
             Some(ReferenceChoice::Separate) if previous.is_some() => (previous, true),
             Some(_) => return Err(Error::new("INVALID_IMPORT_OPTIONS", "文献处理选项已失效，请重新选择")
                 .with_details(json!({"record_key":key}))),
@@ -444,7 +452,7 @@ pub(super) fn plan(
         .with_details(json!({"conflicts":conflicts})));
     }
     if !skipped_papers.is_empty() {
-        for &position in order {
+        for &position in all_order {
             let row = &package.records[position];
             if row.kind != "relation" {
                 continue;
