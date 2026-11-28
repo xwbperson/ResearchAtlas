@@ -23,6 +23,8 @@
 
 `workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。方向概览还返回各直属选题的当前评分、维度原始值和各自直接关联的文献数量。默认排除归档子项。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 
+`relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。
+
 ```powershell
 $cli = 'C:\路径\到\research-cli.exe'
 $workspace = 'D:\科研工作区'

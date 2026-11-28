@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDown, ArrowDownRight, ArrowUp, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles, Upload } from "lucide-react";
+import { ArrowDown, ArrowDownRight, ArrowUp, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, GitFork, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles, Upload } from "lucide-react";
 import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Info, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
@@ -25,7 +25,7 @@ const TAB_NAMES: Record<DetailTab, string> = {
   overview: "概览", content: "调研", children: "具体选题", resources: "科研资源", evaluation: "评估", attachments: "附件",
 };
 
-export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onCompare, onVisit, onChanged, onError }: {
+export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onCompare, onMap, onVisit, onChanged, onError }: {
   token: string;
   workspaceId: string;
   tree: TreeEntry[];
@@ -37,6 +37,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   onArchiveToggle: () => void;
   onSelect: (item: Item) => void;
   onCompare: (item: Item) => void;
+  onMap: (item: Item) => void;
   onVisit: (item: Item) => void;
   onChanged: () => void;
   onError: (error: unknown) => void;
@@ -71,7 +72,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       {...separator}/>
     <section className="work-area">
       {active ? <Detail key={active.id + ":" + field(active, "role")} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
-        guard={guard} archived={archived} onSelect={onSelect} onCompare={onCompare} onVisit={onVisit} onChanged={onChanged} onError={onError}
+        guard={guard} archived={archived} onSelect={onSelect} onCompare={onCompare} onMap={onMap} onVisit={onVisit} onChanged={onChanged} onError={onError}
         childViews={childViews}
         onImport={openImport}
         onExport={openExport}
@@ -100,11 +101,12 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   </div>;
 }
 
-function Detail({ token, item, tree, sectionId, epoch, guard, archived, childViews, onSelect, onCompare, onVisit, onChanged, onError,
+function Detail({ token, item, tree, sectionId, epoch, guard, archived, childViews, onSelect, onCompare, onMap, onVisit, onChanged, onError,
   onMove, onCreate, onImport, onExport }: {
   token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard; archived:boolean;
   onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
   onCompare: (item: Item) => void;
+  onMap: (item: Item) => void;
   onVisit: (item: Item) => void;
   onMove: (items:Item[])=>void;
   onCreate: (kind: CreateKind) => void;
@@ -186,6 +188,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
           <Button icon={Sparkles} onClick={() => setTask(true)}>生成调研任务</Button>
           <Button icon={Upload} onClick={()=>onImport(item)}>{branch?"导入领域或方向":direction?"导入方向包":"导入选题包"}</Button>
           <Button icon={Download} onClick={()=>onExport([item])}>导出</Button>
+          <Button icon={GitFork} onClick={()=>onMap(item)}>查看关系图谱</Button>
           <Button icon={Link2} onClick={()=>{
             void (async()=>{try{if(!guard.current||await guard.current())setLinking(true);}catch(error){onError(error);}})();
           }}>关联资料</Button>

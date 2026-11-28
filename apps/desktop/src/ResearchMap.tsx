@@ -1,17 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ChevronDown, ChevronRight, Download, FileText, Folder, GitFork, Maximize2, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
-import { errorText, field, label, request, saveMapImage, type GraphEdge, type ResearchGraph, type Item, type TreeEntry } from "./api";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { BookOpen, ChevronDown, ChevronRight, Download, FileText, Folder, GitFork, Hash, LocateFixed, Maximize2, Paperclip, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
+import { errorText, field, label, request, researchStatus, saveMapImage, type GraphEdge, type ResearchGraph, type Item, type TreeEntry } from "./api";
 import { Button, Empty } from "./components";
-import { MAP_NODE_HEIGHT, MAP_NODE_WIDTH, mapEdgePath, mapImage } from "./mapImage";
+import type { EvaluationOverview } from "./Evaluation";
+import { layoutScene, locateTreeNode, projectKeywords, topicTotals } from "./mapScene";
+import { MAP_NODE_HEIGHT, MAP_NODE_WIDTH, isMapItem, mapEdgePath, mapImage, mapNodeColor, mapNodeTitle, mapNodeType,
+  type MapDirection, type MapRecord, type MapView } from "./mapImage";
 
-const LEVEL_WIDTH = 248;
-const ROW_HEIGHT = 56;
-const LIMITS = [50,100,200,500];
+const LIMITS = [50,100,200,500,1000];
 const LEVELS = [1,2,3,4,8,20];
-const RELATIONS = ["related_to","secondary_direction","secondary_category","reference_link","resource_link","depends_on","attachment_link"];
+const RELATIONS:Record<string,string> = {
+  related_to:"相关研究",secondary_direction:"交叉方向",secondary_category:"交叉分类",
+  reference_link:"引用文献",resource_link:"关联科研资源",depends_on:"研究依赖",attachment_link:"附件引用",
+};
+const NODE_KINDS = [["category","分类及方向"],["topic","具体选题"],["section","调研板块"],
+  ["reference","参考文献"],["resource","科研资源"],["attachment","附件"]] as const;
+const DEFAULT_NODES = NODE_KINDS.map(([key])=>key).filter(key=>key!=="attachment");
+interface MapPreferences {
+  mode:"tree"|"graph";root:string;levels:number;hops:number;limit:number;relation:string;includeAttachments:boolean;
+  direction:MapDirection;includeArchived:boolean;badges:boolean;counts:boolean;keywords:boolean;nodeKinds:string[];
+}
+const EMPTY_VIEW:MapView={nodes:[],edges:[],hidden:0};
+const NO_TREE:TreeEntry[]=[];
+const NO_POSITIONS=new Map<string,{x:number;y:number}>();
+type NodeDrag={id:string;pointer:number;x:number;y:number;origin:{x:number;y:number};moved:boolean};
 
 function readMapPreferences(workspaceId: string) {
-  const defaults = { mode: "tree" as "tree" | "graph", root: "", levels: 3, hops: 2, limit: 200, relation: "", includeAttachments: false };
+  const defaults:MapPreferences={mode:"tree",root:"",levels:3,hops:2,limit:200,relation:"",includeAttachments:false,
+    direction:"horizontal",includeArchived:false,badges:false,counts:false,keywords:false,nodeKinds:DEFAULT_NODES};
   try {
     const raw = localStorage.getItem(`researchatlas.map.${workspaceId}`);
     if (!raw) return defaults;
@@ -19,7 +35,7 @@ function readMapPreferences(workspaceId: string) {
     if (!value || typeof value !== "object") return defaults;
     const settings = value as Partial<typeof defaults>;
     const includeAttachments = settings.includeAttachments === true;
-    const relation = typeof settings.relation === "string" && RELATIONS.includes(settings.relation) &&
+    const relation = typeof settings.relation === "string" && Object.hasOwn(RELATIONS,settings.relation) &&
       (settings.relation !== "attachment_link" || includeAttachments) ? settings.relation : defaults.relation;
     return {
       mode: settings.mode === "graph" ? "graph" as const : defaults.mode,
@@ -28,14 +44,21 @@ function readMapPreferences(workspaceId: string) {
       hops: [1,2,3].find(value => value === settings.hops) ?? defaults.hops,
       limit: LIMITS.find(value => value === settings.limit) ?? defaults.limit,
       relation, includeAttachments,
-    };
+      direction:settings.direction==="vertical"?"vertical":"horizontal",
+      includeArchived:settings.includeArchived===true,badges:settings.badges===true,
+      counts:settings.counts===true,keywords:settings.keywords===true,
+      nodeKinds:Array.isArray(settings.nodeKinds)?DEFAULT_NODES.filter(kind=>settings.nodeKinds!.includes(kind)):DEFAULT_NODES,
+    } satisfies MapPreferences;
   } catch { return defaults; }
 }
 
-export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;workspaceId:string;tree:TreeEntry[];onSelect:(item:Item)=>void}) {
+export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,initialArchived,onSelect}: {
+  token:string;workspaceId:string;workspaceName:string;epoch:number;initialRoot:Item|null;initialArchived:boolean;
+  onSelect:(item:Item,revealArchived:boolean)=>void;
+}) {
   const [initial]=useState(()=>readMapPreferences(workspaceId));
-  const [mode,setMode]=useState(initial.mode);
-  const [selectedRoot,setSelectedRoot]=useState(initial.root);
+  const [mode,setMode]=useState(initialRoot?"graph":initial.mode);
+  const [selectedRoot,setSelectedRoot]=useState(initialRoot?.id??initial.root);
   const [levels,setLevels]=useState(initial.levels);
   const [hops,setHops]=useState(initial.hops);
   const [scale,setScale]=useState(1);
@@ -43,19 +66,38 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
   const [relation,setRelation]=useState(initial.relation);
   const [limit,setLimit]=useState(initial.limit);
   const [includeAttachments,setIncludeAttachments]=useState(initial.includeAttachments);
+  const [direction,setDirection]=useState(initial.direction);
+  const [includeArchived,setIncludeArchived]=useState(initialArchived||initial.includeArchived||!!initialRoot?.archived_at);
+  const [nodeKinds,setNodeKinds]=useState(initial.nodeKinds);
+  const [badges,setBadges]=useState(initial.badges);
+  const [counts,setCounts]=useState(initial.counts);
+  const [keywords,setKeywords]=useState(initial.keywords);
+  const [treeData,setTreeData]=useState<{archived:boolean;items:TreeEntry[]}|null>(null);
+  const [treeFailure,setTreeFailure]=useState("");
+  const [retry,setRetry]=useState(0);
+  const [scores,setScores]=useState<EvaluationOverview[]>([]);
+  const [scoreFailure,setScoreFailure]=useState("");
   const [graph,setGraph]=useState<{key:string;data:ResearchGraph}|null>(null);
+  const [graphFailure,setGraphFailure]=useState("");
   const [failure,setFailure]=useState("");
   const [notice,setNotice]=useState("");
   const [saving,setSaving]=useState(false);
   const [imageFormat,setImageFormat]=useState<"svg"|"png">("svg");
-  const [focusedNode,setFocusedNode]=useState<Item|null>(null);
+  const [focusedId,setFocusedId]=useState<string|null>(null);
+  const [edgeId,setEdgeId]=useState<string|null>(null);
+  const [manualPositions,setManualPositions]=useState(()=>new Map<string, Map<string,{x:number;y:number}>>());
   const [expanded,setExpanded]=useState<Record<string, boolean>>({});
   const [locating,setLocating]=useState<string|null>(null);
   const canvas=useRef<HTMLDivElement>(null);
   const dragging=useRef<number|null>(null);
+  const nodeDrag=useRef<NodeDrag|null>(null);
+  const suppressClick=useRef<string|null>(null);
+  const tree=treeData?.archived===includeArchived?treeData.items:NO_TREE;
   const chosenRoot=tree.find(({record})=>record.id===selectedRoot)?.record.id??"";
   const root=mode==="graph" ? chosenRoot || tree.find(({record})=>record.fields.role==="direction")?.record.id || tree[0]?.record.id || "" : chosenRoot;
-  const graphKey=JSON.stringify([root,hops,limit,includeAttachments,relation]);
+  const workspaceRoot="workspace:"+workspaceId;
+  const graphKey=JSON.stringify([root,hops,limit,includeAttachments,relation,includeArchived,nodeKinds,epoch]);
+  const layoutKey=JSON.stringify([mode,root,direction]);
   const treeBranches=useMemo(()=>{
     const groups=new Map<string|null,TreeEntry[]>();
     for(const node of tree){
@@ -65,22 +107,44 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
     return groups;
   },[tree]);
   useEffect(()=>{
-    try { localStorage.setItem(`researchatlas.map.${workspaceId}`,JSON.stringify({mode,root:selectedRoot,levels,hops,limit,relation,includeAttachments})); }
+    try { localStorage.setItem(`researchatlas.map.${workspaceId}`,JSON.stringify({
+      mode,root:selectedRoot,levels,hops,limit,relation,includeAttachments,direction,includeArchived,badges,counts,keywords,nodeKinds,
+    })); }
     catch { /* The map remains usable when application preferences cannot be written. */ }
-  },[workspaceId,mode,selectedRoot,levels,hops,limit,relation,includeAttachments]);
+  },[workspaceId,mode,selectedRoot,levels,hops,limit,relation,includeAttachments,direction,includeArchived,badges,counts,keywords,nodeKinds]);
+  useEffect(()=>{
+    let active=true;setTreeFailure("");
+    void request<TreeEntry[]>(token,"category tree",{include_archived:includeArchived}).then(items=>{
+      if(active)setTreeData({archived:includeArchived,items});
+    }).catch(error=>{if(active)setTreeFailure(errorText(error));});
+    return()=>{active=false;};
+  },[token,epoch,includeArchived,retry]);
+  useEffect(()=>{
+    if(!badges)return;
+    let active=true;setScoreFailure("");
+    void Promise.all(["direction","topic"].map(role=>request<EvaluationOverview[]>(token,"evaluation overview",{role})))
+      .then(lists=>{if(active)setScores(lists.flat());}).catch(error=>{if(active){setScores([]);setScoreFailure(errorText(error));}});
+    return()=>{active=false;};
+  },[token,epoch,badges,retry]);
   useEffect(()=>{
     if(mode!=="graph"||!root)return;
     let active=true;
-    setGraph(null);setFailure("");
-    void request<ResearchGraph>(token,"relation graph",{root,hops,limit,include_attachments:includeAttachments,relation_types:relation?[relation]:[]}).then(data=>{
+    setGraph(null);setGraphFailure("");
+    void request<ResearchGraph>(token,"relation graph",{root,hops,limit,include_attachments:includeAttachments,
+      include_archived:includeArchived,node_types:includeAttachments?[...nodeKinds,"attachment"]:nodeKinds,
+      relation_types:relation?[relation]:[]}).then(data=>{
       if(active)setGraph({key:graphKey,data});
-    }).catch(error=>{if(active)setFailure(errorText(error));});
+    }).catch(error=>{if(active)setGraphFailure(errorText(error));});
     return()=>{active=false;};
-  },[graphKey,hops,includeAttachments,limit,mode,relation,root,token,tree]);
+  },[graphKey,hops,includeAttachments,includeArchived,nodeKinds,limit,mode,relation,root,token,retry]);
 
-  const view=useMemo(()=>{
-    if(mode==="graph") return graph?.key===graphKey?graph.data:{nodes:[],edges:[],hidden:0};
+  const view=useMemo<MapView>(()=>{
+    if(mode==="graph"){
+      if(graph?.key!==graphKey)return EMPTY_VIEW;
+      return keywords?projectKeywords(graph.data,limit):graph.data;
+    }
     const origin=tree.find(({record})=>record.id===root);
+    const hasVirtualRoot=!origin&&tree.length>0;
     const roots=origin ? [{record:origin.record,depth:0}] : (treeBranches.get(null)??[]).map(({record})=>({record,depth:0}));
     const visible=[...roots];
     const assembled:TreeEntry[]=[];
@@ -88,38 +152,50 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
     for(let index=0;index<visible.length;index++){
       const node=visible[index];
       if(!node)break;
-      if(assembled.length>=limit)break;
+      if(assembled.length>=limit-(hasVirtualRoot?1:0))break;
       if(visited.has(node.record.id))continue;
       visited.add(node.record.id);
       assembled.push(node);
       if(expanded[node.record.id] ?? node.depth<levels)for(const child of treeBranches.get(node.record.id)??[])visible.push({record:child.record,depth:node.depth+1});
     }
     const ids=new Set(assembled.map(node=>node.record.id));
-    const edges:GraphEdge[]=assembled.flatMap(({record})=>record.scope_id&&ids.has(record.scope_id)
-      ?[{id:record.id,from:record.scope_id,to:record.id,kind:"parent",note:null}]:[]);
-    return {nodes:assembled,edges,hidden:Math.max(0,visible.length-assembled.length)};
-  },[expanded,graph,graphKey,levels,limit,mode,root,tree,treeBranches]);
-  const layout=useMemo(()=>{
-    const counts=new Map<number,number>();
-    const positions=new Map<string,{x:number;y:number}>();
-    const scene=[...view.nodes].sort((left,right)=>left.depth-right.depth||label(left.record).localeCompare(label(right.record)));
-    let width=0,height=0;
-    for(const node of scene){
-      const row=counts.get(node.depth)??0;
-      counts.set(node.depth,row+1);
-      const x=24+node.depth*LEVEL_WIDTH;
-      const y=20+row*ROW_HEIGHT;
-      positions.set(node.record.id,{x,y});
-      width=Math.max(width,x+MAP_NODE_WIDTH+28);height=Math.max(height,y+MAP_NODE_HEIGHT+28);
+    const edges:GraphEdge[]=assembled.flatMap(({record})=>{
+      const parent=record.scope_id&&ids.has(record.scope_id)?record.scope_id:hasVirtualRoot&&!record.scope_id?workspaceRoot:null;
+      return parent?[{id:record.id,from:parent,to:record.id,kind:"parent",note:null}]:[];
+    });
+    const nodes:MapView["nodes"]=hasVirtualRoot?[
+      {record:{id:workspaceRoot,kind:"workspace",title:workspaceName},depth:0},
+      ...assembled.map(({record,depth})=>({record,depth:depth+1})),
+    ]:assembled;
+    return {nodes,edges,hidden:Math.max(0,visible.length-assembled.length)};
+  },[expanded,graph,graphKey,levels,limit,mode,root,tree,treeBranches,keywords,workspaceRoot,workspaceName]);
+  const positions=manualPositions.get(layoutKey)??NO_POSITIONS;
+  const layout=useMemo(()=>layoutScene(view,direction,positions),[view,direction,positions]);
+  const totals=useMemo(()=>counts&&mode==="tree"?topicTotals(tree):new Map<string,number>(),[counts,mode,tree]);
+  const scoreById=useMemo(()=>new Map(scores.map(score=>[score.id,score.summary])),[scores]);
+  const nodeLabels=useMemo(()=>{
+    const result=new Map<string,string[]>();
+    for(const {record} of view.nodes){
+      if(!isMapItem(record))continue;
+      const score=scoreById.get(record.id);
+      const tags=[
+        counts&&mode==="tree"&&record.kind==="category"?`${totals.get(record.id)??0} 个选题`:"",
+        badges&&(record.kind==="category"||record.kind==="topic")?researchStatus[field(record,"research_status")]??"未调研":"",
+        badges&&score?.score!=null?score.score.toFixed(2):badges&&score?.partial_score!=null?"部分评分":"",
+      ].filter(Boolean);
+      if(tags.length)result.set(record.id,tags);
     }
-    return {width,height,positions};
-  },[view.nodes]);
+    return result;
+  },[view,counts,mode,totals,badges,scoreById]);
+  const records=useMemo(()=>new Map(view.nodes.map(({record})=>[record.id,record])),[view.nodes]);
   const normalizedQuery=query.trim().normalize("NFKC").toLocaleLowerCase();
-  const matches=(record:Item)=>label(record).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery);
+  const matches=(record:MapRecord)=>mapNodeTitle(record).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery);
   const filteredChoices=(normalizedQuery ? tree.filter(({record})=>matches(record)):tree).slice(0,1000);
   const rootRecord=tree.find(({record})=>record.id===root)?.record;
-  const currentFocus=focusedNode&&layout.positions.has(focusedNode.id)?focusedNode:null;
+  const currentFocus=focusedId?records.get(focusedId)??null:null;
+  const activeEdge=edgeId?view.edges.find(edge=>edge.id===edgeId)??null:null;
   const neighbors=useMemo(()=>{
+    if(activeEdge)return new Set([activeEdge.from,activeEdge.to]);
     if(mode!=="graph"||!currentFocus)return null;
     const ids=new Set([currentFocus.id]);
     for(const edge of view.edges){
@@ -127,7 +203,7 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
       if(edge.to===currentFocus.id)ids.add(edge.from);
     }
     return ids;
-  },[currentFocus,mode,view.edges]);
+  },[activeEdge,currentFocus,mode,view.edges]);
 
   useEffect(()=>{
     if(!locating)return;
@@ -135,7 +211,7 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
     const found=view.nodes.find(({record})=>record.id===locating);
     if(position&&found){
       canvas.current?.scrollTo({left:Math.max(0,position.x*scale-30),top:Math.max(0,position.y*scale-30),behavior:"instant"});
-      setFocusedNode(found.record);
+      setFocusedId(found.record.id);setEdgeId(null);
       setLocating(null);
     }
   },[layout,locating,scale,view.nodes]);
@@ -149,17 +225,9 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
     if(mode==="graph"){
       setSelectedRoot(target.record.id);setLocating(target.record.id);return;
     }
-    const nodes=new Map(tree.map(node=>[node.record.id,node]));
-    const ancestors=new Set<string>();
-    let parent=target.record.scope_id;
-    while(parent&&!ancestors.has(parent)){
-      ancestors.add(parent);parent=nodes.get(parent)?.record.scope_id??null;
-    }
-    const localRoot=target.record.scope_id;
-    const siblings=treeBranches.get(localRoot)??[];
-    const tooWide=siblings.findIndex(({record})=>record.id===target.record.id)>=limit-1;
-    setSelectedRoot(tooWide ? target.record.id : (localRoot??target.record.id));
-    setExpanded(current=>({...current,...Object.fromEntries([...ancestors].map(id=>[id,true]))}));
+    const targetLayout=locateTreeNode(target.record,tree,treeBranches,limit);
+    setSelectedRoot(targetLayout.root);
+    setExpanded(current=>({...current,...targetLayout.expanded}));
     setLocating(target.record.id);
   }
 
@@ -168,17 +236,72 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
     setSaving(true);setFailure("");setNotice("");
     try {
       const title=mode==="tree"?"分类思维导图":"科研关系图谱";
-      const image=await mapImage(view,layout,title,imageFormat);
+      const image=await mapImage(view,{...layout,labels:nodeLabels},title,imageFormat);
       if(await saveMapImage(token,imageFormat,image))setNotice("已导出科研地图图片");
     }catch(error){setFailure(errorText(error));}
     finally{setSaving(false);}
   }
 
+  function chooseRoot(id:string) {
+    setSelectedRoot(id);setFocusedId(null);setEdgeId(null);setLocating(null);setFailure("");
+  }
+
+  function switchMode(next:"tree"|"graph") {
+    if(mode===next)return;
+    setMode(next);setFocusedId(null);setEdgeId(null);setLocating(null);setFailure("");
+  }
+
+  function returnToRoot() {
+    const target=root||workspaceRoot;
+    if(records.has(target)){setLocating(target);return;}
+    canvas.current?.scrollTo({left:0,top:0,behavior:"instant"});
+    setFocusedId(null);setEdgeId(null);
+  }
+
+  function openRecord(record:MapRecord) {
+    if(isMapItem(record))onSelect(record,includeArchived);
+  }
+
+  function startNodeDrag(event:PointerEvent<HTMLButtonElement>,id:string) {
+    if(event.button!==0)return;
+    const origin=layout.positions.get(id);
+    if(!origin)return;
+    suppressClick.current=null;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    nodeDrag.current={id,pointer:event.pointerId,x:event.clientX,y:event.clientY,origin,moved:false};
+  }
+
+  function moveNode(event:PointerEvent<HTMLButtonElement>) {
+    const drag=nodeDrag.current;
+    if(!drag||drag.pointer!==event.pointerId)return;
+    const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
+    if(!drag.moved&&Math.hypot(dx,dy)<5)return;
+    event.preventDefault();
+    drag.moved=true;
+    const position={x:Math.max(8,drag.origin.x+dx/scale),y:Math.max(8,drag.origin.y+dy/scale)};
+    setManualPositions(previous=>{
+      const next=new Map(previous);
+      const placed=new Map(next.get(layoutKey));
+      placed.set(drag.id,position);next.set(layoutKey,placed);
+      return next;
+    });
+  }
+
+  function endNodeDrag(event:PointerEvent<HTMLButtonElement>) {
+    if(nodeDrag.current?.pointer!==event.pointerId)return;
+    if(nodeDrag.current.moved)suppressClick.current=nodeDrag.current.id;
+    nodeDrag.current=null;
+  }
+
+  const hasCurrentTree=treeData?.archived===includeArchived;
+  const pendingGraph=mode==="graph"&&!!root&&graph?.key!==graphKey&&!graphFailure;
+  const connected=currentFocus?view.edges.filter(edge=>edge.from===currentFocus.id||edge.to===currentFocus.id):[];
+
   return <main className="general-page">
     <header className="page-header"><div><h1>科研地图</h1></div>
       <div className="segmented">
-        <button type="button" aria-pressed={mode==="tree"} onClick={()=>{setMode("tree");setFocusedNode(null);setLocating(null);setFailure("");}}>分类思维导图</button>
-        <button type="button" aria-pressed={mode==="graph"} onClick={()=>{setMode("graph");setFocusedNode(null);setLocating(null);setFailure("");}}>科研关系图谱</button>
+        <button type="button" aria-pressed={mode==="tree"} onClick={()=>switchMode("tree")}>分类思维导图</button>
+        <button type="button" aria-pressed={mode==="graph"} onClick={()=>switchMode("graph")}>科研关系图谱</button>
       </div>
     </header>
     <div className="evaluation-controls">
@@ -186,7 +309,7 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
         <Search size={17}/><input value={query} placeholder="查找图中节点" aria-label="查找图中节点" onChange={event=>setQuery(event.target.value)}/>
         <Button type="submit" disabled={!query.trim()}>定位</Button>
       </form>
-      <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select value={root} onChange={event=>{setSelectedRoot(event.target.value);setFocusedNode(null);setLocating(null);setFailure("");}}>
+      <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select value={root} onChange={event=>chooseRoot(event.target.value)}>
         {mode==="tree"&&<option value="">整个工作区</option>}
         {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?label(rootRecord):root}</option>}
         {filteredChoices.map(({record,depth})=><option key={record.id} value={record.id}>{"　".repeat(Math.min(depth,6))}{label(record)}</option>)}
@@ -198,10 +321,9 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
           {[1,2,3].map(depth=><option key={depth}>{depth}</option>)}
         </select></label>
         <label className="toolbar-label">关联类型<select value={relation} onChange={event=>setRelation(event.target.value)}>
-          <option value="">全部</option><option value="related_to">相关研究</option>
-          <option value="secondary_direction">交叉方向</option><option value="secondary_category">交叉分类</option>
-          <option value="reference_link">共同文献</option><option value="resource_link">科研资源</option><option value="depends_on">研究依赖</option>
-          {includeAttachments&&<option value="attachment_link">附件引用</option>}
+          <option value="">全部</option>
+          {Object.entries(RELATIONS).filter(([key])=>includeAttachments||key!=="attachment_link")
+            .map(([key,title])=><option value={key} key={key}>{title}</option>)}
         </select></label>
         <label className="check-field"><input type="checkbox" checked={includeAttachments} onChange={event=>{
           setIncludeAttachments(event.target.checked);
@@ -211,62 +333,152 @@ export function ResearchMap({token,workspaceId,tree,onSelect}: {token:string;wor
       <label className="toolbar-label">节点上限<select value={limit} onChange={event=>setLimit(Number(event.target.value))}>
         {LIMITS.map(value=><option key={value}>{value}</option>)}
       </select></label>
-      <Button icon={ZoomOut} aria-label="缩小" onClick={()=>setScale(current=>Math.max(.45,current-.12))}/>
-      <Button icon={ZoomIn} aria-label="放大" onClick={()=>setScale(current=>Math.min(1.5,current+.12))}/>
+      <label className="toolbar-label">布局<select value={direction}
+        onChange={event=>{setDirection(event.target.value==="vertical"?"vertical":"horizontal");canvas.current?.scrollTo(0,0);}}>
+        <option value="horizontal">横向</option><option value="vertical">纵向</option></select></label>
+      <label className="check-field"><input type="checkbox" checked={includeArchived} onChange={event=>{
+        setIncludeArchived(event.target.checked);setLocating(null);setFailure("");
+      }}/>包含归档</label>
+      <Button icon={ZoomOut} aria-label="缩小" onClick={()=>setScale(current=>Math.max(.01,current/1.2))}/>
+      <Button icon={ZoomIn} aria-label="放大" onClick={()=>setScale(current=>Math.min(2,current*1.2))}/>
       <Button icon={Maximize2} aria-label="适应画布" onClick={()=>{
         if(canvas.current&&layout.width>0&&layout.height>0)setScale(Math.min(1,
-          Math.max(.45,Math.min(canvas.current.clientWidth/layout.width,canvas.current.clientHeight/layout.height))));
+          Math.max(.01,Math.min((canvas.current.clientWidth-36)/layout.width,(canvas.current.clientHeight-36)/layout.height))));
+        canvas.current?.scrollTo(0,0);
       }}/>
+      <Button icon={LocateFixed} aria-label="回到根节点" onClick={returnToRoot}/>
+      {!!positions.size&&<Button onClick={()=>setManualPositions(previous=>{
+        const next=new Map(previous);next.delete(layoutKey);return next;
+      })}>重置节点位置</Button>}
       <label className="toolbar-label">图片格式<select value={imageFormat} disabled={saving} onChange={event=>setImageFormat(event.target.value==="png"?"png":"svg")}>
         <option value="svg">SVG</option><option value="png">PNG</option>
       </select></label>
       <Button icon={Download} disabled={saving||!view.nodes.length} onClick={()=>void exportImage()}>{saving?"正在生成图片":"导出当前范围"}</Button>
     </div>
+    <details className="map-options"><summary>可见节点与标签</summary>
+      <div className="evaluation-controls">
+        {mode==="graph"&&NODE_KINDS.filter(([key])=>key!=="attachment").map(([key,title])=>
+          <label className="check-field" key={key}><input type="checkbox" checked={nodeKinds.includes(key)}
+            onChange={event=>{
+              const enabled=event.target.checked;
+              setNodeKinds(previous=>enabled?[...previous,key]:previous.filter(kind=>kind!==key));
+            }}/>{title}</label>)}
+        {mode==="graph"&&<label className="check-field"><input type="checkbox" checked={keywords}
+          onChange={event=>setKeywords(event.target.checked)}/>显示可见节点的共同关键词</label>}
+        {mode==="tree"&&<label className="check-field"><input type="checkbox" checked={counts}
+          onChange={event=>setCounts(event.target.checked)}/>显示下属选题数量</label>}
+        <label className="check-field"><input type="checkbox" checked={badges}
+          onChange={event=>setBadges(event.target.checked)}/>显示调研状态与评分</label>
+      </div>
+    </details>
+    {(treeFailure||mode==="graph"&&graphFailure||scoreFailure&&badges)&&<div className="inline-alert" role="alert">
+      <p>{treeFailure||(mode==="graph"?graphFailure:"")||scoreFailure}</p><Button onClick={()=>setRetry(value=>value+1)}>重新读取</Button>
+    </div>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     {notice&&<p className="quiet-note" role="status">{notice}</p>}
+    <div className={"map-workspace"+(activeEdge||currentFocus?" with-inspector":"")}>
     {view.nodes.length ? <div ref={canvas} className="map-canvas research-canvas" aria-label="科研地图画布"
       onPointerDown={event=>{
-        if(event.button!==0||!(event.target instanceof Element)||event.target.closest("button"))return;
+        if(event.button!==0||!(event.target instanceof Element)||event.target.closest("button,[data-map-edge]"))return;
         event.currentTarget.setPointerCapture(event.pointerId);dragging.current=event.pointerId;
       }}
       onPointerMove={event=>{
         if(dragging.current===event.pointerId){event.currentTarget.scrollLeft-=event.movementX;event.currentTarget.scrollTop-=event.movementY;}
       }}
-      onPointerUp={()=>{dragging.current=null;}} onPointerCancel={()=>{dragging.current=null;}}>
+      onPointerUp={()=>{dragging.current=null;}} onPointerCancel={()=>{dragging.current=null;}} onLostPointerCapture={()=>{dragging.current=null;}}>
       <div className="map-scene" style={{width:layout.width,height:layout.height,zoom:scale}}>
         <svg className="map-edges" aria-hidden="true" width={layout.width} height={layout.height}>
           {view.edges.map(edge=>{
             const source=layout.positions.get(edge.from),target=layout.positions.get(edge.to);
             if(!source||!target)return null;
-            const emphasis=neighbors?(edge.from===currentFocus?.id||edge.to===currentFocus?.id?"map-emphasis":"map-dim"):undefined;
-            return <path key={edge.id} d={mapEdgePath(source,target)} className={emphasis}>
-              {edge.note&&<title>{edge.note}</title>}
-            </path>;
+            const related=activeEdge?edge.id===activeEdge.id:edge.from===currentFocus?.id||edge.to===currentFocus?.id;
+            const emphasis=neighbors?(related?"map-emphasis":"map-dim"):"";
+            const geometry=mapEdgePath(source,target,direction);
+            return <g key={edge.id} className={emphasis} data-map-edge onClick={()=>setEdgeId(current=>current===edge.id?null:edge.id)}>
+              <title>{edge.note||edgeLabel(edge)}</title>
+              <path d={geometry} className={"map-edge-line"+(edge.kind==="keyword"?" map-derived-edge":"")}/>
+              <path d={geometry} className="map-edge-hit"/>
+            </g>;
           })}
         </svg>
         {view.nodes.map(({record,depth})=>{
           const place=layout.positions.get(record.id);
           if(!place)return null;
-          const Icon=record.kind==="reference"?BookOpen:record.kind==="topic"||record.kind==="section"?FileText:
-            record.fields.role==="direction"?Target:Folder;
+          const Icon=record.kind==="keyword"?Hash:record.kind==="reference"?BookOpen:record.kind==="attachment"?Paperclip:
+            record.kind==="topic"||record.kind==="section"?FileText:isMapItem(record)&&record.fields.role==="direction"?Target:Folder;
           const canExpand=mode==="tree"&&Boolean(treeBranches.get(record.id)?.length);
-          const isExpanded=canExpand&&(expanded[record.id]??depth<levels);
-          return <div key={record.id} className={"map-node-positioned"+(neighbors&&!neighbors.has(record.id)?" map-dim":"")} style={{left:place.x,top:place.y,width:MAP_NODE_WIDTH,height:MAP_NODE_HEIGHT}}>
-            <button type="button" className={"map-node" + (focusedNode?.id===record.id?" selected":"")}
-              title={label(record)} onClick={()=>setFocusedNode(current=>current?.id===record.id?null:record)} onDoubleClick={()=>onSelect(record)}>
-              <Icon size={15}/><span>{label(record)}</span>
+          const depthInTree=root?depth:depth-1;
+          const isExpanded=canExpand&&(expanded[record.id]??depthInTree<levels);
+          const tags=nodeLabels.get(record.id)??[];
+          const title=mapNodeTitle(record);
+          return <div key={record.id} className={"map-node-positioned"+(neighbors&&!neighbors.has(record.id)?" map-dim":"")}
+            style={{left:place.x,top:place.y,width:MAP_NODE_WIDTH,height:MAP_NODE_HEIGHT,"--map-node-color":mapNodeColor(record)} as CSSProperties}>
+            <button type="button" className={"map-node" + (focusedId===record.id?" selected":"")}
+              title={[title,...tags].join(" · ")} aria-pressed={focusedId===record.id}
+              onPointerDown={event=>startNodeDrag(event,record.id)} onPointerMove={moveNode}
+              onPointerUp={endNodeDrag} onPointerCancel={endNodeDrag} onLostPointerCapture={endNodeDrag}
+              onClick={event=>{
+                if(event.detail&&suppressClick.current===record.id){suppressClick.current=null;return;}
+                setEdgeId(null);setFocusedId(current=>current===record.id?null:record.id);
+              }} onDoubleClick={()=>{if(suppressClick.current!==record.id)openRecord(record);}}>
+              <Icon size={15}/><span className="map-node-text"><span>{title}</span>{tags.length>0&&<small>{tags.join(" · ")}</small>}</span>
             </button>
             {canExpand&&<button type="button" className="map-expand" aria-expanded={isExpanded}
-              aria-label={(isExpanded?"折叠 ":"展开 ")+label(record)} onClick={()=>setExpanded(current=>({...current,[record.id]:!isExpanded}))}>
+              aria-label={(isExpanded?"折叠 ":"展开 ")+title} onClick={()=>setExpanded(current=>({...current,[record.id]:!isExpanded}))}>
               {isExpanded?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>}
           </div>;
         })}
       </div>
-    </div> : <Empty icon={GitFork} title={mode==="graph"&&root&&!failure?"正在读取图谱":"建好分类后即可浏览地图"}/>}
-    {view.hidden>0&&<p className="muted">当前画布达到节点显示上限。可收窄范围以查看其余节点。</p>}
-    {currentFocus&&<div className="surface map-detail">
-      <div><h2>{label(currentFocus)}</h2><p className="muted">{field(currentFocus,"summary",field(currentFocus,"abstract"))}</p></div>
-      {["category","topic","section","reference","resource","attachment"].includes(currentFocus.kind)&&<Button onClick={()=>onSelect(currentFocus)}>打开详情</Button>}
-    </div>}
+    </div> : <Empty icon={GitFork} title={!hasCurrentTree&&!treeFailure||pendingGraph?"正在读取地图":
+      treeFailure||mode==="graph"&&graphFailure?"无法显示当前地图":"建好分类后即可浏览地图"}/>}
+    {activeEdge?<MapEdgeDetails edge={activeEdge} records={records} onClose={()=>setEdgeId(null)} onOpen={openRecord}
+      onFocus={id=>{setEdgeId(null);setLocating(id);}}/>:currentFocus&&<section className="surface map-detail" aria-label="节点详情">
+      <div className="section-title"><div><h2>{mapNodeTitle(currentFocus)}</h2>
+        <p className="muted">{mapNodeType(currentFocus)}{isMapItem(currentFocus)&&currentFocus.archived_at?" · 已归档":""}</p></div>
+        <div className="page-actions">
+          {isMapItem(currentFocus)&&<Button onClick={()=>openRecord(currentFocus)}>打开详情</Button>}
+          {mode==="graph"&&(currentFocus.kind==="category"||currentFocus.kind==="topic")&&currentFocus.id!==root&&
+            <Button onClick={()=>{chooseRoot(currentFocus.id);setLocating(currentFocus.id);}}>设为中心</Button>}
+        </div>
+      </div>
+      {currentFocus.kind==="keyword"?<p className="muted">由当前可见对象的共同关键词生成。</p>:
+        isMapItem(currentFocus)&&field(currentFocus,"summary",field(currentFocus,"abstract"))&&
+        <p>{field(currentFocus,"summary",field(currentFocus,"abstract"))}</p>}
+      {connected.length>0&&<div className="map-connection-list">{connected.map(edge=>{
+        const other=records.get(edge.from===currentFocus.id?edge.to:edge.from);
+        return <Button key={edge.id} onClick={()=>setEdgeId(edge.id)}>{edgeLabel(edge)} · {other?mapNodeTitle(other):"关联节点"}</Button>;
+      })}</div>}
+    </section>}
+    </div>
+    {view.hidden>0&&<p className="muted">达到节点上限，至少 {view.hidden} 个节点未显示。</p>}
   </main>;
+}
+
+function edgeLabel(edge:GraphEdge) {
+  if(edge.kind==="parent")return "主归属";
+  if(edge.kind==="keyword")return "共同关键词";
+  return RELATIONS[edge.kind]??"关联";
+}
+
+function MapEdgeDetails({edge,records,onClose,onOpen,onFocus}:{
+  edge:GraphEdge;records:ReadonlyMap<string,MapRecord>;onClose:()=>void;onOpen:(item:MapRecord)=>void;onFocus:(id:string)=>void;
+}) {
+  return <section className="surface map-detail" aria-label="连线详情">
+    <div className="section-title"><div><h2>{edgeLabel(edge)}</h2></div><Button onClick={onClose}>关闭连线</Button></div>
+    <dl className="metadata-grid">
+      {[edge.from,edge.to].map((id,index)=>{
+        const record=records.get(id);
+        return <div key={id}><dt>{edge.kind==="related_to"||edge.kind==="keyword"?"关联端点 "+(index+1):index===0?"起点":"终点"}</dt>
+          <dd>{record?<><button className="record-detail-button" type="button" onClick={()=>onFocus(id)}>{mapNodeTitle(record)}</button>
+            {isMapItem(record)&&<Button variant="ghost" onClick={()=>onOpen(record)}>详情</Button>}</>:"—"}</dd></div>;
+      })}
+      <div><dt>来源</dt><dd>{edge.kind==="keyword"?"当前节点的关键词":edge.kind==="parent"?"分类主树":
+        edge.source==="manual"?"手动创建":edge.source||"工作区关联"}</dd></div>
+      {edge.updated_at&&<div><dt>更新于</dt><dd>{new Date(edge.updated_at).toLocaleString()}</dd></div>}
+      {edge.revision!==undefined&&<div><dt>关联修订</dt><dd>{edge.revision}</dd></div>}
+    </dl>
+    {edge.note&&<p className="quiet-note">{edge.note}</p>}
+    {edge.source_note&&<p className="muted">{edge.source_note}</p>}
+    {edge.archived_at&&<p className="muted">此关联已归档。</p>}
+  </section>;
 }
