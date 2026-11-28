@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDownRight, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
-import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
+import { ArrowDown, ArrowDownRight, ArrowUp, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles, Upload } from "lucide-react";
+import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Info, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { PromptPreview, TaskDialog } from "./ResearchActions";
@@ -15,6 +15,7 @@ import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
 import { TreeMoveDialog, TreeRenameDialog, type TreeDestination } from "./TreeOperations";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
+import { MaterialPicker, type MaterialKind } from "./MaterialPicker";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 export type CreateKind = "branch" | "direction" | "topic";
@@ -43,8 +44,8 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   const [pendingMove,setPendingMove]=useState<{items:Item[];destination?:TreeDestination}|null>(null);
   const [pendingRename,setPendingRename]=useState<Item|null>(null);
   const [pendingManagement,setPendingManagement]=useState<Item|null>(null);
-  const [importTarget, setImportTarget] = useState<string | null>(null);
-  const [exportRoots, setExportRoots] = useState<string[] | null>(null);
+  const [importTarget, setImportTarget] = useState<Item | null>(null);
+  const [exportRoots, setExportRoots] = useState<Item[] | null>(null);
   const [childViews] = useState(() => new Map<string, ChildListMemory>());
   const {width,separator}=useTreeWidth(workspaceId);
   const active = tree.find(({ record }) => record.id === selected)?.record;
@@ -53,12 +54,16 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       if(!guard.current||await guard.current())await action();
     } catch(error) {onError(error);}
   }
+  const openImport=(item:Item)=>void afterDraft(()=>setImportTarget(item));
+  const openExport=(items:Item[])=>void afterDraft(()=>setExportRoots(items));
+  const exportItem=exportRoots?.length===1?exportRoots[0]:null;
   return <div className="library-layout" style={width===null?undefined:{gridTemplateColumns:`${width}px 6px minmax(0, 1fr)`}}>
     <ResearchTree workspaceId={workspaceId} tree={tree} selected={selected} onSelect={onSelect} archived={archived}
       onArchiveToggle={onArchiveToggle}
       onMove={(items,destination)=>void afterDraft(()=>setPendingMove({items,destination}))}
       onRename={item=>void afterDraft(async()=>{setPendingRename(await request<Item>(token,"record get",{id:item.id}));})}
       onManage={item=>void afterDraft(()=>setPendingManagement(item))}
+      onExport={openExport}
       onCreate={() => setCreate({ kind: "branch", parent: null })} />
     <div className="tree-separator" role="separator" aria-label="分类树宽度" aria-orientation="vertical" tabIndex={0}
       aria-valuemin={170} aria-valuemax={470} aria-valuenow={width??(window.innerWidth<=1150?193:240)}
@@ -67,8 +72,8 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       {active ? <Detail key={active.id + ":" + field(active, "role")} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
         guard={guard} archived={archived} onSelect={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError}
         childViews={childViews}
-        onImport={item=>void afterDraft(()=>setImportTarget(item.id))}
-        onExport={items=>void afterDraft(()=>setExportRoots(items.map(item=>item.id)))}
+        onImport={openImport}
+        onExport={openExport}
         onMove={items=>void afterDraft(()=>setPendingMove({items}))}
         onCreate={(kind) => setCreate({ kind, parent: active })} />
         : <Empty icon={Compass} title="选择一个分类、方向或选题"
@@ -85,9 +90,11 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
     {pendingRename&&<TreeRenameDialog token={token} item={pendingRename} onClose={()=>setPendingRename(null)} onChanged={onChanged}/>}
     {pendingManagement&&<RecordManagement token={token} item={pendingManagement} tree={tree}
       onClose={()=>setPendingManagement(null)} onChanged={onChanged}/>}
-    {importTarget && <ImportDialog token={token} tree={tree} initialParent={importTarget}
+    {importTarget && <ImportDialog token={token} tree={tree} context={importTarget}
       onClose={()=>setImportTarget(null)} onChanged={onChanged}/>}
-    {exportRoots && <ExportDialog token={token} workspaceId={workspaceId} tree={tree} initialRoots={exportRoots}
+    {exportRoots && <ExportDialog token={token} workspaceId={workspaceId} tree={tree}
+      item={exportItem?{id:exportItem.id,name:label(exportItem),kind:exportItem.kind,scopeId:exportItem.scope_id}:undefined}
+      initialRoots={exportItem?undefined:exportRoots.map(record=>record.id)}
       onClose={()=>setExportRoots(null)}/>}
   </div>;
 }
@@ -114,6 +121,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
   const [management,setManagement]=useState(false);
   const [history,setHistory]=useState(false);
   const [template,setTemplate]=useState(false);
+  const [linking,setLinking]=useState(false);
   const direction = item.kind === "category" && item.fields.role === "direction";
   const branch = item.kind === "category" && !direction;
   const tabs: DetailTab[] = branch
@@ -174,6 +182,11 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
           <Button icon={SlidersHorizontal} onClick={() => setEdit(true)}>编辑属性</Button>
           <Button icon={Clipboard} onClick={() => setPrompt(true)}>生成提示词</Button>
           <Button icon={Sparkles} onClick={() => setTask(true)}>生成调研任务</Button>
+          <Button icon={Upload} onClick={()=>onImport(item)}>{branch?"导入领域或方向":direction?"导入方向包":"导入选题包"}</Button>
+          <Button icon={Download} onClick={()=>onExport([item])}>导出</Button>
+          <Button icon={Link2} onClick={()=>{
+            void (async()=>{try{if(!guard.current||await guard.current())setLinking(true);}catch(error){onError(error);}})();
+          }}>关联资料</Button>
           <Button icon={History} onClick={()=>setHistory(true)} aria-label="历史记录" title="历史记录"/>
           <Button icon={Ellipsis} onClick={()=>setManagement(true)} aria-label="更多管理操作" title="更多管理操作"/>
           {direction && <Button icon={Plus} variant="primary" onClick={() => onCreate("topic")}>新建选题</Button>}
@@ -207,7 +220,8 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
         <RelatedObjects token={token} owner={item} tree={tree} epoch={epoch} onSelect={onSelect} onChanged={onChanged}/>
       </div>}
       {tab === "content" && <Sections token={token} owner={item} chosen={jumpSection} epoch={epoch}
-        guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
+        guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}
+        onImport={onImport} onExport={section=>onExport([section])}/>}
       {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} tree={tree} data={overview.data}
         loading={!overview.data&&!overview.failure} memory={childMemory}
         onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}
@@ -224,6 +238,8 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
     {management&&<RecordManagement token={token} item={item} tree={tree} onChanged={onChanged} onClose={()=>setManagement(false)}/>}
     {history&&<RecordHistory token={token} record={item} onChanged={onChanged} onClose={()=>setHistory(false)}/>}
     {template&&<ApplyContentTemplate token={token} item={item} onChanged={onChanged} onClose={()=>setTemplate(false)}/>}
+    {linking&&<MaterialPicker token={token} owner={item} types={["reference","resource","attachment"]}
+      guard={guard} onClose={()=>setLinking(false)} onSaved={onChanged}/>}
   </>;
 }
 
@@ -327,40 +343,59 @@ export function RecordRows({ records, onSelect }: { records: Item[]; onSelect: (
   })}</div>;
 }
 
-export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChanged, onError }: {
+async function readSections(token: string, ownerId: string): Promise<Item[]> {
+  const records: Item[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: Page<Item> = await request(token, "section list", {scope_id: ownerId, limit: 200, cursor});
+    records.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor);
+  return records.sort((left, right) => sectionOrder(left) - sectionOrder(right) || label(left).localeCompare(label(right))
+    || left.id.localeCompare(right.id));
+}
+
+function sectionOrder(record: Item | undefined): number {
+  return Number(record?.fields.sort_order ?? 0);
+}
+
+export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChanged, onError, onImport, onExport }: {
   token: string; owner: Item; chosen: string | null; epoch: number; guard: NavigationGuard;
   onVisit?: (item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
+  onImport?: (item:Item)=>void; onExport?: (item:Item)=>void;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
   const [current, setCurrent] = useState<string | null>(chosen);
   const [adding, setAdding] = useState(false);
   const [materials, setMaterials] = useState(false);
+  const [prompt, setPrompt] = useState<Item | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => { if (chosen) setCurrent(chosen); }, [chosen]);
   useEffect(() => {
     let active = true;
-    void request<Page<Item>>(token, "section list", { scope_id: owner.id, limit: 1000 }).then(result => {
+    setLoadError("");
+    void readSections(token, owner.id).then(ordered => {
       if (!active) return;
-      const ordered = result.items.sort((left, right) => Number(left.fields.sort_order ?? 0) - Number(right.fields.sort_order ?? 0)
-        || label(left).localeCompare(label(right)));
       setRecords(ordered);
       setCurrent(previous => ordered.some(record => record.id === previous) ? previous : ordered[0]?.id ?? null);
-    }).catch(failure => { if (active) onError(failure); });
+    }).catch(failure => { if (active) setLoadError(errorText(failure)); });
     return () => { active = false; };
-  }, [token, owner.id, epoch, onError]);
+  }, [token, owner.id, epoch, attempt]);
 
   async function add() {
-    if (!newTitle.trim()) return;
-    if (guard.current && !await guard.current()) return;
+    if (busy || !newTitle.trim()) return;
     setBusy(true); setError("");
     try {
+      if (guard.current && !await guard.current()) return;
       const key = "custom_" + crypto.randomUUID().replaceAll("-", "");
       const result = await request<BatchResult>(token, "section create", { fields: {
         title: newTitle, key, owner_id: owner.id, owner_type: owner.kind,
-        sort_order: (records?.length ?? 0) * 10 + 1000,
+        sort_order: Math.max(sectionOrder(records?.at(-1)), 0) + 10,
       } });
       const section=result.data.results[0];
       setCurrent(section?.id??null);
@@ -373,9 +408,53 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
     }
   }
   const selected = records?.find(record => record.id === current) ?? records?.[0];
+  const index = selected && records ? records.findIndex(record=>record.id===selected.id) : -1;
+
+  async function moveSection(offset: -1 | 1) {
+    const neighbor = records?.[index + offset];
+    if (busy || !selected || !neighbor) return;
+    setBusy(true); setError("");
+    try {
+      if (guard.current && !await guard.current()) return;
+      const {workspace_revision} = await request<Info>(token, "workspace info");
+      const latest = await readSections(token, owner.id);
+      const from = latest.findIndex(record=>record.id===selected.id);
+      const to = from + offset;
+      const first = Math.min(from, to);
+      const second = first + 1;
+      const upper = latest[first];
+      const lower = latest[second];
+      if (!upper || !lower || from < 0 || latest[to]?.id!==neighbor.id) {
+        setRecords(latest);
+        throw new Error("板块顺序已变化，请核对后重试。");
+      }
+      const firstOrder = sectionOrder(upper);
+      const secondOrder = sectionOrder(lower);
+      const canSwap = firstOrder < secondOrder
+        && (first===0 || sectionOrder(latest[first-1])<firstOrder)
+        && (second===latest.length-1 || sectionOrder(latest[second+1])>secondOrder);
+      latest.splice(first,2,lower,upper);
+      const changes = canSwap
+        ? [{record:lower,order:firstOrder},{record:upper,order:secondOrder}]
+        : latest.map((record,position)=>({record,order:position*10}));
+      const operations = changes.filter(({record,order})=>sectionOrder(record)!==order).map(({record,order})=>({
+        action:"update", id:record.id, expect_revision:record.revision, fields:{sort_order:order},
+      }));
+      const result = await request<BatchResult>(token,"batch apply",{expect_workspace_revision:workspace_revision,operations});
+      const updated = new Map(result.data.results.map(record=>[record.id,record]));
+      setRecords(latest.map(record=>updated.get(record.id)??record));
+      onChanged();
+    } catch (failure) { setError(errorText(failure)); }
+    finally { setBusy(false); }
+  }
+
   return <div className="sections">
     <aside className="section-menu" aria-label="板块目录">
-      <div className="section-menu-title"><h2>板块目录</h2><Button icon={Plus} variant="ghost" onClick={() => setAdding(true)} aria-label="添加板块" /></div>
+      <div className="section-menu-title"><h2>板块目录</h2><Button icon={Plus} variant="ghost" onClick={() => {setError("");setAdding(true);}} aria-label="添加板块" disabled={busy || records===null} /></div>
+      {!!records?.length&&<div className="section-order">
+        <Button icon={ArrowUp} variant="ghost" aria-label="将当前板块上移" disabled={busy || index<=0} onClick={()=>void moveSection(-1)}/>
+        <Button icon={ArrowDown} variant="ghost" aria-label="将当前板块下移" disabled={busy || index<0 || index>=records.length-1} onClick={()=>void moveSection(1)}/>
+      </div>}
       {records?.map(record => <button type="button" key={record.id} className={selected?.id === record.id ? "active" : ""}
         onClick={() => { void (async () => {
           if (selected?.id === record.id || !guard.current || await guard.current()) {
@@ -383,7 +462,15 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
           }
         })(); }}><FileText size={15}/><span>{label(record)}</span></button>)}
     </aside>
-    {selected ? <div className="section-content">
+    <div className="section-content">
+    {loadError&&<div className="inline-alert" role="alert"><p>{loadError}</p><Button onClick={()=>setAttempt(value=>value+1)}>重新读取板块</Button></div>}
+    {error&&!adding&&<p className="form-error" role="alert">{error}</p>}
+    {selected ? <>
+      <div className="section-actions">
+        <Button icon={Clipboard} onClick={()=>setPrompt(selected)}>复制板块提示词</Button>
+        {onImport&&<Button icon={Upload} onClick={()=>onImport(selected)}>导入更新包</Button>}
+        {onExport&&<Button icon={Download} onClick={()=>onExport(selected)}>导出板块数据包</Button>}
+      </div>
       <Suspense fallback={<div className="muted">正在加载编辑器</div>}>
         <Editor key={selected.id} token={token} item={selected} guard={guard} onSaved={onChanged} />
       </Suspense>
@@ -396,7 +483,8 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
             guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}/>
         </>}
       </details>
-    </div> : <Empty icon={FileText} title={records === null ? "正在读取板块" : "还没有调研板块"} />}
+    </> : !loadError&&<Empty icon={FileText} title={records === null ? "正在读取板块" : "还没有调研板块"} />}
+    </div>
     {adding && <Modal title="添加调研板块" onClose={() => setAdding(false)}>
       <form onSubmit={event => { event.preventDefault(); void add(); }}>
         <label>板块名称<input value={newTitle} onChange={event => setNewTitle(event.target.value)} required autoFocus /></label>
@@ -405,6 +493,7 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
           <Button variant="primary" type="submit" disabled={busy}>添加板块</Button></div>
       </form>
     </Modal>}
+    {prompt&&<PromptPreview token={token} target={prompt} onClose={()=>setPrompt(null)}/>}
   </div>;
 }
 
@@ -515,7 +604,7 @@ function attachmentName({link,to}:LinkRow) {
 }
 
 export function Links({ token, owner, types, epoch, guard, includeArchived=false, onVisit, onChanged, onError }: {
-  token: string; owner: Item; types: ("reference" | "resource" | "attachment")[]; epoch: number;
+  token: string; owner: Item; types: MaterialKind[]; epoch: number;
   guard: NavigationGuard; includeArchived?:boolean; onVisit?:(item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
 }) {
   const [summary,setSummary]=useState(false);
@@ -523,9 +612,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const [loadFailure,setLoadFailure]=useState("");
   const [loadAttempt,setLoadAttempt]=useState(0);
   const rows=loaded?.summary===summary ? loaded.rows : null;
-  const [choices, setChoices] = useState<Item[] | null>(null);
-  const [choice, setChoice] = useState("");
-  const [failure, setFailure] = useState("");
+  const [picking, setPicking] = useState(false);
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState("");
   const [activeItem,setActiveItem]=useState<LinkRow|null>(null);
@@ -602,23 +689,8 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   }, [epoch, groupKey, includeArchived, loadAttempt, owner.id, summary, token]);
   async function pick() {
     try {
-      const pages = await Promise.all(types.map(kind => request<Page<Item>>(token, kind + " list", { limit: 500 })));
-      const available = pages.flatMap(page => page.items).filter(item => !rows?.some(row => row.to.id === item.id));
-      setChoices(available); setChoice(available[0]?.id ?? ""); setFailure("");
+      if (!guard.current || await guard.current()) setPicking(true);
     } catch (error) { onError(error); }
-  }
-  async function link() {
-    if (!choice || !choices) return;
-    const item = choices.find(item => item.id === choice);
-    if (!item) return;
-    try {
-      await request(token, "relation add", { fields: {
-        from_id: owner.id, from_type: owner.kind, to_id: item.id, to_type: item.kind,
-        relation_type: item.kind + "_link",
-        ...(attachments && folderId ? { folder_id: folderId } : {}),
-      } });
-      setChoices(null); onChanged();
-    } catch (error) { setFailure(errorText(error)); }
   }
   async function add(directory: boolean) {
     setWorking(true); setNotice("");
@@ -790,15 +862,9 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       title={rows ? (search||materialType?"未找到匹配的记录":"暂无关联记录") : "正在读取关联记录"}>
       {attachments&&!summary&&!search&&"可将文件或文件夹拖到附件页。"}
     </Empty>}
-    {choices && <Modal title="关联已有记录" onClose={() => setChoices(null)}>
-      <label>选择记录<select value={choice} onChange={event => setChoice(event.target.value)}>
-        {!choices.length && <option value="">暂无可关联的记录</option>}
-        {choices.map(item => <option key={item.id} value={item.id}>{label(item)}</option>)}
-      </select></label>
-      {failure && <p className="form-error" role="alert">{failure}</p>}
-      <div className="modal-actions"><Button onClick={() => setChoices(null)}>取消</Button>
-        <Button variant="primary" disabled={!choice} onClick={() => void link()}>关联</Button></div>
-    </Modal>}
+    {picking && <MaterialPicker token={token} owner={owner} types={types} folderId={folderId}
+      guard={guard} onClose={()=>setPicking(false)}
+      onSaved={()=>{setNotice("资料关联已保存");onChanged();}}/>}
     {activeItem?.to.kind==="attachment"&&<AttachmentPreview token={token} item={activeItem.to} link={activeItem.link}
       folders={summary?undefined:folders} folderOwner={activeItem.owner?.id} ownerPath={activeItem.owner_path}
       onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}

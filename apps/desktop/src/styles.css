@@ -315,8 +315,9 @@ kbd {
 .breadcrumbs span { display: flex; gap: 5px; align-items: center; }
 .breadcrumbs button { border: 0; background: transparent; padding: 3px 0; }
 .breadcrumbs button:hover { color: var(--accent); text-decoration: underline; }
-.detail-heading { margin: 16px 0 12px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.detail-heading { margin: 16px 0 12px; display: grid; gap: 12px; }
 .detail-heading h1 { font-size: 2rem; }
+.detail-heading > .page-actions { justify-content:flex-start; }
 .detail-translation { color: var(--muted); margin-top: 6px; font-size: .94rem; }
 .detail-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .detail-progress { display:flex; justify-content:space-between; gap:8px; margin-top:8px; }
@@ -380,6 +381,8 @@ kbd {
 .section-menu { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); padding-right: 8px; }
 .section-menu-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .section-menu-title h2 { font-size: .93rem; }
+.section-order { display:flex; gap:4px; margin-bottom:4px; }
+.section-actions { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
 .section-menu > button { display: flex; align-items: center; text-align: left; min-height: 32px; gap: 7px; padding: 4px 6px; border: 0; background: transparent; border-radius: 6px; color: var(--muted); }
 .section-menu > button:hover { background: var(--layer); }
 .section-menu > button.active { background: var(--accent-wash); color: var(--accent); }
@@ -522,6 +525,11 @@ kbd {
 .settings-result { margin-left: 8px; }
 .export-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .export-choices { max-height: 170px; overflow: auto; }
+.material-picker-results { max-height: min(42vh, 400px); overflow:auto; margin:8px 0; }
+.material-picker-option { display:flex; align-items:center; gap:9px; padding:7px 4px; border-bottom:1px solid var(--line); }
+.material-picker-option input { width:auto; flex:none; }
+.material-picker-option > span { min-width:0; flex:1; overflow-wrap:anywhere; }
+.material-picker-option small { display:block; color:var(--muted); }
 .maintenance-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .diagnostic-results { margin-top: 14px; }
 .diagnostic-row { display: flex; align-items: center; justify-content: space-between; gap: 8px;

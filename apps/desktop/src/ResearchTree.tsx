@@ -66,10 +66,11 @@ type DropPlacement = "inside" | "before" | "after";
 type ActiveDrop = {id:string; placement:DropPlacement};
 type Menu = {id:string; x:number; y:number; origin:HTMLButtonElement};
 
-export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archived,onArchiveToggle,onMove,onRename,onManage}: {
+export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archived,onArchiveToggle,onMove,onRename,onManage,onExport}: {
   workspaceId:string;tree:TreeEntry[];selected:string|null;onSelect:(item:Item)=>void;onCreate:()=>void;
   archived:boolean;onArchiveToggle:()=>void;onMove:(items:Item[],destination?:TreeDestination)=>void;
   onRename:(item:Item)=>void;onManage:(item:Item)=>void;
+  onExport:(items:Item[])=>void;
 }) {
   const key=`researchatlas.tree.expanded.${workspaceId}`;
   const [expanded,setExpanded] = useState<Set<string>>(()=>{
@@ -138,7 +139,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
   }
 
   function openMenu(record:Item, origin:HTMLButtonElement, x:number, y:number) {
-    setMenu({id:record.id,origin,x:Math.max(8,Math.min(x,window.innerWidth-166)),y:Math.max(8,Math.min(y,window.innerHeight-132))});
+    setMenu({id:record.id,origin,x:Math.max(8,Math.min(x,window.innerWidth-166)),y:Math.max(8,Math.min(y,window.innerHeight-165))});
   }
 
   function keyed(event:KeyboardEvent<HTMLButtonElement>, record:Item) {
@@ -235,6 +236,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,archiv
       <Button variant="ghost" onClick={()=>{setMenu(null);onRename(menuItem);}}>重命名</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onMove(checked.has(menuItem.id)?checkedRows:[menuItem]);}}>移动</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onManage(menuItem);}}>管理节点</Button>
+      <Button variant="ghost" onClick={()=>{setMenu(null);onExport(checked.has(menuItem.id)?checkedRows:[menuItem]);}}>导出</Button>
     </div>}
   </aside>;
 }

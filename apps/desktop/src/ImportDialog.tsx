@@ -36,8 +36,8 @@ export const OUTCOMES: Record<string, string> = {
   create: "新增", reuse: "保留并复用本地记录", update: "更新", merge: "快照合并", already_applied: "已导入", skip: "跳过",
 };
 
-export function ImportDialog({token, tree, expectedTaskId, initialParent, onClose, onChanged}: {
-  token: string; tree: TreeEntry[]; expectedTaskId?: string; initialParent?: string;
+export function ImportDialog({token, tree, expectedTaskId, context, onClose, onChanged}: {
+  token: string; tree: TreeEntry[]; expectedTaskId?: string; context?: Item;
   onClose: () => void; onChanged: () => void;
 }) {
   const [source, setSource] = useState<Source | null>(null);
@@ -96,11 +96,10 @@ export function ImportDialog({token, tree, expectedTaskId, initialParent, onClos
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
       }
-      if (initialParent && result.manifest.package_type !== "workspace_exchange") {
+      if (context && context.kind!=="section" && result.manifest.package_type !== "workspace_exchange") {
         const role = mountRole(result);
-        if (allPlaces.some(({record})=>record.id===initialParent && record.fields.role===role)) {
-          setParent(initialParent);
-        }
+        const place = [context.id, context.scope_id].find(id=>allPlaces.some(({record})=>record.id===id && record.fields.role===role));
+        if (place) setParent(place);
       }
       setDetails(result);
       if (result.manifest.source.task_id) {
@@ -180,6 +179,7 @@ export function ImportDialog({token, tree, expectedTaskId, initialParent, onClos
   const shown = summary ?? ready?.plan.report;
   const allowedParent = parentRole !== null && (!sourceTask || portable);
   return <Modal title="导入科研数据" wide onClose={() => { if (!busy) onClose(); }}>
+    {context&&<p className="muted">从「{label(context)}」打开导入</p>}
     <div className="import-files">
       <Button icon={FileArchive} onClick={() => void choose(false)} disabled={!!busy}>选择 ZIP</Button>
       <Button icon={FolderOpen} onClick={() => void choose(true)} disabled={!!busy}>选择目录包</Button>

@@ -1,10 +1,10 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, FileText, Folder, FolderOpen, HardDrive, History, Layers, Plus, RefreshCw, Search, Sparkles, Target } from "lucide-react";
+import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Plus, RefreshCw, Search, Sparkles, Target, Upload } from "lucide-react";
 import { decisionStatus, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./Editor";
-import { ResearchPreferences, WorkspaceMaintenance } from "./WorkspaceTools";
+import { ExportDialog, ResearchPreferences, WorkspaceMaintenance } from "./WorkspaceTools";
 import { PromptPreview, TaskHistory } from "./ResearchActions";
 import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations, type EvaluationFilters } from "./evaluationFilters";
@@ -16,6 +16,8 @@ import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 import { ExchangeHistory } from "./ExchangeHistory";
 import { InterfaceSettings } from "./InterfacePreferences";
 import { About } from "./About";
+import { ReferenceForm } from "./MaterialPicker";
+import { ImportDialog } from "./ImportDialog";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 
@@ -49,8 +51,9 @@ export function Welcome({ rows, onOpen, onRecent, onCreate, onRestore }: {
   </main>;
 }
 
-export function Catalogue({ token, group, selected, sectionId, epoch, guard, tree, onError, onChanged, onVisit }: {
-  token: string; group: "reference" | "prompt"; selected: string | null; sectionId: string | null; epoch: number; guard: NavigationGuard; tree: TreeEntry[];
+export function Catalogue({ token, workspaceId, group, selected, sectionId, epoch, guard, tree, onError, onChanged, onVisit }: {
+  token: string; workspaceId: string; group: "reference" | "prompt"; selected: string | null; sectionId: string | null;
+  epoch: number; guard: NavigationGuard; tree: TreeEntry[];
   onError: (error: unknown) => void; onChanged: () => void; onVisit: (item:Item)=>void;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
@@ -63,6 +66,7 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
   const [editing, setEditing] = useState(false);
   const [attachments, setAttachments] = useState(false);
   const [bibliography, setBibliography] = useState<"import" | "export" | null>(null);
+  const [exchange, setExchange] = useState<{mode:"import"|"export";item:Item} | null>(null);
   const Icon = group === "reference" ? BookOpen : Sparkles;
   const name = group === "reference" ? "参考文献" : "提示词";
   useEffect(() => { if (sectionId) setAttachments(false); }, [sectionId]);
@@ -109,6 +113,11 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
     if (!guard.current || await guard.current()) setBibliography(mode);
   }
 
+  async function openExchange(mode: "import" | "export", item: Item) {
+    try { if (!guard.current || await guard.current()) setExchange({mode,item}); }
+    catch (error) { onError(error); }
+  }
+
   return <main className="general-page catalogue">
     <header className="page-header"><div><h1>{name}库</h1></div>
       <div className="page-actions">
@@ -137,7 +146,10 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
       <div className="surface catalogue-detail">
         {active ? group === "reference" ? <>
           <div className="section-title"><h2>{label(active)}</h2>
-            <Button onClick={() => void (async () => {if (!guard.current || await guard.current()) setEditing(true);})()}>编辑文献属性</Button></div>
+            <div className="page-actions">
+              <Button onClick={() => void (async () => {if (!guard.current || await guard.current()) setEditing(true);})()}>编辑文献属性</Button>
+              <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此文献</Button>
+            </div></div>
           <dl className="metadata-grid">
             <div><dt>作者</dt><dd>{words(active,"authors").join("、") || "未填写"}</dd></div>
             <div><dt>出版年份</dt><dd>{String(active.fields.year ?? "未填写")}</dd></div>
@@ -150,11 +162,14 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
           {attachments ? <Links key={active.id} token={token} owner={active} types={["attachment"]} epoch={epoch} guard={guard}
             onChanged={onChanged} onError={onError} onVisit={onVisit}/>
             : <Sections key={active.id} token={token} owner={active} chosen={selected === active.id ? sectionId : null} epoch={epoch} guard={guard}
-              onChanged={onChanged} onError={onError} onVisit={onVisit}/>}
+              onChanged={onChanged} onError={onError} onVisit={onVisit}
+              onImport={item=>void openExchange("import",item)} onExport={item=>void openExchange("export",item)}/>}
         </> : <>
           <div className="page-actions catalogue-actions">
             {active.source === "builtin" && <Button icon={Copy} onClick={() => void duplicatePrompt(active)}>复制为自定义模板</Button>}
             <Button icon={Clipboard} onClick={() => setPreviewing(true)}>预览和复制提示词</Button>
+            <Button icon={Upload} onClick={()=>void openExchange("import",active)}>导入数据包</Button>
+            <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此模板</Button>
           </div>
           <Suspense fallback={<div className="muted">正在加载编辑器</div>}>
             <Editor key={active.id} token={token} item={active} guard={guard} onSaved={onChanged} />
@@ -162,14 +177,22 @@ export function Catalogue({ token, group, selected, sectionId, epoch, guard, tre
         </> : <Empty icon={Icon} title={records ? "选择一条记录" : "正在读取记录"} />}
       </div>
     </div>
-    {adding && <AddCatalogue token={token} group={group} onClose={() => setAdding(false)}
-      onCreated={item => { setAdding(false); setActive(item); onChanged(); onVisit(item); }}/>}
+    {adding && (group==="reference"
+      ? <ReferenceForm token={token} guard={guard} onClose={()=>setAdding(false)}
+          onCreated={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>
+      : <AddPrompt token={token} onClose={()=>setAdding(false)}
+          onCreated={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>)}
     {editing && active?.kind === "reference" && <EditReference token={token} item={active}
       onClose={() => setEditing(false)} onSave={item => {setActive(item);setEditing(false);onChanged();}}/>}
     {previewing && active && group === "prompt" && <PromptPreview token={token} prompt={active} onClose={() => setPreviewing(false)}/>}
     {history && <TaskHistory token={token} tree={tree} onClose={() => setHistory(false)} onChanged={onChanged}/>}
     {bibliography === "import" && <BibliographyImport token={token} onClose={() => setBibliography(null)} onChanged={onChanged}/>}
     {bibliography === "export" && <BibliographyExport token={token} rows={records ?? []} active={active} onClose={() => setBibliography(null)}/>}
+    {exchange?.mode==="import"&&<ImportDialog token={token} tree={tree} context={exchange.item}
+      onClose={()=>setExchange(null)} onChanged={onChanged}/>}
+    {exchange?.mode==="export"&&<ExportDialog token={token} workspaceId={workspaceId} tree={tree}
+      item={{id:exchange.item.id,name:label(exchange.item),kind:exchange.item.kind,scopeId:exchange.item.scope_id}}
+      onClose={()=>setExchange(null)}/>}
   </main>;
 }
 
@@ -219,45 +242,27 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
   </Modal>;
 }
 
-function AddCatalogue({ token, group, onClose, onCreated }: {token: string; group: "reference" | "prompt";
+function AddPrompt({ token, onClose, onCreated }: {token: string;
   onClose: () => void; onCreated: (item: Item) => void;
 }) {
   const [title, setTitle] = useState("");
-  const [extra, setExtra] = useState("");
-  const [type, setType] = useState("article");
+  const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
-  const [duplicate,setDuplicate]=useState<Item|null>(null);
-  const reference = group === "reference";
   async function create() {
     setBusy(true); setFailure("");
     try {
-      const fields = reference ? { title, doi: extra.trim() || null, type }
-        : { title, applicable_to: ["direction", "topic"], output_mode: "markdown", group: "自定义", variables: [] };
-      if(reference&&extra.trim()){
-        const existing=await request<Item|null>(token,"reference duplicate",{fields});
-        if(existing){setDuplicate(existing);return;}
-      }
-      const result = await request<BatchResult>(token, group + " create", { fields, body: reference ? null : extra });
+      const fields = { title, applicable_to: ["direction", "topic"], output_mode: "markdown", group: "自定义", variables: [] };
+      const result = await request<BatchResult>(token, "prompt create", { fields, body });
       const record = result.data.results[0];
       if (!record) throw new Error("创建结果缺少对象");
       onCreated(record);
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
   }
-  return <Modal title={reference ? "新建参考文献" : "新建提示词"} onClose={onClose}>
+  return <Modal title="新建提示词" onClose={()=>{if(!busy)onClose();}}>
     <form onSubmit={event => { event.preventDefault(); void create(); }}>
       <label>标题<input value={title} onChange={event => setTitle(event.target.value)} autoFocus required/></label>
-      {reference ? <>
-        <label>类型<select value={type} onChange={event => setType(event.target.value)}>
-          <option value="article">期刊论文</option><option value="conference">会议论文</option>
-          <option value="preprint">预印本</option><option value="book">书籍</option>
-          <option value="standard">标准</option><option value="thesis">学位论文</option>
-          <option value="report">报告</option><option value="other">其他</option>
-        </select></label>
-        <label>DOI<input value={extra} onChange={event => {setExtra(event.target.value);setDuplicate(null);}} /></label>
-        {duplicate&&<div className="output-result"><p>工作区已有同 DOI 文献。</p>
-          <Button onClick={()=>onCreated(duplicate)}>复用 {label(duplicate)}</Button></div>}
-      </> : <label>提示词 Markdown<textarea rows={6} value={extra} onChange={event => setExtra(event.target.value)} required /></label>}
+      <label>提示词 Markdown<textarea rows={6} value={body} onChange={event => setBody(event.target.value)} required /></label>
       {failure && <p className="form-error" role="alert">{failure}</p>}
       <div className="modal-actions"><Button onClick={onClose}>取消</Button><Button type="submit" variant="primary" disabled={busy}>创建</Button></div>
     </form>

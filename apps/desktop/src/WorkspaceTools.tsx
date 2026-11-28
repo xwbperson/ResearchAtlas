@@ -61,7 +61,7 @@ interface ExportPreset {
 }
 
 export function ExportDialog({token, workspaceId, item, tree, initialRoots, onClose}: {
-  token: string; workspaceId: string; item?: { id: string; name: string }; tree: TreeEntry[];
+  token: string; workspaceId: string; item?: { id: string; name: string; kind?: string; scopeId?: string | null }; tree: TreeEntry[];
   initialRoots?: string[]; onClose: () => void;
 }) {
   const [format, setFormat] = useState<ExportFormat>("zip");
@@ -136,7 +136,8 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       const update = "incremental" in preset;
       if (incremental !== update) {
         setRange(update || initialRoots?.length ? "multiple" : item ? "selected" : "workspace");
-        setRoots(update ? [] : initialRoots ?? []); setQuery(""); setDirectory(update ? "AI 增量更新包" : "科研数据包");
+        setRoots(update ? item?.kind==="section" ? [item.id] : [] : initialRoots ?? []);
+        setQuery(""); setDirectory(update ? "AI 增量更新包" : "科研数据包");
       }
       setIncremental(update);
       setFormat(preset.format); setFlags(preset.flags); setFailure(""); invalidate();
@@ -151,7 +152,8 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       <p className="quiet-note">导出所选正文及基线，按包内说明生成结果，再导回原工作区。</p>
       <label className="check-field"><input type="checkbox" checked={flags.personal===true} disabled={busy}
         onChange={event=>{setFlags(previous=>({...previous,personal:event.target.checked}));invalidate();}}/>允许导出所选个人板块</label>
-      <UpdateTargets token={token} tree={tree} initialOwner={item?.id} selected={roots} includePersonal={flags.personal===true}
+      <UpdateTargets token={token} tree={tree} initialOwner={item?.kind==="section"?item.scopeId??undefined:item?.id}
+        selected={roots} includePersonal={flags.personal===true}
         disabled={busy} onChange={ids=>{setRoots(ids);invalidate();}}/>
     </> : <>
     <label>范围<select value={range} disabled={busy} onChange={event => {

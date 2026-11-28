@@ -235,6 +235,8 @@ export function Editor({ token, item, guard, onSaved }: {
   }, [dirty, guard, save]);
 
   useEffect(() => {
+    let subscribed=true;
+    let check=0;
     function saveShortcut(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
@@ -243,8 +245,14 @@ export function Editor({ token, item, guard, onSaved }: {
     }
     function checkDisk() {
       if (saving || !loaded) return;
+      const run = ++check;
       void request<Markdown>(token, group + " get", { id }).then(current => {
-        if (!active.current || current.record.revision === loaded.record.revision) return;
+        if (!subscribed || check!==run || !active.current || savedPromise.current ||
+          current.record.revision<loaded.record.revision) return;
+        if (current.actual_hash===loaded.actual_hash && current.state===loaded.state) {
+          if (current.record.revision>loaded.record.revision) setLoaded(current);
+          return;
+        }
         if (latestText.current !== (loaded.body ?? "")) {
           const draftBody = latestText.current;
           setConflict(current);
@@ -261,22 +269,23 @@ export function Editor({ token, item, guard, onSaved }: {
         }
         setLoaded(current);
         setDraftText(current.body ?? "");
+        setFailure(""); setConflict(null); setDraftStored(false);
         setNote("已读取磁盘上的新版本");
-      }).catch(error => { if (active.current) setFailure(errorText(error)); });
+      }).catch(error => { if (subscribed && active.current && check===run) setFailure(errorText(error)); });
     }
     window.addEventListener("keydown", saveShortcut);
     window.addEventListener("focus", checkDisk);
-    let subscribed=true;
     let unlisten:(()=>void)|undefined;
     void listen<{token:string;ids:string[]}>("researchatlas-markdown",event=>{
       if(subscribed&&event.payload.token===token&&event.payload.ids.includes(id))checkDisk();
     }).then(stop=>{if(subscribed)unlisten=stop;else stop();}).catch(()=>{});
+    if (loaded && !conflict && item.revision>loaded.record.revision) checkDisk();
     return () => {
       subscribed=false;unlisten?.();
       window.removeEventListener("keydown", saveShortcut);
       window.removeEventListener("focus", checkDisk);
     };
-  }, [dirty, group, id, loaded, save, saving, setDraftText, token]);
+  }, [conflict, group, id, item.revision, loaded, save, saving, setDraftText, token]);
 
   async function rescue(copy: boolean) {
     const body = latestText.current;

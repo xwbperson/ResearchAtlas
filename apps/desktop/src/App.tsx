@@ -280,7 +280,7 @@ export function App() {
           tree={tree} selected={selected} sectionId={sectionId} epoch={epoch}
           guard={guard} archived={includeArchived} onArchiveToggle={()=>setIncludeArchived(value=>!value)}
           onSelect={item => void openItem(item)} onVisit={rememberVisit} onChanged={changed} onError={report} />}
-        {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token}
+        {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token} workspaceId={workspace.info.workspace_id}
           group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree}
           onVisit={rememberVisit} onChanged={changed} onError={report}/>}
         {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
