@@ -297,7 +297,9 @@ fn check_record(
             .scope_id
             .and_then(|id| records.get(&id))
             .map(|owner| (owner.kind, owner.id));
-        if record.kind.body_path(record.id, parent)? != *path {
+        let in_trash =
+            record.deleted_at.is_some() && record.trashed_topic_body_path().as_ref() == Some(path);
+        if record.kind.body_path(record.id, parent)? != *path && !in_trash {
             return Err(Error::new(
                 "BODY_PATH_MISMATCH",
                 "正文路径与登记的对象身份不符",

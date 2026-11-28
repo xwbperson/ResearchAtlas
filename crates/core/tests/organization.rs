@@ -234,6 +234,80 @@ fn trash_roots_hide_only_descendants_deleted_with_their_parent() {
 }
 
 #[test]
+fn deleting_and_restoring_a_topic_moves_its_saved_markdown_with_it() {
+    let (_root, ws) = setup();
+    let direction = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[
+            {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"方向"}},
+            {"action":"create","kind":"topic","id":topic,"fields":{"title":"11","direction_id":direction}}
+        ]}),
+    )
+    .unwrap();
+    let section = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let body = "# 调研正文\n\n随选题删除和恢复。\n";
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"update","id":section.id,"expect_revision":section.revision,
+            "expect_body_hash":null,"fields":{},"body":body}]}),
+    )
+    .unwrap();
+    let active = ws.record(section.id).unwrap().body_path.unwrap();
+    let active_file = ws.root().join(&active);
+    soft_delete(&ws, topic);
+    let deleted = ws.record(section.id).unwrap();
+    let trash = deleted.body_path.unwrap();
+    assert!(trash.starts_with("content/trash/topics/"));
+    assert!(!active_file.exists());
+    assert_eq!(
+        std::fs::read_to_string(ws.root().join(&trash)).unwrap(),
+        body
+    );
+    assert!(ws.doctor().unwrap().healthy);
+
+    let restore = Uuid::new_v4();
+    ws.apply_batch(
+        restore,
+        json!({"operations":[{"action":"restore","id":topic,
+        "expect_revision":ws.record(topic).unwrap().revision,"descendants":true}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        ws.record(section.id).unwrap().body_path.as_deref(),
+        Some(active.as_str())
+    );
+    assert_eq!(std::fs::read_to_string(&active_file).unwrap(), body);
+    assert!(!ws.root().join(&trash).exists());
+
+    let checked = dispatch(&ws, "history preview-undo", json!({"batch_id":restore})).unwrap();
+    dispatch(
+        &ws,
+        "history undo",
+        json!({
+            "batch_id":restore,"operation_id":Uuid::new_v4(),
+            "expect_workspace_revision":checked["workspace_revision"],"confirmed":true
+        }),
+    )
+    .unwrap();
+    assert!(!active_file.exists());
+    assert_eq!(
+        std::fs::read_to_string(ws.root().join(&trash)).unwrap(),
+        body
+    );
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn a_deleted_branch_can_restore_to_root_after_its_former_parent_is_deleted() {
     let (_root, ws) = setup();
     let parent = Uuid::new_v4();

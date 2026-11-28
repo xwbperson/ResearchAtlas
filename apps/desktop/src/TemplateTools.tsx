@@ -4,7 +4,6 @@ import { errorText, field, label, request, type Item, type Template } from "./ap
 import { Button, Modal } from "./components";
 
 interface Progress { tracked:number;organized:number;ratio:number|null;version:number }
-interface ApplyPreview {workspace_revision:number;results:{progress_before:Progress;progress_after:Progress}[];changes:{id:string;title:string}[]}
 
 export function ContentProgress({token,owner,epoch}: {token:string;owner:string;epoch:number}){
   const [result,setResult]=useState<Progress|null>(null);
@@ -26,8 +25,6 @@ export function ApplyContentTemplate({token,item,onClose,onChanged}:{
 }){
   const [templates,setTemplates]=useState<Template[]>([]);
   const [key,setKey]=useState("");
-  const [preview,setPreview]=useState<ApplyPreview|null>(null);
-  const [planned,setPlanned]=useState<Record<string,unknown>|null>(null);
   const [busy,setBusy]=useState(false);
   const [failure,setFailure]=useState("");
   const role=field(item,"role",item.kind);
@@ -42,32 +39,25 @@ export function ApplyContentTemplate({token,item,onClose,onChanged}:{
     }).catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
   },[item.fields.content_template_id,item.fields.content_template_version,role,token]);
-  async function perform(write:boolean){
+  async function apply(){
+    const template=templates.find(candidate=>candidate.id+"/"+candidate.version===key);
+    if(!template||busy)return;
     setBusy(true);setFailure("");
     try{
-      if(write&&planned&&preview){
-        await request(token,"template apply-version",{...planned,expect_workspace_revision:preview.workspace_revision,confirmed:true});
-        onChanged();onClose();return;
-      }
-      const template=templates.find(template=>template.id+"/"+template.version===key);
-      if(!template)return;
       const fresh=await request<Item>(token,"record get",{id:item.id});
       const options={owner_id:item.id,expect_revision:fresh.revision,template_id:template.id,template_version:template.version};
-      const result=await request<ApplyPreview>(token,"template apply-version",{...options,preview:true});
-      setPlanned(options);setPreview(result);
+      const checked=await request<{workspace_revision:number}>(token,"template apply-version",{...options,preview:true});
+      await request(token,"template apply-version",{...options,expect_workspace_revision:checked.workspace_revision,confirmed:true});
+      onChanged();onClose();
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
-  const diff=preview?.results[0];
-  return <Modal title={"应用内容模板 · "+label(item)} wide onClose={onClose}>
-    <label>绑定版本<select value={key} onChange={event=>{setKey(event.target.value);setPreview(null);}}>
+  return <Modal title={"应用内容模板 · "+label(item)} wide onClose={()=>{if(!busy)onClose();}}>
+    <label>绑定版本<select value={key} disabled={busy} onChange={event=>{setKey(event.target.value);setFailure("");}}>
       {templates.map(template=><option key={template.id+"/"+template.version} value={template.id+"/"+template.version}>{template.title} · v{template.version}</option>)}
     </select></label>
-    {diff&&<div className="output-result"><div>跟踪板块 {diff.progress_before.tracked} → {diff.progress_after.tracked}</div>
-      <div>已整理板块 {diff.progress_before.organized} → {diff.progress_after.organized}</div></div>}
-    {preview&&<div className="changes">{preview.changes.map(change=><div className="diagnostic-row" key={change.id}>{change.title}</div>)}</div>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
-    <div className="modal-actions"><Button onClick={onClose}>取消</Button><Button icon={Layers} onClick={()=>void perform(false)} disabled={!key||busy}>预览变更</Button>
-      <Button variant="primary" onClick={()=>void perform(true)} disabled={!preview||busy}>应用版本</Button></div>
+    <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
+      <Button icon={Layers} variant="primary" onClick={()=>void apply()} disabled={!key||busy}>应用版本</Button></div>
   </Modal>;
 }
 

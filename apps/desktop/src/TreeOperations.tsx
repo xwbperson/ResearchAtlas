@@ -10,9 +10,6 @@ export interface TreeDestination {
 interface MovePreview {
   plan: string;
   workspace_revision: number;
-  affected: {id: string; title: string; path: string[]; descendants: number}[];
-  changes: {id: string; title: string; kind: string}[];
-  inherited_count: number;
 }
 
 export function ancestorIds(id: string, known: ReadonlyMap<string, Item>): string[] {
@@ -44,28 +41,18 @@ export function TreeMoveDialog({token, items, tree, initial, onClose, onChanged}
   const [destination,setDestination] = useState<TreeDestination>(initial ?? {
     parent_id:roots.every(item=>item.scope_id===roots[0]?.scope_id) ? (roots[0]?.scope_id ?? null) : null,
   });
-  const [preview,setPreview] = useState<MovePreview | null>(null);
-  const [operation,setOperation] = useState("");
   const [busy,setBusy] = useState(false);
   const [failure,setFailure] = useState("");
-  const [showChanges,setShowChanges] = useState(false);
   const anchor = destination.anchor && known.get(destination.anchor.id);
   const move = {...destination, ids:items.map(item => item.id)};
 
-  async function prepare() {
-    setBusy(true);setPreview(null);setFailure("");setShowChanges(false);
-    try {
-      setPreview(await request<MovePreview>(token,"category tree-move-preview",{move}));
-      setOperation(crypto.randomUUID());
-    } catch (error) {setFailure(errorText(error));} finally {setBusy(false);}
-  }
-
   async function apply() {
-    if (!preview || busy) return;
+    if (busy||mixed||!roots.length||(topics&&!destination.parent_id)) return;
     setBusy(true);setFailure("");
     try {
-      await request(token,"category tree-move-apply",{move,plan:preview.plan,
-        expect_workspace_revision:preview.workspace_revision,operation_id:operation});
+      const checked=await request<MovePreview>(token,"category tree-move-preview",{move});
+      await request(token,"category tree-move-apply",{move,plan:checked.plan,
+        expect_workspace_revision:checked.workspace_revision,operation_id:crypto.randomUUID()});
       onChanged();onClose();
     } catch (error) {setFailure(errorText(error));} finally {setBusy(false);}
   }
@@ -73,7 +60,7 @@ export function TreeMoveDialog({token, items, tree, initial, onClose, onChanged}
   return <Modal title="移动分类树节点" wide onClose={()=>{if(!busy)onClose();}}>
     {mixed ? <p className="inline-alert">分类与方向可一起移动。请单独选择要迁往其他主方向的具体选题。</p>
       : <label>{topics ? "目标主方向" : "目标上级分类"}<select value={destination.parent_id ?? ""} disabled={busy}
-        onChange={event=>{setDestination({parent_id:event.target.value||null});setPreview(null);setFailure("");}}>
+        onChange={event=>{setDestination({parent_id:event.target.value||null});setFailure("");}}>
         <option value="">{topics ? "请选择主方向" : "工作区根目录"}</option>
         {parents.map(({record,depth})=><option key={record.id} value={record.id}>{`　`.repeat(Math.min(depth,7))}{label(record)}</option>)}
       </select></label>}
@@ -82,20 +69,10 @@ export function TreeMoveDialog({token, items, tree, initial, onClose, onChanged}
       {roots.map(item=><div key={item.id}>{label(item)}</div>)}
     </div>
     {items.length > roots.length && <p className="muted">其余 {items.length-roots.length} 个所选节点随上级一起移动。</p>}
-    {preview && <section className="tree-move-preview" aria-label="移动影响">
-      <h3>影响 {preview.changes.length} 条记录</h3>
-      {preview.affected.map(item=><div className="diagnostic-row" key={item.id}>
-        <strong>{item.title}</strong><small>{item.path.join(" / ")}{item.descendants>0 && ` · 含 ${item.descendants} 个下级节点`}</small>
-      </div>)}
-      <Button onClick={()=>setShowChanges(value=>!value)} aria-expanded={showChanges}>{showChanges ? "收起记录清单" : "查看受影响记录"}</Button>
-      {showChanges && <ul className="tree-move-candidates">{preview.changes.map(item=>
-        <li key={item.id}>{item.title || item.kind}</li>)}</ul>}
-    </section>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     <div className="modal-actions">
       <Button onClick={onClose} disabled={busy}>取消</Button>
-      <Button onClick={()=>void prepare()} disabled={busy||mixed||!roots.length||(topics&&!destination.parent_id)}>预览移动</Button>
-      <Button variant="primary" onClick={()=>void apply()} disabled={busy||!preview}>确认移动</Button>
+      <Button variant="primary" onClick={()=>void apply()} disabled={busy||mixed||!roots.length||(topics&&!destination.parent_id)}>移动</Button>
     </div>
   </Modal>;
 }

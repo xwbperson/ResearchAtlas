@@ -179,6 +179,26 @@ impl<'a> Editor<'a> {
             if current == &next && !force {
                 return Ok(next);
             }
+            if current.deleted_at.is_some() != next.deleted_at.is_some()
+                && let Some(trash_path) = next.trashed_topic_body_path()
+                && let Some((source, hash)) = next.body_path.as_ref().zip(next.body_hash.as_ref())
+            {
+                let destination = if next.deleted_at.is_some() {
+                    trash_path
+                } else {
+                    next.kind
+                        .body_path(next.id, next.scope_id.map(|id| (Kind::Topic, id)))?
+                };
+                if source != &destination {
+                    self.files.relocate(
+                        self.workspace,
+                        source.clone(),
+                        destination.clone(),
+                        hash.clone(),
+                    )?;
+                    next.body_path = Some(destination);
+                }
+            }
         }
         let first = self.before.entry(next.id).or_insert(current);
         next.revision = first.as_ref().map_or(1, |record| record.revision + 1);

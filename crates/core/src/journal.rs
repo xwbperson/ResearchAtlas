@@ -110,6 +110,31 @@ impl FileChanges {
         self.change(path, Some(before), None, None)
     }
 
+    pub(crate) fn relocate(
+        &mut self,
+        workspace: &Workspace,
+        source: String,
+        destination: String,
+        hash: String,
+    ) -> Result<()> {
+        let expected = Some(hash.clone());
+        let actual = self.expected_hash(workspace, &source)?;
+        if actual != expected {
+            return Err(conflict(&source, &expected, &actual));
+        }
+        let actual = self.expected_hash(workspace, &destination)?;
+        if actual.is_some() {
+            return Err(conflict(&destination, &None, &actual));
+        }
+        let bytes = self
+            .changes
+            .get(&source)
+            .and_then(|change| change.bytes.clone())
+            .unwrap_or(Bytes::File(workspace.resolve(&source)?));
+        self.replace(destination, None, hash.clone(), bytes)?;
+        self.remove(source, hash)
+    }
+
     fn change(
         &mut self,
         path: String,

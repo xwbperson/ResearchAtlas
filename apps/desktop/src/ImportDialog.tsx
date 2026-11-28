@@ -166,10 +166,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     }
   }
 
-  async function preview() {
-    if (!source || !details) return;
-    setBusy("正在生成导入预览");
-    setFailure(""); setReady(null);
+  async function runImport(write: boolean) {
+    if (!source || !details || busy) return;
+    setBusy(write ? "正在校验并导入" : "正在核对数据差异");
+    setFailure("");
     try {
       const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
       if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
@@ -192,14 +192,36 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         allow_personal_updates: returning ? [] : personal,
         limits,
       };
-      const plan = await request<Preview>(token, "import preview", options);
-      setReady({plan, options, operation:crypto.randomUUID()});
-      setDecisions(plan.report.records.filter(record => record.selectable_fields.length > 0 || (record.action === "reuse" && details.only_create)));
+      const pending = (write && ready) || {
+        plan: await request<Preview>(token, "import preview", options),
+        options,
+        operation: crypto.randomUUID(),
+      };
       setMissing(null);
       setTemplateConflict(null); setPersonalConflict(null);
       setReferenceConflicts([]);
+      if (!write) {
+        setReady(pending);
+        setDecisions(pending.plan.report.records.filter(record => record.selectable_fields.length > 0 ||
+          (record.action === "reuse" && details.only_create)));
+        return;
+      }
+      let result: ImportResult;
+      try {
+        result = await request<ImportResult>(token, "import apply", {
+          ...pending.options, plan: pending.plan.plan, operation_id: pending.operation,
+        });
+      } catch (error) {
+        const committed = await request<ImportResult|null>(token, "import status", {
+          operation_id: pending.operation,
+        }).catch(()=>null);
+        if (!committed) throw error;
+        result = committed;
+      }
+      setSummary(result); setReady(null); onChanged();
     } catch (error) {
       setFailure(errorText(error));
+      setReady(null);
       if (error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object") {
         const detail = error.details;
         if (errorCode(error) === "TARGET_MAPPING_REQUIRED" && "source_id" in detail) {
@@ -234,27 +256,6 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setExternalItems(result.items.map(hit=>hit.record).filter(record=>
         ["category","topic","reference","resource","section","attachment"].includes(record.kind)));
     }catch(error){setFailure(errorText(error));}finally{setBusy("");}
-  }
-
-  async function apply() {
-    if (!ready || busy) return;
-    setBusy("正在提交导入"); setFailure("");
-    function finish(result:ImportResult) {
-      setSummary(result);setReady(null);setFailure("");onChanged();
-    }
-    try {
-      const result = await request<ImportResult>(token, "import apply", {
-        ...ready.options, plan: ready.plan.plan, operation_id: ready.operation,
-      });
-      finish(result);
-    } catch (error) {
-      const committed=await request<ImportResult|null>(token,"import status",{operation_id:ready.operation}).catch(()=>null);
-      if(committed)finish(committed);
-      else{
-        setFailure(errorText(error));
-        if(errorCode(error)==="PLAN_STALE")setReady(null);
-      }
-    } finally { setBusy(""); }
   }
 
   async function openResult(id:string) {
@@ -394,7 +395,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
               onChange={event => {setSkip(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key)); setReady(null);}}/>
               {record.title || record.key} · {record.kind}</label>)}</div>
         </details>
-        {!returning && decisions.length > 0 && <details><summary>处理预览中的差异 · {decisions.length} 项</summary>
+        {!returning && decisions.length > 0 && <details><summary>处理数据差异 · {decisions.length} 项</summary>
           <label>查找有差异的记录<input type="search" value={decisionSearch}
             onChange={event=>{setDecisionSearch(event.target.value);setDecisionPage(0);}}/></label>
           {decisionRows.length===0&&<p className="muted">没有匹配的记录</p>}
@@ -418,7 +419,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {busy && <p role="status" className="quiet-note">{busy}</p>}
     {shown && <section className="import-preview" aria-label="导入影响">
-      <h3>{summary ? "导入已提交" : "变更预览"}</h3>
+      <h3>{summary ? "导入已提交" : "数据差异"}</h3>
       {ready&&!summary&&<p className="muted">{ready.plan.entries.toLocaleString()} 个包内条目 · {ready.plan.bytes.toLocaleString()} 字节</p>}
       {summary&&<p className="muted">导入批次 {summary.operation_id} · 工作区修订 {summary.workspace_revision}</p>}
       <ImportReportView key={summary?.operation_id??ready?.plan.plan} report={shown} titles={titles}
@@ -428,9 +429,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     </section>}
     <div className="modal-actions">
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
-      {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>预览撤销批次</Button>}
-      {details && !summary && <Button onClick={() => void preview()} disabled={!!busy}>预览变更</Button>}
-      {ready && <Button icon={Check} variant="primary" onClick={() => void apply()} disabled={!!busy}>确认导入</Button>}
+      {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>撤销导入</Button>}
+      {details && !summary && !returning && !topicTarget && <Button onClick={() => void runImport(false)} disabled={!!busy}>查看差异</Button>}
+      {details && !summary && <Button icon={Check} variant="primary" onClick={() => void runImport(true)} disabled={!!busy}>
+        {returning ? "回写结果" : "导入"}
+      </Button>}
     </div>
     {reviewing&&ready&&<ImportReviewDialog token={token} keyToReview={reviewing} options={ready.options} plan={ready.plan.plan}
       onClose={()=>setReviewing(null)} onStale={()=>{setReviewing(null);setReady(null);}}/>}

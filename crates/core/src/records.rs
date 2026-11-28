@@ -103,6 +103,14 @@ pub struct Record {
 }
 
 impl Record {
+    pub(crate) fn trashed_topic_body_path(&self) -> Option<String> {
+        if self.kind != Kind::Section || self.fields.get("owner_type")?.as_str()? != "topic" {
+            return None;
+        }
+        let owner = self.scope_id?;
+        Some(format!("content/trash/topics/{owner}/{}.md", self.id))
+    }
+
     pub fn title(&self) -> &str {
         for field in ["title", "display_name", "purpose", "relation_type"] {
             if let Some(value) = self.fields.get(field).and_then(Value::as_str) {

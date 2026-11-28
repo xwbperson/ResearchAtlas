@@ -439,7 +439,7 @@ pub(super) fn plan(
     if !conflicts.is_empty() {
         return Err(Error::new(
             "REFERENCE_REVIEW_REQUIRED",
-            "请确认文献匹配和 PDF 版本，再重新预览",
+            "请选择文献匹配方式和 PDF 版本后重试",
         )
         .with_details(json!({"conflicts":conflicts})));
     }

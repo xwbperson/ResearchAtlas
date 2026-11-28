@@ -328,6 +328,14 @@ fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
                     }
                 }
             }
+            if before.deleted_at.is_some() != current.deleted_at.is_some()
+                && before.trashed_topic_body_path().is_some()
+                && before.body_hash.is_some()
+                && current.body_path.is_some()
+            {
+                // The recovered bytes are staged at the current path before the lifecycle move.
+                before.body_path.clone_from(&current.body_path);
+            }
             before.revision = current.revision;
             before.updated_at = current.updated_at;
             editor.save(before, false)?;

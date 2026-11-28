@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Clipboard, FileArchive, History, Sparkles } from "lucide-react";
-import { errorCode, errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
+import { errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
   type TaskPayload, type TaskPreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ImportDialog } from "./ImportDialog";
@@ -202,7 +202,6 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const [providedSections, setProvidedSections] = useState<string[]>([]);
   const [providedMaterials, setProvidedMaterials] = useState<string[]>([]);
   const [task, setTask] = useState<ResearchTask | null>(null);
-  const [reviewed,setReviewed]=useState<{configuration:string;result:TaskPreview}|null>(null);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
   const [note, setNote] = useState("");
@@ -213,8 +212,6 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const payload={...options,target_id:target.id,task_type:taskType,create_topics:newTopics,
     topic_markdown:options.topic_markdown&&(newTopics||options.create_directions),
     topic_limit:max,update_sections:authorizedSections,context_sections:providedSections,read_only_refs:providedMaterials};
-  const configuration=JSON.stringify(payload);
-  const review=reviewed?.configuration===configuration?reviewed.result:null;
   useEffect(() => {
     if (task) return;
     let active = true;
@@ -243,28 +240,20 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
     }));
     setAuthorizedSections(type==="方向前沿更新"?sections.filter(item=>field(item,"key")==="frontier").map(item=>item.id):[]);
   }
-  async function preview() {
+  async function create() {
     if(busy||!hasAuthority)return;
-    setBusy("正在预览授权与输出文件"); setFailure(""); setNote("");
+    setBusy("正在登记调研任务"); setFailure(""); setNote("");
     if (max !== null && (!Number.isInteger(max) || max < 1 || max > 1000)) {
       setFailure("新增选题上限应为 1 到 1000 的整数。"); setBusy(""); return;
     }
     try {
-      const result=await request<TaskPreview>(token,"task preview",{...payload,operation_id:crypto.randomUUID()});
-      setReviewed({configuration,result});
-    } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
-  }
-  async function create() {
-    if(!review||busy)return;
-    setBusy("正在登记调研任务"); setFailure(""); setNote("");
-    try {
+      const checked=await request<TaskPreview>(token,"task preview",{...payload,operation_id:crypto.randomUUID()});
       const result = await request<ResearchTask>(token, "task create", {
-        ...payload,operation_id:review.operation_id,plan:review.plan,
+        ...payload,operation_id:checked.operation_id,plan:checked.plan,
       });
       setTask(result); onChanged();
     } catch (error) {
       setFailure(errorText(error));
-      if(errorCode(error)==="PLAN_STALE")setReviewed(null);
     } finally { setBusy(""); }
   }
   async function publish() {
@@ -316,11 +305,6 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
           onChange={event => setProvidedMaterials(current => chooseId(current, item.id, event.target.checked))}/>{label(item)}</label>)}
       </details>}
       </fieldset>
-      {review&&<section aria-label="待登记任务预览">
-        <h3>待登记任务预览</h3>
-        <TaskScopeSummary payload={review.payload}/>
-        <textarea className="prompt-preview" value={review.prompt} readOnly aria-label="待登记任务提示词"/>
-      </section>}
     </>}
     {busy && <p role="status" className="quiet-note">{busy}</p>}
     {failure && <p role="alert" className="form-error">{failure}</p>}
@@ -330,8 +314,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
         <Button icon={Clipboard} onClick={() => void navigator.clipboard.writeText(task.prompt)
           .then(() => setNote("已复制任务提示词")).catch(error => setFailure(errorText(error)))}>复制提示词</Button>
         <Button icon={FileArchive} variant="primary" onClick={() => void publish()} disabled={Boolean(busy)}>导出任务包</Button>
-      </> : review?<Button icon={Sparkles} variant="primary" onClick={() => void create()} disabled={Boolean(busy)}>确认登记任务</Button>
-        :<Button icon={Sparkles} variant="primary" onClick={() => void preview()} disabled={Boolean(busy) || !hasAuthority}>预览授权与文件</Button>}
+      </> : <Button icon={Sparkles} variant="primary" onClick={() => void create()} disabled={Boolean(busy) || !hasAuthority}>登记任务</Button>}
     </div>
   </Modal>;
 }

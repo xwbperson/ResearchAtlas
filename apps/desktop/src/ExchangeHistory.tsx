@@ -122,7 +122,7 @@ function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()
           {row.differences.length>0&&<small>差异 {row.differences.join("、")}</small>}
         </div>)}</div>
         {details.next_offset!==null&&<Button disabled={busy} onClick={()=>void detail(selected,details.next_offset??0)}>加载更多记录</Button>}
-        {details.changed&&!notice&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>预览撤销批次</Button>}
+        {details.changed&&!notice&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>撤销导入</Button>}
       </>}
     </section>}
     {undo&&selected&&<ImportUndo token={token} batchId={selected.operation_id} onClose={()=>setUndo(false)}

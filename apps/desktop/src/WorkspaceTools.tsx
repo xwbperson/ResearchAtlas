@@ -111,7 +111,7 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   }
 
   async function perform(write: boolean) {
-    if (!canPreview || busy || (write&&!preview)) return;
+    if (!canPreview || busy) return;
     setBusy(true); setFailure("");
     try {
       if (write) {
@@ -202,7 +202,7 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       {!output && <>
         <Button onClick={() => void perform(false)} disabled={busy || !canPreview}>预览范围</Button>
         <Button icon={Download} variant="primary" onClick={() => void perform(true)}
-          disabled={busy || !canPreview || !preview || (directoryOutput && !directory.trim())}>选择位置并导出</Button>
+          disabled={busy || !canPreview || (directoryOutput && !directory.trim())}>选择位置并导出</Button>
       </>}
     </div>
   </Modal>;

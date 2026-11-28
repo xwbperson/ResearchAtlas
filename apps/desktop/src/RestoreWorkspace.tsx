@@ -71,7 +71,7 @@ export function RestoreWorkspace({onClose,onRestore}: {onClose:()=>void;onRestor
     {busy&&<p role="status" className="quiet-note">{busy}</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={!!busy}>关闭</Button>
-      {destination&&<Button icon={ArchiveRestore} variant="primary" onClick={()=>void restore()} disabled={!!busy}>确认恢复</Button>}
+      {destination&&<Button icon={ArchiveRestore} variant="primary" onClick={()=>void restore()} disabled={!!busy}>恢复工作区</Button>}
     </div>
   </Modal>;
 }

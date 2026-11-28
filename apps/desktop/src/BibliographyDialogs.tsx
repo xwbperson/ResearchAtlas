@@ -20,7 +20,6 @@ function counts(report: ImportReport) {
 export function BibliographyImport({token, onClose, onChanged}: {token: string; onClose: () => void; onChanged: () => void}) {
   const [source, setSource] = useState<CitationSource | null>(null);
   const [preview, setPreview] = useState<CitationPreview | null>(null);
-  const [operation, setOperation] = useState("");
   const [page, setPage] = useState(0);
   const [result, setResult] = useState<ImportReport | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,26 +27,26 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
   const actions = useMemo(() => new Map(preview?.report.records.map(row => [row.record_key, row.action])), [preview]);
   const pageSize = 25;
 
-  async function inspect(pick: boolean) {
+  async function choose() {
     setBusy(true); setFailure("");
     try {
-      const selected = pick ? await chooseBibliography(token) : source;
+      const selected = await chooseBibliography(token);
       if (!selected) return;
       setSource(selected); setPreview(null); setResult(null); setPage(0);
-      const plan = await request<CitationPreview>(token, "reference bibliography-preview", {ticket: selected.ticket});
-      setPreview(plan); setOperation(crypto.randomUUID());
     } catch (error) {
       setFailure(errorText(error));
     } finally { setBusy(false); }
   }
 
   async function apply() {
-    if (!source || !preview || busy) return;
+    if (!source || busy) return;
     setBusy(true); setFailure("");
     try {
+      const checked = await request<CitationPreview>(token, "reference bibliography-preview", {ticket: source.ticket});
       const applied = await request<{data: {report: ImportReport}}>(token, "reference bibliography-import", {
-        ticket: source.ticket, plan: preview.plan, operation_id: operation,
+        ticket: source.ticket, plan: checked.plan, operation_id: crypto.randomUUID(),
       });
+      setPreview(checked);
       setResult(applied.data.report);
       onChanged();
     } catch (error) {
@@ -59,15 +58,14 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
   const totals = report && counts(report);
   return <Modal title="批量导入参考文献" wide onClose={() => {if (!busy) onClose();}}>
     <div className="evaluation-controls">
-      <Button onClick={() => void inspect(true)} disabled={busy}>选择 BibTeX 或 RIS</Button>
+      <Button onClick={() => void choose()} disabled={busy}>选择 BibTeX 或 RIS</Button>
       {source && <span className="muted">{source.name}</span>}
-      {source && !result && <Button onClick={() => void inspect(false)} disabled={busy}>重新预览</Button>}
     </div>
     {busy && <p role="status">正在处理文献文件</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
-    {totals && <p role="status">{result ? "导入完成" : "预览结果"} · 新增 {totals.created} 条 · 复用 {totals.reused} 条
+    {totals && <p role="status">导入完成 · 新增 {totals.created} 条 · 复用 {totals.reused} 条
       {totals.applied > 0 && ` · 此前已导入 ${totals.applied} 条`}</p>}
-    {preview && !result && <>
+    {preview && result && <>
       <div className="compare-table">
         <table className="data-table"><thead><tr><th>标题</th><th>作者</th><th>DOI</th><th>操作</th></tr></thead>
           <tbody>{preview.references.slice(page * pageSize, (page + 1) * pageSize).map(row => <tr key={row.key}>
@@ -84,7 +82,7 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
     </>}
     <div className="modal-actions">
       <Button onClick={onClose} disabled={busy}>{result ? "完成" : "关闭"}</Button>
-      {preview && !result && <Button variant="primary" onClick={() => void apply()} disabled={busy}>确认导入</Button>}
+      {source && !result && <Button variant="primary" onClick={() => void apply()} disabled={busy}>导入文献</Button>}
     </div>
   </Modal>;
 }

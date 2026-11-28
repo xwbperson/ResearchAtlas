@@ -292,41 +292,28 @@ export function UnlinkDialog({token,link,ownerPath,onClose,onChanged}:{
 }){
   const [failure,setFailure]=useState("");
   const [busy,setBusy]=useState(false);
-  const [plan,setPlan]=useState<{revision:number;workspaceRevision:number;evidence:number}|null>(null);
-  const [attempt,setAttempt]=useState(0);
   const isReferenceLink=field(link,"relation_type")==="reference_link";
-  useEffect(()=>{
-    let active=true;
-    setPlan(null);setFailure("");
-    async function prepare(){
-      const current=await request<Item>(token,"record get",{id:link.id});
-      const preview=await request<BatchPreview>(token,"batch preview",{operations:[
-        {action:"delete",id:link.id,expect_revision:current.revision},
-      ]});
-      if(active)setPlan({revision:current.revision,workspaceRevision:preview.workspace_revision,
-        evidence:preview.changes.filter(change=>change.kind==="reference_evidence"&&change.deleted&&change.id!==link.id).length});
-    }
-    void prepare().catch(error=>{if(active)setFailure(errorText(error));});
-    return()=>{active=false;};
-  },[token,link.id,attempt]);
   async function remove(){
-    if(!plan||busy)return;
-    setBusy(true);
+    if(busy)return;
+    setBusy(true);setFailure("");
     try{
-      await request(token,"batch apply",{expect_workspace_revision:plan.workspaceRevision,operations:[
-        {action:"delete",id:link.id,expect_revision:plan.revision,confirmed:true},
-      ]});
+      const current=await request<Item>(token,"record get",{id:link.id});
+      const action={action:"delete",id:link.id,expect_revision:current.revision};
+      const checked=await request<BatchPreview>(token,"batch preview",{operations:[action]});
+      await request(token,"batch apply",{expect_workspace_revision:checked.workspace_revision,
+        operations:[{...action,confirmed:true}]});
       onChanged();
-    }catch(error){setFailure(errorText(error));setPlan(null);}finally{setBusy(false);}
+    }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
   return <Modal title={link.kind==="reference_evidence"?"移除证据":"解除关联"} onClose={()=>{if(!busy)onClose();}}>
     <p className="muted">{link.kind==="reference_evidence"?"移除选中的一条独立证据。":"解除当前对象对这条资料的引用。"}</p>
     {ownerPath&&<p>所属对象 · {ownerPath.join(" / ")}</p>}
-    {plan&&isReferenceLink&&<p>此处关联及其 {plan.evidence} 条证据将移到回收站。其他对象可以继续引用该文献。</p>}
-    {!plan&&!failure&&<p role="status" className="muted">正在核对受影响的记录</p>}
-    {failure&&<div className="inline-alert" role="alert"><p>{failure}</p><Button onClick={()=>setAttempt(value=>value+1)}>重新预览</Button></div>}
+    {isReferenceLink&&<p>此处关联及其证据将一起移到回收站。其他对象可以继续引用该文献。</p>}
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
-      <Button variant="danger" onClick={()=>void remove()} disabled={busy||!plan}>确认</Button></div>
+      <Button variant="danger" onClick={()=>void remove()} disabled={busy}>
+        {link.kind==="reference_evidence"?"移除证据":"解除关联"}
+      </Button></div>
   </Modal>;
 }
 

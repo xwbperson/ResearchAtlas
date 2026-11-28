@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, FileArchive, RotateCcw } from "lucide-react";
 import { errorCode, errorText, request } from "./api";
 import { Button, Empty, Modal } from "./components";
-import { Changes, type BatchPreview } from "./RecordManagement";
+import type { BatchPreview } from "./RecordManagement";
 
 export const OUTCOMES: Record<string,string> = {
   create:"新增",reuse:"复用本地记录",update:"更新",merge:"快照合并",already_applied:"已导入",skip:"跳过",
@@ -190,7 +190,7 @@ export function ImportReviewDialog({token,keyToReview,options,plan,onClose,onSta
     </>}
     <div className="modal-actions">
       {failure&&!stale&&<Button onClick={()=>setAttempt(value=>value+1)}>重新读取</Button>}
-      <Button onClick={stale?onStale:onClose}>{stale?"返回重新预览":"关闭"}</Button>
+      <Button onClick={stale?onStale:onClose}>{stale?"返回导入":"关闭"}</Button>
     </div>
   </Modal>;
 }
@@ -198,42 +198,30 @@ export function ImportReviewDialog({token,keyToReview,options,plan,onClose,onSta
 export function ImportUndo({token,batchId,onClose,onDone}:{
   token:string;batchId:string;onClose:()=>void;onDone:()=>void;
 }){
-  const [preview,setPreview]=useState<{plan:BatchPreview;operation:string}|null>(null);
   const [failure,setFailure]=useState("");
   const [busy,setBusy]=useState(false);
-  const [attempt,setAttempt]=useState(0);
-  useEffect(()=>{
-    let active=true;setFailure("");setPreview(null);
-    void request<BatchPreview>(token,"history preview-undo",{batch_id:batchId})
-      .then(plan=>{if(active)setPreview({plan,operation:crypto.randomUUID()});})
-      .catch(error=>{if(active)setFailure(errorText(error));});
-    return()=>{active=false;};
-  },[token,batchId,attempt]);
   async function undo(){
-    if(!preview||busy)return;
+    if(busy)return;
     setBusy(true);setFailure("");
+    const operation=crypto.randomUUID();
     try {
-      await request(token,"history undo",{batch_id:batchId,operation_id:preview.operation,
-        expect_workspace_revision:preview.plan.workspace_revision,confirmed:true});
+      const checked=await request<BatchPreview>(token,"history preview-undo",{batch_id:batchId});
+      await request(token,"history undo",{batch_id:batchId,operation_id:operation,
+        expect_workspace_revision:checked.workspace_revision,confirmed:true});
       onDone();
     }catch(error){
-      const applied=await request<unknown>(token,"batch status",{operation_id:preview.operation}).catch(()=>null);
+      const applied=await request<unknown>(token,"batch status",{operation_id:operation}).catch(()=>null);
       if(applied)onDone();
-      else{
-        setFailure(errorText(error));
-        if(errorCode(error)==="PLAN_STALE")setPreview(null);
-      }
+      else setFailure(errorText(error));
     }finally{setBusy(false);}
   }
   return <Modal title="撤销导入批次" wide onClose={()=>{if(!busy)onClose();}}>
     <p className="muted">批次 {batchId}</p>
-    {!preview&&!failure&&<p role="status">正在核对可撤销的改动</p>}
-    {preview&&<Changes items={preview.plan.changes}/>}
+    <p>撤销此批次导入的变更。程序会检查记录是否有后续修改或依赖。</p>
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     <div className="modal-actions">
-      {failure&&!preview&&<Button onClick={()=>setAttempt(value=>value+1)}>重新预览</Button>}
       <Button onClick={onClose} disabled={busy}>取消</Button>
-      <Button icon={RotateCcw} variant="danger" disabled={busy||!preview} onClick={()=>void undo()}>确认撤销</Button>
+      <Button icon={RotateCcw} variant="danger" disabled={busy} onClick={()=>void undo()}>撤销导入</Button>
     </div>
   </Modal>;
 }
