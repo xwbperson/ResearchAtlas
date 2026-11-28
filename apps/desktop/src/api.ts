@@ -140,6 +140,7 @@ export function pickWorkspace(name?: string) {
 export function recentWorkspaces() { return invoke<RecentWorkspace[]>("recent_workspaces"); }
 export function forgetRecentWorkspace(path: string) { return invoke<void>("forget_recent_workspace", { path }); }
 export function openRecent(path: string) { return invoke<ActiveWorkspace>("open_recent", { path }); }
+export function openLastWorkspace() { return invoke<ActiveWorkspace|null>("open_last_workspace"); }
 export function saveRescue(body: string) { return invoke<boolean>("save_rescue_markdown", { body }); }
 export async function saveMapImage(token: string, format: "svg" | "png", image: Blob) {
   return invoke<boolean>("save_map_image", await image.arrayBuffer(), {

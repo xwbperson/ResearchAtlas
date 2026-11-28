@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
-import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
+import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { CreateForm, Library, Links, type CreateKind } from "./Library";
 import { Home, visibleResearchTree } from "./Home";
@@ -84,19 +84,21 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void recentWorkspaces().then(async rows => {
-      if (!active) return;
-      setRecents(rows);
-      const last = rows[0];
-      if (!last) return;
+    void (async () => {
       try {
-        const next = await openRecent(last.path);
-        if (active) activate(next);
+        const rows = await recentWorkspaces();
+        if (active) setRecents(rows);
       } catch (error) {
-        if (active) setError(`无法自动打开上次使用的工作区「${last.name}」。${errorText(error)}`);
+        if (active) report(error);
       }
-    }).catch(error => { if (active) report(error); })
-      .finally(() => { if (active) setStarting(false); });
+      if (!active) return;
+      try {
+        const next = await openLastWorkspace();
+        if (active && next) activate(next);
+      } catch (error) {
+        if (active) setError(`无法自动打开上次使用的工作区。${errorText(error)}`);
+      }
+    })().finally(() => { if (active) setStarting(false); });
     return () => { active = false; };
   }, [activate, report]);
 

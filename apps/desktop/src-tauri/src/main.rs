@@ -379,6 +379,10 @@ fn recent_file(app: &AppHandle) -> Result<PathBuf> {
         .map_err(|error| Error::new("APP_CONFIG", error.to_string()))
 }
 
+fn last_workspace_file(app: &AppHandle) -> Result<PathBuf> {
+    Ok(recent_file(app)?.with_file_name("last-workspace.json"))
+}
+
 fn read_recents(file: &Path) -> Result<Vec<RecentWorkspace>> {
     match fs::read(file) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
@@ -388,12 +392,16 @@ fn read_recents(file: &Path) -> Result<Vec<RecentWorkspace>> {
 }
 
 fn write_recents(file: &Path, rows: &[RecentWorkspace]) -> Result<()> {
+    write_app_config(file, rows)
+}
+
+fn write_app_config<T: Serialize + ?Sized>(file: &Path, value: &T) -> Result<()> {
     let parent = file
         .parent()
-        .ok_or_else(|| Error::new("APP_CONFIG", "找不到最近工作区的配置目录"))?;
+        .ok_or_else(|| Error::new("APP_CONFIG", "找不到应用配置目录"))?;
     fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut temporary, rows)?;
+    serde_json::to_writer(&mut temporary, value)?;
     temporary.as_file().sync_all()?;
     temporary.persist(file).map_err(|error| error.error)?;
     Ok(())
@@ -411,20 +419,21 @@ fn forget_recent(file: &Path, path: &Path) -> Result<()> {
 
 fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
     let file = recent_file(app)?;
+    let last_file = last_workspace_file(app)?;
     let session = app.state::<Session>();
     let _lock = session.recent_updates.lock().map_err(|_| session_error())?;
     let mut recents = read_recents(&file).unwrap_or_default();
     let canonical = workspace.root().to_path_buf();
     recents.retain(|entry| entry.path != canonical);
-    recents.insert(
-        0,
-        RecentWorkspace {
-            path: canonical,
-            name: name.to_owned(),
-        },
-    );
+    let last = RecentWorkspace {
+        path: canonical,
+        name: name.to_owned(),
+    };
+    recents.insert(0, last.clone());
     recents.truncate(12);
-    write_recents(&file, &recents)
+    let recent_result = write_recents(&file, &recents);
+    let last_result = write_app_config(&last_file, &last);
+    recent_result.and(last_result)
 }
 
 fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
@@ -444,15 +453,16 @@ fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
     let recovery_required = blocked.is_some();
     let path = workspace.root().display().to_string();
     let token = Uuid::new_v4();
-    if let Err(error) = remember(app, &workspace, &info.name) {
-        eprintln!("{}", error.message);
-    }
+    let remembered = workspace.clone();
     let watcher = if recovery_required {
         None
     } else {
         record_watcher(app, token, workspace.clone()).ok()
     };
     app.state::<Session>().activate(token, workspace, watcher)?;
+    if let Err(error) = remember(app, &remembered, &info.name) {
+        eprintln!("{}", error.message);
+    }
     Ok(ActiveWorkspace {
         token,
         path,
@@ -596,6 +606,23 @@ async fn open_recent(app: AppHandle, path: PathBuf) -> Result<ActiveWorkspace> {
             return Err(Error::new("INVALID_INPUT", "该目录不在最近工作区列表中"));
         }
         activate(&app, Workspace::inspect(path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_last_workspace(app: AppHandle) -> Result<Option<ActiveWorkspace>> {
+    worker(move || {
+        let file = last_workspace_file(&app)?;
+        let last = match fs::read(&file) {
+            Ok(bytes) => Some(serde_json::from_slice::<RecentWorkspace>(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                read_recents(&recent_file(&app)?)?.into_iter().next()
+            }
+            Err(error) => return Err(error.into()),
+        };
+        last.map(|entry| activate(&app, Workspace::inspect(entry.path)?))
+            .transpose()
     })
     .await
 }
@@ -1633,6 +1660,7 @@ fn main() {
             recent_workspaces,
             forget_recent_workspace,
             open_recent,
+            open_last_workspace,
             research_request,
             preview_trash_purge,
             apply_trash_purge,
