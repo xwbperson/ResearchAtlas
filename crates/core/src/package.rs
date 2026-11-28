@@ -1,5 +1,6 @@
 use crate::batch::BodyBaseline;
 use crate::domain::valid_hash;
+use crate::import::{ImportObserver, progress};
 use crate::journal::{digest, file_digest};
 use crate::paths::{is_reparse_point, path_below, valid_component};
 use crate::{Error, Fields, Kind, Result, Workspace};
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -256,7 +257,17 @@ impl Package {
                 .is_some_and(|entry| entry.size > 0)
     }
     pub(crate) fn load(workspace: &Workspace, path: &Path, limits: &PackageLimits) -> Result<Self> {
+        Self::load_observed(workspace, path, limits, None)
+    }
+
+    pub(crate) fn load_observed(
+        workspace: &Workspace,
+        path: &Path,
+        limits: &PackageLimits,
+        observer: Option<&ImportObserver<'_>>,
+    ) -> Result<Self> {
         limits.verify()?;
+        progress(observer, "loading", 0, 0)?;
         let metadata = fs::symlink_metadata(path)?;
         if is_reparse_point(&metadata) {
             return Err(Error::new(
@@ -277,6 +288,7 @@ impl Package {
                 1,
                 metadata.len(),
                 limits,
+                observer,
             );
         }
         let (root, stage) = if metadata.is_dir() {
@@ -285,12 +297,12 @@ impl Package {
             let stage = tempfile::Builder::new()
                 .prefix("exchange-")
                 .tempdir_in(workspace.resolve(".workspace/cache")?)?;
-            unpack_zip(path, stage.path(), limits)?;
+            unpack_zip_observed(path, stage.path(), limits, observer)?;
             (stage.path().canonicalize()?, Some(stage))
         } else {
             return Err(Error::new("UNSAFE_PATH", "数据包不是普通文件或目录"));
         };
-        let (entries_by_name, entries, total_bytes) = list_files(&root, limits)?;
+        let (entries_by_name, entries, total_bytes) = list_files(&root, limits, observer)?;
         if entries_by_name.contains_key("package.json") {
             if entries_by_name.contains_key("manifest.json")
                 || entries_by_name.contains_key("records.json")
@@ -308,18 +320,35 @@ impl Package {
                 entries,
                 total_bytes,
                 limits,
+                observer,
             );
         }
         let manifest_path = path_below(&root, "manifest.json")?;
-        let source: Value = read_json(&manifest_path, MANIFEST_BYTES.min(limits.single_bytes))?;
+        let source: Value = read_json(
+            &manifest_path,
+            MANIFEST_BYTES.min(limits.single_bytes),
+            entries_by_name.get("manifest.json"),
+            observer,
+        )?;
         let manifest: ExchangeManifest = serde_json::from_value(source.clone())
             .map_err(|error| format_error(format!("manifest.json：{error}")))?;
         validate_manifest(&manifest)?;
         let records_path = path_below(&root, &manifest.records_file)?;
-        let records_source: RecordsFile =
-            read_json(&records_path, RECORDS_BYTES.min(limits.single_bytes))?;
-        validate_records(&manifest, &records_source.records, limits)?;
-        validate_files(&manifest, &records_source.records, &entries_by_name, false)?;
+        let records_source: RecordsFile = read_json(
+            &records_path,
+            RECORDS_BYTES.min(limits.single_bytes),
+            entries_by_name.get(&manifest.records_file),
+            observer,
+        )?;
+        validate_records_observed(&manifest, &records_source.records, limits, observer)?;
+        validate_files(
+            &manifest,
+            &records_source.records,
+            &entries_by_name,
+            false,
+            observer,
+        )?;
+        progress(observer, "decoding", 0, 0)?;
         let content = entries_by_name
             .iter()
             .filter(|(name, _)| name.as_str() != "manifest.json")
@@ -328,6 +357,7 @@ impl Package {
         let fingerprint = digest(&serde_json::to_vec(
             &json!({"manifest": source, "files": content}),
         )?);
+        progress(observer, "decoding", 0, 0)?;
         Ok(Self {
             manifest,
             records: records_source.records,
@@ -348,24 +378,30 @@ impl Package {
         entries: usize,
         total_bytes: u64,
         limits: &PackageLimits,
+        observer: Option<&ImportObserver<'_>>,
     ) -> Result<Self> {
         let source: Value = read_json(
             path,
             RECORDS_BYTES
                 .min(limits.single_bytes)
                 .min(limits.total_bytes),
+            entries_by_name.get("package.json"),
+            observer,
         )?;
         entries_by_name.remove("package.json");
         let content = entries_by_name
             .iter()
             .map(|(path, file)| (path, &file.hash, file.size))
             .collect::<Vec<_>>();
+        progress(observer, "decoding", 0, 0)?;
         let fingerprint = digest(&serde_json::to_vec(&(&source, &content))?);
+        progress(observer, "decoding", 0, 0)?;
         let JsonPackage { manifest, records } = serde_json::from_value(source)
             .map_err(|error| format_error(format!("单文件数据包：{error}")))?;
+        progress(observer, "decoding", 0, 0)?;
         validate_manifest(&manifest)?;
-        validate_records(&manifest, &records, limits)?;
-        validate_files(&manifest, &records, &entries_by_name, true)?;
+        validate_records_observed(&manifest, &records, limits, observer)?;
+        validate_files(&manifest, &records, &entries_by_name, true, observer)?;
         Ok(Self {
             manifest,
             records,
@@ -504,22 +540,81 @@ pub(crate) fn format_error(message: impl Into<String>) -> Error {
     Error::new("INVALID_PACKAGE", message)
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
+fn byte_progress(
+    observer: Option<&ImportObserver<'_>>,
+    stage: &'static str,
+    processed: u64,
+    total: u64,
+) -> Result<()> {
+    progress(
+        observer,
+        stage,
+        usize::try_from(processed).unwrap_or(usize::MAX),
+        usize::try_from(total).unwrap_or(usize::MAX),
+    )
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    limit: u64,
+    expected: Option<&PackageFile>,
+    observer: Option<&ImportObserver<'_>>,
+) -> Result<T> {
+    use sha2::{Digest, Sha256};
     let input = File::open(path)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    check_decoded_size(&name, input.metadata()?.len(), limit)?;
+    let size = input.metadata()?.len();
+    check_decoded_size(&name, size, limit)?;
     let mut stream = BufReader::new(input).take(limit.saturating_add(1));
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes)?;
+    let mut buffer = vec![0; 128 * 1024];
+    let mut hasher = expected.map(|_| Sha256::new());
+    byte_progress(observer, "reading_json", 0, size)?;
+    loop {
+        let read = match stream.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                byte_progress(
+                    observer,
+                    "reading_json",
+                    (bytes.len() as u64).min(size),
+                    size,
+                )?;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+        if let Some(hasher) = &mut hasher {
+            hasher.update(&buffer[..read]);
+        }
+        byte_progress(
+            observer,
+            "reading_json",
+            (bytes.len() as u64).min(size),
+            size,
+        )?;
+    }
     check_decoded_size(&name, bytes.len() as u64, limit)?;
-    serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)).map_err(
-        |error| {
-            format_error(format!(
-                "{}：{error}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ))
-        },
-    )
+    let actual_hash = hasher.map(|hasher| format!("{:x}", hasher.finalize()));
+    if bytes.len() as u64 != size
+        || expected.is_some_and(|file| {
+            file.size != bytes.len() as u64 || Some(&file.hash) != actual_hash.as_ref()
+        })
+    {
+        return Err(Error::new(
+            "PACKAGE_CHANGED",
+            "数据包文件在校验后发生变化，请重新选择",
+        ));
+    }
+    progress(observer, "decoding", 0, 0)?;
+    let value = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+        .map_err(|error| format_error(format!("{}：{error}", name)))?;
+    progress(observer, "decoding", 0, 0)?;
+    Ok(value)
 }
 
 fn validate_manifest(manifest: &ExchangeManifest) -> Result<()> {
@@ -560,6 +655,15 @@ fn validate_records(
     records: &[ExchangeRecord],
     limits: &PackageLimits,
 ) -> Result<()> {
+    validate_records_observed(manifest, records, limits, None)
+}
+
+fn validate_records_observed(
+    manifest: &ExchangeManifest,
+    records: &[ExchangeRecord],
+    limits: &PackageLimits,
+    observer: Option<&ImportObserver<'_>>,
+) -> Result<()> {
     if records.len() > limits.records {
         return Err(Error::new("PACKAGE_LIMIT_EXCEEDED", "数据包记录数超出限额"));
     }
@@ -567,7 +671,10 @@ fn validate_records(
     let mut entities = HashSet::new();
     let mut template_ids = HashSet::new();
     let mut template_versions = HashSet::new();
-    for record in records {
+    let total = records.len();
+    progress(observer, "validating_records", 0, total)?;
+    for (processed, record) in records.iter().enumerate() {
+        progress(observer, "validating_records", processed, total)?;
         let key = &record.record_key;
         if key.is_empty()
             || key.len() > 160
@@ -648,6 +755,7 @@ fn validate_records(
             }
         }
     }
+    progress(observer, "validating_records", total, total)?;
     Ok(())
 }
 
@@ -656,10 +764,15 @@ fn validate_files(
     records: &[ExchangeRecord],
     files: &BTreeMap<String, PackageFile>,
     embedded: bool,
+    observer: Option<&ImportObserver<'_>>,
 ) -> Result<()> {
     let mut declared = HashSet::new();
+    let declared_count = manifest.files.as_ref().map_or(0, Vec::len);
+    let total = declared_count.saturating_add(records.len());
+    progress(observer, "validating_files", 0, total)?;
     if let Some(list) = &manifest.files {
-        for file in list {
+        for (processed, file) in list.iter().enumerate() {
+            progress(observer, "validating_files", processed, total)?;
             if matches!(file.path.as_str(), "manifest.json" | "package.json")
                 || !declared.insert(file.path.as_str())
             {
@@ -693,7 +806,13 @@ fn validate_files(
     if manifest.source.kind == "export" && expected_entries != files.len() {
         return Err(format_error("正式快照需在清单中列出所有实际文件"));
     }
-    for record in records {
+    for (processed, record) in records.iter().enumerate() {
+        progress(
+            observer,
+            "validating_files",
+            declared_count + processed,
+            total,
+        )?;
         for key in ["body_file", "asset_file"] {
             let Some(name) = record.fields.get(key) else {
                 continue;
@@ -715,6 +834,7 @@ fn validate_files(
             }
         }
     }
+    progress(observer, "validating_files", total, total)?;
     Ok(())
 }
 
@@ -761,11 +881,15 @@ pub(crate) fn path_key(relative: &str) -> Result<String> {
 fn list_files(
     root: &Path,
     limits: &PackageLimits,
+    observer: Option<&ImportObserver<'_>>,
 ) -> Result<(BTreeMap<String, PackageFile>, usize, u64)> {
     let mut files = BTreeMap::new();
     let mut paths = HashSet::new();
     let mut total = 0;
+    let mut completed = 0;
+    progress(observer, "checking_files", completed, 0)?;
     for entry in WalkDir::new(root).min_depth(1).follow_links(false) {
+        progress(observer, "checking_files", completed, 0)?;
         let entry = entry.map_err(|error| Error::new("IO_ERROR", error.to_string()))?;
         let path = entry.path();
         let metadata = fs::symlink_metadata(path)?;
@@ -789,7 +913,11 @@ fn list_files(
         };
         count_limit(size, paths.len() as u64, &mut total, limits)?;
         if metadata.is_file() {
-            let (hash, actual) = file_digest(path)?;
+            let (hash, actual) = if observer.is_some() {
+                observed_file_digest(path, observer, completed)?
+            } else {
+                file_digest(path)?
+            };
             if size != actual {
                 return Err(Error::new(
                     "PACKAGE_CHANGED",
@@ -798,16 +926,54 @@ fn list_files(
             }
             files.insert(name, PackageFile { hash, size });
         }
+        completed += 1;
     }
+    progress(observer, "checking_files", completed, 0)?;
     Ok((files, paths.len(), total))
 }
 
+fn observed_file_digest(
+    path: &Path,
+    observer: Option<&ImportObserver<'_>>,
+    completed: usize,
+) -> Result<(String, u64)> {
+    use sha2::{Digest, Sha256};
+    let mut input = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        progress(observer, "checking_files", completed, 0)?;
+        let read = match input.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        hash.update(&buffer[..read]);
+    }
+    Ok((format!("{:x}", hash.finalize()), size))
+}
+
 pub(crate) fn checked_zip(zip: &Path, limits: &PackageLimits) -> Result<(ZipArchive<File>, u64)> {
+    checked_zip_observed(zip, limits, None)
+}
+
+fn checked_zip_observed(
+    zip: &Path,
+    limits: &PackageLimits,
+    observer: Option<&ImportObserver<'_>>,
+) -> Result<(ZipArchive<File>, u64)> {
     let mut archive = ZipArchive::new(File::open(zip)?)
         .map_err(|error| format_error(format!("不能读取 ZIP：{error}")))?;
     let mut names = HashSet::new();
     let mut total = 0;
+    progress(observer, "zip_entries", 0, archive.len())?;
     for index in 0..archive.len() {
+        progress(observer, "zip_entries", index, archive.len())?;
         let entry = archive
             .by_index(index)
             .map_err(|error| format_error(format!("ZIP 条目不能读取：{error}")))?;
@@ -840,13 +1006,27 @@ pub(crate) fn checked_zip(zip: &Path, limits: &PackageLimits) -> Result<(ZipArch
             ));
         }
     }
+    progress(observer, "zip_entries", archive.len(), archive.len())?;
     Ok((archive, total))
 }
 
 pub(crate) fn unpack_zip(zip: &Path, root: &Path, limits: &PackageLimits) -> Result<()> {
-    let (mut archive, total) = checked_zip(zip, limits)?;
+    unpack_zip_observed(zip, root, limits, None)
+}
+
+fn unpack_zip_observed(
+    zip: &Path,
+    root: &Path,
+    limits: &PackageLimits,
+    observer: Option<&ImportObserver<'_>>,
+) -> Result<()> {
+    let (mut archive, total) = checked_zip_observed(zip, limits, observer)?;
     available_space(root, total)?;
+    let mut completed = 0u64;
+    let mut buffer = vec![0; 128 * 1024];
+    byte_progress(observer, "unpacking", completed, total)?;
     for index in 0..archive.len() {
+        byte_progress(observer, "unpacking", completed, total)?;
         let entry = archive
             .by_index(index)
             .map_err(|error| format_error(format!("ZIP 条目不能读取：{error}")))?;
@@ -870,11 +1050,38 @@ pub(crate) fn unpack_zip(zip: &Path, root: &Path, limits: &PackageLimits) -> Res
             .create_new(true)
             .open(destination)?;
         let size = entry.size();
-        let copied = io::copy(&mut entry.take(size.saturating_add(1)), &mut output)?;
+        let mut reader = entry.take(size.saturating_add(1));
+        let copied = if observer.is_none() {
+            io::copy(&mut reader, &mut output)?
+        } else {
+            let mut copied = 0u64;
+            loop {
+                let read = match reader.read(&mut buffer) {
+                    Ok(read) => read,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        byte_progress(observer, "unpacking", completed + copied, total)?;
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                if read == 0 {
+                    break;
+                }
+                copied += read as u64;
+                if copied > size {
+                    return Err(format_error("ZIP 实际解压字节数与条目不符"));
+                }
+                output.write_all(&buffer[..read])?;
+                byte_progress(observer, "unpacking", completed + copied, total)?;
+            }
+            copied
+        };
         if copied != size {
             return Err(format_error("ZIP 实际解压字节数与条目不符"));
         }
+        completed += copied;
     }
+    byte_progress(observer, "unpacking", completed, total)?;
     Ok(())
 }
 

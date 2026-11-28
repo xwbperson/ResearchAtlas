@@ -33,7 +33,7 @@ pub struct ImportProgress {
 
 pub type ImportObserver<'a> = dyn Fn(ImportProgress) -> Result<()> + 'a;
 
-fn progress(
+pub(crate) fn progress(
     observer: Option<&ImportObserver<'_>>,
     stage: &'static str,
     processed: usize,
@@ -132,13 +132,22 @@ struct ImportReport {
 
 impl Workspace {
     pub fn inspect_package(&self, path: &Path, limits: &PackageLimits) -> Result<Value> {
-        let package = Package::load(self, path, limits)?;
-        Ok(json!({
-            "manifest": package.manifest, "fingerprint": package.fingerprint,
-            "entries": package.entries, "total_bytes": package.total_bytes,
-            "only_create": package.only_create(), "contains_update": package.has_update(),
-            "supports_topic_import": package.topic_import_roots().is_some(),
-            "records": package.records.iter().map(|record| json!({
+        self.inspect_package_observed(path, limits, None)
+    }
+
+    pub(crate) fn inspect_package_observed(
+        &self,
+        path: &Path,
+        limits: &PackageLimits,
+        observer: Option<&ImportObserver<'_>>,
+    ) -> Result<Value> {
+        progress(observer, "loading", 0, 0)?;
+        let package = Package::load_observed(self, path, limits, observer)?;
+        progress(observer, "preparing", 0, 0)?;
+        let total = package.records.len();
+        let records = package.records.iter().enumerate().map(|(processed, record)| {
+            progress(observer, "inspecting_records", processed, total)?;
+            Ok(json!({
                 "key": record.record_key, "kind": record.kind, "operation": record.op, "id": record.id,
                 "title": record.fields.get("title").or_else(|| record.fields.get("display_name")),
                 "role": record.fields.get("role"),
@@ -146,8 +155,18 @@ impl Workspace {
                 "current_evaluation_state": match record.fields.get("current_evaluation") {
                     None => "omitted", Some(Value::Null) => "clear", Some(_) => "selected",
                 },
-            })).collect::<Vec<_>>()
-        }))
+            }))
+        }).collect::<Result<Vec<_>>>()?;
+        progress(observer, "inspecting_records", total, total)?;
+        let details = json!({
+            "manifest": package.manifest, "fingerprint": package.fingerprint,
+            "entries": package.entries, "total_bytes": package.total_bytes,
+            "only_create": package.only_create(), "contains_update": package.has_update(),
+            "supports_topic_import": package.topic_import_roots().is_some(),
+            "records": records
+        });
+        progress(observer, "finishing", 0, 0)?;
+        Ok(details)
     }
 
     pub fn preview_import(&self, request: ImportRequest) -> Result<Value> {
@@ -160,7 +179,7 @@ impl Workspace {
         observer: Option<&ImportObserver<'_>>,
     ) -> Result<Value> {
         progress(observer, "loading", 0, 0)?;
-        let package = Package::load(self, &request.path, &request.limits)?;
+        let package = Package::load_observed(self, &request.path, &request.limits, observer)?;
         progress(observer, "preparing", 0, 0)?;
         self.preview_import_inner(package, request, None, observer)
     }
@@ -243,7 +262,7 @@ impl Workspace {
         observer: Option<&ImportObserver<'_>>,
     ) -> Result<Value> {
         progress(observer, "loading", 0, 0)?;
-        let package = Package::load(self, &request.path, &request.limits)?;
+        let package = Package::load_observed(self, &request.path, &request.limits, observer)?;
         progress(observer, "preparing", 0, 0)?;
         self.apply_loaded_import_observed(operation, package, request, confirmed_plan, observer)
     }

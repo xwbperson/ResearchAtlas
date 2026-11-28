@@ -127,7 +127,7 @@ fn dispatch_inner(
                 .map(|value| decode(value.clone()))
                 .transpose()?
                 .unwrap_or_default();
-            workspace.inspect_package(std::path::Path::new(path), &limits)
+            workspace.inspect_package_observed(std::path::Path::new(path), &limits, observer)
         }
         ("import", "preview") => {
             let mut fields = payload.as_object().expect("checked payload").clone();

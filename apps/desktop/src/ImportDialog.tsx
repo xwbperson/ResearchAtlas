@@ -22,6 +22,13 @@ type PackageDetails = {
 type Preview = { plan: string; report: ImportReport; entries:number;bytes:number;package_id:string;workspace_revision:number };
 type TemplateMapping = {id: string; version: number};
 type TemplateConflict = {key:string;title:string;version:number;equivalents:(TemplateMapping&{title:string})[]};
+function byteCount(value: number) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let scaled = value;
+  let unit = 0;
+  while (scaled >= 1024 && unit < units.length - 1) { scaled /= 1024; unit++; }
+  return `${scaled.toLocaleString(undefined, {maximumFractionDigits: unit ? 1 : 0})} ${units[unit]}`;
+}
 function mountRole(details: PackageDetails, roots = details.manifest.roots): "direction" | "branch" | null {
   const {package_type} = details.manifest;
   if (package_type === "topic") return "direction";
@@ -140,7 +147,30 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const lastDecisionPage=Math.max(0,Math.ceil(decisionRows.length/25)-1);
   const decisionIndex=Math.min(decisionPage,lastDecisionPage);
 
+  async function withImportJob<T>(work: (job: string) => Promise<T>): Promise<T> {
+    setProgress(null); setCancelNote(""); setCancelRequested(false);
+    const job = crypto.randomUUID();
+    let registered = false;
+    let stop: (() => void) | undefined;
+    try {
+      stop = await listen<ImportProgressEvent>("researchatlas-import-progress", event => {
+        if (activeJob.current === job && event.payload.token === token && event.payload.job === job) setProgress(event.payload);
+      });
+      await beginImportJob(token, job);
+      registered = true; activeJob.current = job; setImportJob(job);
+      return await work(job);
+    } finally {
+      if (activeJob.current === job) activeJob.current = null;
+      setImportJob(null);
+      stop?.();
+      if (registered) await endImportJob(token, job).catch(() => {});
+      setProgress(null); setCancelNote(""); setCancelPending(false); setCancelRequested(false);
+    }
+  }
+
   async function choose(directory?: boolean) {
+    if (busy || submitting.current) return;
+    submitting.current = true;
     setBusy("正在读取数据包");
     setFailure(""); setNotice("");
     try {
@@ -155,7 +185,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setDecisionSearch("");setDecisionPage(0);
       setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);setExternalQuery("");
       setReferenceChoices({}); setReferenceConflicts([]);
-      const result = await request<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits });
+      const result = await withImportJob(job => importRequest<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits }, job));
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
       }
@@ -168,9 +198,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         catch (error) { setTaskError(errorText(error)); }
       }
     } catch (error) {
-      setFailure(errorText(error));
+      if (errorCode(error) === "IMPORT_CANCELLED") setNotice("已取消读取数据包。");
+      else setFailure(errorText(error));
     } finally {
       setBusy("");
+      submitting.current = false;
     }
   }
 
@@ -178,65 +210,59 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     if (!source || !details || busy || submitting.current) return;
     submitting.current = true;
     setBusy(write ? "正在校验并导入" : "正在核对数据差异");
-    setFailure(""); setNotice(""); setProgress(null); setCancelNote(""); setCancelRequested(false);
-    const job = crypto.randomUUID();
-    let registered = false;
-    let stop: (() => void) | undefined;
+    setFailure(""); setNotice("");
     try {
-      stop = await listen<ImportProgressEvent>("researchatlas-import-progress", event => {
-        if (event.payload.token === token && event.payload.job === job) setProgress(event.payload);
+      await withImportJob(async job => {
+        const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
+        if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
+        const options = {
+          ticket: source.ticket,
+          intent: portable ? "portable-create" : null,
+          topics_only: Boolean(topicTarget),
+          target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null),
+          mount_at_root: !returning && mountAtRoot,
+          external_map: links,
+          selected_roots: selectedRoots.length ? selectedRoots : null,
+          adopt_content_template: !returning && adoptTemplate,
+          adopt_current_evaluation: !returning && adoptEvaluation,
+          skip_records: skip,
+          rename: returning ? {} : Object.fromEntries(Object.entries(rename).filter(([, title]) => title.trim())),
+          reference_choices: referenceChoices,
+          snapshot_fields: returning ? {} : merge,
+          template_map: returning ? {} : templateMap,
+          copy_templates: returning ? [] : copyTemplates,
+          allow_personal_updates: returning ? [] : personal,
+          limits,
+        };
+        const pending = (write && ready) || {
+          plan: await importRequest<Preview>(token, "import preview", options, job),
+          options,
+          operation: crypto.randomUUID(),
+        };
+        setMissing(null);
+        setTemplateConflict(null); setPersonalConflict(null);
+        setReferenceConflicts([]);
+        if (!write) {
+          setReady(pending);
+          setDecisions(pending.plan.report.records.filter(record => record.selectable_fields.length > 0 ||
+            (record.action === "reuse" && details.only_create)));
+          return;
+        }
+        let result: ImportResult;
+        try {
+          result = await importRequest<ImportResult>(token, "import apply", {
+            ...pending.options, plan: pending.plan.plan, operation_id: pending.operation,
+          }, job);
+        } catch (error) {
+          if (errorCode(error) === "IMPORT_CANCELLED") throw error;
+          const committed = await request<ImportResult|null>(token, "import status", {
+            operation_id: pending.operation,
+          }).catch(()=>null);
+          if (!committed) throw error;
+          result = committed;
+        }
+        setSummary(result); setReady(null); onChanged();
       });
-      await beginImportJob(token, job);
-      registered = true; activeJob.current = job; setImportJob(job);
-      const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
-      if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
-      const options = {
-        ticket: source.ticket,
-        intent: portable ? "portable-create" : null,
-        topics_only: Boolean(topicTarget),
-        target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null),
-        mount_at_root: !returning && mountAtRoot,
-        external_map: links,
-        selected_roots: selectedRoots.length ? selectedRoots : null,
-        adopt_content_template: !returning && adoptTemplate,
-        adopt_current_evaluation: !returning && adoptEvaluation,
-        skip_records: skip,
-        rename: returning ? {} : Object.fromEntries(Object.entries(rename).filter(([, title]) => title.trim())),
-        reference_choices: referenceChoices,
-        snapshot_fields: returning ? {} : merge,
-        template_map: returning ? {} : templateMap,
-        copy_templates: returning ? [] : copyTemplates,
-        allow_personal_updates: returning ? [] : personal,
-        limits,
-      };
-      const pending = (write && ready) || {
-        plan: await importRequest<Preview>(token, "import preview", options, job),
-        options,
-        operation: crypto.randomUUID(),
-      };
-      setMissing(null);
-      setTemplateConflict(null); setPersonalConflict(null);
-      setReferenceConflicts([]);
-      if (!write) {
-        setReady(pending);
-        setDecisions(pending.plan.report.records.filter(record => record.selectable_fields.length > 0 ||
-          (record.action === "reuse" && details.only_create)));
-        return;
-      }
-      let result: ImportResult;
-      try {
-        result = await importRequest<ImportResult>(token, "import apply", {
-          ...pending.options, plan: pending.plan.plan, operation_id: pending.operation,
-        }, job);
-      } catch (error) {
-        if (errorCode(error) === "IMPORT_CANCELLED") throw error;
-        const committed = await request<ImportResult|null>(token, "import status", {
-          operation_id: pending.operation,
-        }).catch(()=>null);
-        if (!committed) throw error;
-        result = committed;
-      }
-      setSummary(result); setReady(null); onChanged();
     } catch (error) {
       if (errorCode(error) === "IMPORT_CANCELLED") setNotice("本次操作已取消，没有提交变更。");
       else setFailure(errorText(error));
@@ -263,10 +289,6 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         }
       }
     } finally {
-      if (registered) await endImportJob(token, job).catch(() => {});
-      stop?.();
-      if (activeJob.current === job) activeJob.current = null;
-      setImportJob(null); setProgress(null); setCancelNote(""); setCancelPending(false); setCancelRequested(false);
       setBusy("");
       submitting.current = false;
     }
@@ -295,12 +317,22 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
 
   const progressText = progress && (() => {
     const action = progress.mode === "preview" ? "核对" : "导入";
+    const count = `${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}`;
+    const bytes = `${byteCount(progress.processed)} / ${byteCount(progress.total)}`;
     switch (progress.stage) {
       case "loading": return "正在读取并校验数据包";
-      case "preparing": return `正在准备${action}范围`;
-      case "records": return `正在${action}记录 · ${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}`;
-      case "finishing": return `正在整理${action}结果`;
-      case "history": return `正在${progress.mode === "preview" ? "核对" : "记录"}变更与索引 · ${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}`;
+      case "zip_entries": return `正在检查压缩包条目 · ${count}`;
+      case "unpacking": return `正在解压数据包 · ${bytes}`;
+      case "checking_files": return `正在校验文件 · 已处理 ${progress.processed.toLocaleString()} 项`;
+      case "reading_json": return `正在读取数据文件 · ${bytes}`;
+      case "decoding": return "正在解析数据包";
+      case "validating_records": return `正在检查数据记录 · ${count}`;
+      case "validating_files": return `正在核对文件引用 · ${count}`;
+      case "inspecting_records": return `正在整理数据包信息 · ${count}`;
+      case "preparing": return progress.mode === "inspect" ? "正在整理数据包信息" : `正在准备${action}范围`;
+      case "records": return `正在${action}记录 · ${count}`;
+      case "finishing": return progress.mode === "inspect" ? "正在整理数据包信息" : `正在整理${action}结果`;
+      case "history": return `正在${progress.mode === "preview" ? "核对" : "记录"}变更与索引 · ${count}`;
       case "committing": return "正在提交事务，请等待结果";
     }
   })();
@@ -487,7 +519,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     {notice && <p role="status" className="quiet-note">{notice}</p>}
     {busy && <div role="status" className="quiet-note import-progress">
       <p>{progressText || busy}</p>
-      {(progress?.stage === "records" || progress?.stage === "history") && progress.total > 0 && <progress max={progress.total} value={progress.processed} aria-label="当前阶段进度"/>}
+      {progress && progress.total > 0 && <progress max={progress.total} value={progress.processed} aria-label="当前阶段进度"/>}
       {cancelNote && <p>{cancelNote}</p>}
     </div>}
     {shown && <section className="import-preview" aria-label="导入影响">
@@ -501,7 +533,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     </section>}
     <div className="modal-actions">
       {importJob && <Button onClick={() => void cancelImport()} disabled={cancelPending || cancelRequested || progress?.cancellable === false}>
-        {cancelRequested ? "正在取消" : busy === "正在核对数据差异" ? "取消核对" : "取消导入"}
+        {cancelRequested ? "正在取消" : busy === "正在读取数据包" ? "取消读取" : busy === "正在核对数据差异" ? "取消核对" : "取消导入"}
       </Button>}
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
       {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>撤销导入</Button>}

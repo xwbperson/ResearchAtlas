@@ -105,6 +105,98 @@ fn observed_import_reports_progress_and_cancels_before_committing() {
 }
 
 #[test]
+fn package_reading_can_be_cancelled_without_leaving_staged_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "读取进度").unwrap();
+    let archive = temp.path().join("topic.zip");
+    let mut zip = ZipWriter::new(fs::File::create(&archive).unwrap());
+    zip.start_file("package.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&serde_json::to_vec(&example()).unwrap())
+        .unwrap();
+    zip.finish().unwrap();
+    let cache = workspace.root().join(".workspace/cache");
+    let before = fs::read_dir(&cache).unwrap().count();
+    let observer = |event: research_core::ImportProgress| {
+        if event.stage == "unpacking" && event.processed > 0 {
+            return Err(Error::new("IMPORT_CANCELLED", "cancelled by user"));
+        }
+        Ok(())
+    };
+    let error = dispatch_with_import_observer(
+        &workspace,
+        "import inspect",
+        json!({"path":archive}),
+        &observer,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "IMPORT_CANCELLED");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), before);
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+
+    let directory = temp.path().join("directory");
+    fs::create_dir(&directory).unwrap();
+    let mut large = example();
+    large["records"][0]["fields"]["summary"] = json!("x".repeat(300_000));
+    fs::write(
+        directory.join("package.json"),
+        serde_json::to_vec(&large).unwrap(),
+    )
+    .unwrap();
+    let checkpoints = std::sync::atomic::AtomicUsize::new(0);
+    let observer = |event: research_core::ImportProgress| {
+        if event.stage == "checking_files"
+            && checkpoints.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3
+        {
+            return Err(Error::new("IMPORT_CANCELLED", "cancelled by user"));
+        }
+        Ok(())
+    };
+    let error = dispatch_with_import_observer(
+        &workspace,
+        "import inspect",
+        json!({"path":directory}),
+        &observer,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "IMPORT_CANCELLED");
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+}
+
+#[test]
+fn a_directory_package_changed_after_hashing_is_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "读取一致性").unwrap();
+    let directory = temp.path().join("directory");
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("package.json");
+    let mut source = example();
+    source["manifest"]["title"] = json!("原始标题");
+    fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+    source["manifest"]["title"] = json!("修改标题");
+    let replacement = serde_json::to_vec(&source).unwrap();
+    let changed = std::sync::atomic::AtomicBool::new(false);
+    let observer = |event: research_core::ImportProgress| {
+        if event.stage == "reading_json"
+            && event.processed == 0
+            && !changed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            fs::write(&path, &replacement).unwrap();
+        }
+        Ok(())
+    };
+    let error = dispatch_with_import_observer(
+        &workspace,
+        "import inspect",
+        json!({"path":directory}),
+        &observer,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "PACKAGE_CHANGED");
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+}
+
+#[test]
 fn json_and_zip_import_topics_and_reuse_a_reference_with_its_pdf() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("科研"), "导入验收").unwrap();

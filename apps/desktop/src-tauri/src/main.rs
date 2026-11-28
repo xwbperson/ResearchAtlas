@@ -852,7 +852,10 @@ async fn research_request(
         ));
     }
     let running = if let Some(id) = progress_id {
-        if !matches!(command.as_str(), "import preview" | "import apply") {
+        if !matches!(
+            command.as_str(),
+            "import inspect" | "import preview" | "import apply"
+        ) {
             return Err(Error::new("INVALID_INPUT", "此命令不支持导入进度"));
         }
         let job = state.import_job(token, id)?;
@@ -879,7 +882,9 @@ async fn research_request(
                 {
                     *previous = (Some(progress.stage), now);
                     let _ = app.emit("researchatlas-import-progress", serde_json::json!({
-                        "token":token,"job":job_id,"mode":if command == "import preview" {"preview"} else {"apply"},
+                        "token":token,"job":job_id,"mode":match command.as_str() {
+                            "import inspect" => "inspect", "import preview" => "preview", _ => "apply"
+                        },
                         "stage":progress.stage,"processed":progress.processed,"total":progress.total,
                         "cancellable":progress.stage != "committing",
                     }));

@@ -135,8 +135,9 @@ export function request<T>(token: string, command: string, payload: Record<strin
   return invoke<T>("research_request", { token, command, payload });
 }
 export interface ImportProgressEvent {
-  token: string; job: string; mode: "preview" | "apply";
-  stage: "loading" | "preparing" | "records" | "finishing" | "history" | "committing";
+  token: string; job: string; mode: "inspect" | "preview" | "apply";
+  stage: "loading" | "zip_entries" | "unpacking" | "checking_files" | "reading_json" | "decoding" |
+    "validating_records" | "validating_files" | "inspecting_records" | "preparing" | "records" | "finishing" | "history" | "committing";
   processed: number; total: number; cancellable: boolean;
 }
 export function beginImportJob(token: string, job: string) {
@@ -148,7 +149,7 @@ export function cancelImportJob(token: string, job: string) {
 export function endImportJob(token: string, job: string) {
   return invoke<void>("end_import_job", {token, job});
 }
-export function importRequest<T>(token: string, command: "import preview" | "import apply", payload: Record<string, unknown>, progressId: string) {
+export function importRequest<T>(token: string, command: "import inspect" | "import preview" | "import apply", payload: Record<string, unknown>, progressId: string) {
   return invoke<T>("research_request", {token, command, payload, progressId});
 }
 export function pickWorkspace(name?: string) {
