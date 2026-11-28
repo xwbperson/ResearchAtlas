@@ -19,6 +19,10 @@ import { MaterialPicker, type MaterialKind } from "./MaterialPicker";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 export type CreateKind = "branch" | "direction" | "topic";
+type CreateTarget = { kind: CreateKind; parent?: Item };
+const CREATE_LABELS: Record<CreateKind, string> = {
+  branch: "普通分类", direction: "选题方向", topic: "具体选题",
+};
 type DetailTab = "overview" | "content" | "children" | "resources" | "evaluation" | "attachments";
 
 const TAB_NAMES: Record<DetailTab, string> = {
@@ -42,7 +46,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   onChanged: () => void;
   onError: (error: unknown) => void;
 }) {
-  const [create, setCreate] = useState<{ kind: CreateKind; parent: Item | null } | null>(null);
+  const [create, setCreate] = useState<CreateTarget | "general" | null>(null);
   const [pendingMove,setPendingMove]=useState<{items:Item[];destination?:TreeDestination}|null>(null);
   const [pendingRename,setPendingRename]=useState<Item|null>(null);
   const [pendingManagement,setPendingManagement]=useState<Item|null>(null);
@@ -66,7 +70,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       onRename={item=>void afterDraft(async()=>{setPendingRename(await request<Item>(token,"record get",{id:item.id}));})}
       onManage={item=>void afterDraft(()=>setPendingManagement(item))}
       onExport={openExport}
-      onCreate={() => setCreate({ kind: "branch", parent: null })} />
+      onCreate={() => setCreate("general")} />
     <div className="tree-separator" role="separator" aria-label="分类树宽度" aria-orientation="vertical" tabIndex={0}
       aria-valuemin={170} aria-valuemax={470} aria-valuenow={width??(window.innerWidth<=1150?193:240)}
       {...separator}/>
@@ -79,11 +83,11 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
         onMove={items=>void afterDraft(()=>setPendingMove({items}))}
         onCreate={(kind) => setCreate({ kind, parent: active })} />
         : <Empty icon={Compass} title="选择一个分类、方向或选题"
-          action={<Button variant="primary" icon={Plus} onClick={() => setCreate({ kind: "branch", parent: null })}>新建分类</Button>}>
+          action={<Button variant="primary" icon={Plus} onClick={() => setCreate({ kind: "branch" })}>新建分类</Button>}>
           可以从宽泛的科研领域开始，再逐层细分到可调研的方向。
         </Empty>}
     </section>
-    {create && <CreateForm token={token} initial={create.kind} parent={create.parent} tree={tree}
+    {create && <CreateForm token={token} target={create === "general" ? undefined : create} tree={tree}
       onCancel={() => setCreate(null)} onCreated={item => {
         setCreate(null); onChanged(); onSelect(item);
       }} />}
@@ -508,23 +512,28 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
   </div>;
 }
 
-export function CreateForm({ token, initial, parent, tree, onCancel, onCreated }: {
-  token: string; initial: CreateKind; parent: Item | null; tree: TreeEntry[]; onCancel: () => void; onCreated: (item: Item) => void;
+export function CreateForm({ token, target, tree, onCancel, onCreated }: {
+  token: string; target?: CreateTarget; tree: TreeEntry[]; onCancel: () => void; onCreated: (item: Item) => void;
 }) {
-  const [kind, setKind] = useState(initial);
-  const [parentId, setParentId] = useState(parent?.id ?? "");
+  const [selectedKind, setSelectedKind] = useState<CreateKind>("branch");
+  const [parentId, setParentId] = useState("");
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const candidates = tree.filter(({ record }) => record.kind === "category" && record.fields.role === (kind === "topic" ? "direction" : "branch"));
-  const chosen = candidates.some(({ record }) => record.id === parentId) ? parentId : "";
+  const kind = target?.kind ?? selectedKind;
+  const fixedParent = target?.parent;
+  const candidates = tree.filter(({ record }) => !record.deleted_at && record.kind === "category" &&
+    record.fields.role === (kind === "topic" ? "direction" : "branch"));
+  const chosen = candidates.find(({ record }) => record.id === (fixedParent?.id ?? parentId))?.record;
+  const parentLabel = kind === "topic" ? "主方向" : "上级分类";
+  const canCreate = Boolean(!busy && title.trim() && (chosen || (!fixedParent && kind !== "topic")));
   async function create() {
-    if(busy||!title.trim()||kind==="topic"&&!chosen)return;
+    if (!canCreate) return;
     setBusy(true); setError("");
     try {
       const group = kind === "topic" ? "topic" : "category";
-      const fields = kind === "topic" ? { title, direction_id: chosen }
-        : { title, role: kind, parent_id: chosen || null };
+      const fields = kind === "topic" ? { title, direction_id: chosen?.id }
+        : { title, role: kind, parent_id: chosen?.id ?? null };
       const result = await request<BatchResult>(token, group + " create", { fields });
       const item = result.data.results[0];
       if (!item) throw new Error("创建结果缺少对象");
@@ -535,22 +544,24 @@ export function CreateForm({ token, initial, parent, tree, onCancel, onCreated }
       setBusy(false);
     }
   }
-  return <Modal title="新建科研对象" onClose={()=>{if(!busy)onCancel();}}>
+  return <Modal title={target ? "新建" + CREATE_LABELS[kind] : "新建科研对象"} onClose={()=>{if(!busy)onCancel();}}>
     <form onSubmit={event => { event.preventDefault(); void create(); }}>
-      <label>类型<select value={kind} onChange={event => setKind(event.target.value as CreateKind)}>
-        <option value="branch">普通分类</option><option value="direction">选题方向</option><option value="topic">具体选题</option>
-      </select></label>
-      {kind==="topic"&&!candidates.length&&<p className="muted">请先创建一个选题方向。</p>}
-      <label>名称<input required value={title} onChange={event => setTitle(event.target.value)} autoFocus /></label>
-      <label>{kind === "topic" ? "主方向" : "上级分类"}<select required={kind === "topic"} value={chosen} onChange={event => setParentId(event.target.value)}>
+      {!target && <label>类型<select value={kind} disabled={busy} onChange={event => setSelectedKind(event.target.value as CreateKind)}>
+        {Object.entries(CREATE_LABELS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      </select></label>}
+      {!fixedParent && kind==="topic" && !candidates.length && <p className="muted">请先创建一个选题方向。</p>}
+      <label>名称<input required value={title} disabled={busy} onChange={event => setTitle(event.target.value)} autoFocus /></label>
+      {fixedParent ? <label>{parentLabel}<input value={label(chosen ?? fixedParent)} readOnly /></label>
+      : <label>{parentLabel}<select required={kind === "topic"} disabled={busy} value={chosen?.id ?? ""} onChange={event => setParentId(event.target.value)}>
         <option value="">{kind === "topic" ? "请选择方向" : "工作区根目录"}</option>
         {candidates.map(({ record, depth }) => <option key={record.id} value={record.id}>
           {"　".repeat(Math.min(depth, 8))}{label(record)}
         </option>)}
-      </select></label>
+      </select></label>}
+      {fixedParent && !chosen && <p className="form-error" role="alert">当前{parentLabel}已不可用，请重新打开新建窗口。</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions"><Button onClick={onCancel} disabled={busy}>取消</Button>
-        <Button variant="primary" type="submit" disabled={busy||!title.trim()||kind==="topic"&&!chosen}>创建</Button></div>
+        <Button variant="primary" type="submit" disabled={!canCreate}>创建</Button></div>
     </form>
   </Modal>;
 }

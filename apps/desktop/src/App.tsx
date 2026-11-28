@@ -332,7 +332,7 @@ export function App() {
     {create && <CreateWorkspace busy={opening} onClose={() => setCreate(false)} onCreate={name => void changeWorkspace(name)} />}
     {restore && <RestoreWorkspace onClose={()=>setRestore(false)} onRestore={recover}/>}
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={name => void createIndependentCopy(name)} />}
-    {workspace&&homeCreate&&<CreateForm token={workspace.token} initial={homeCreate} parent={null} tree={visibleResearchTree(tree)}
+    {workspace&&homeCreate&&<CreateForm token={workspace.token} target={{kind:homeCreate}} tree={visibleResearchTree(tree)}
       onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>}
     {search && workspace && <GlobalSearch token={workspace.token} epoch={epoch} tree={tree} onClose={() => setSearch(false)}
       onSelect={hit => void openItem(hit.record,hit.archived)} />}
