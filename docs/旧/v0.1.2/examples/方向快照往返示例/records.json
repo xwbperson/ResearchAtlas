@@ -1,0 +1,362 @@
+{
+  "records": [
+    {
+      "record_key": "dir_template_v2",
+      "kind": "template",
+      "op": "snapshot",
+      "id": "0f5e0ec1-5c30-542c-a37d-5c6369f940f5",
+      "fields": {
+        "title": "示例方向自定义模板",
+        "kind": "content",
+        "applicable_to": [
+          "direction"
+        ],
+        "version": 2,
+        "definition": {
+          "sections": [
+            {
+              "key": "overview",
+              "title": "方向概述",
+              "tracked": true,
+              "personal": false
+            },
+            {
+              "key": "frontier",
+              "title": "前沿进展",
+              "tracked": true,
+              "personal": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "record_key": "reference_template_v1",
+      "kind": "template",
+      "op": "snapshot",
+      "id": "c0eda5a3-b717-5e78-9da6-e3bd2cfcc588",
+      "fields": {
+        "title": "示例文献阅读模板",
+        "kind": "content",
+        "applicable_to": [
+          "reference"
+        ],
+        "version": 1,
+        "definition": {
+          "sections": [
+            {
+              "key": "contribution",
+              "title": "核心贡献",
+              "tracked": true,
+              "personal": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "record_key": "score_template_v1",
+      "kind": "template",
+      "op": "snapshot",
+      "id": "1c54282d-49ab-5e76-96ab-a3a9dda40c39",
+      "fields": {
+        "title": "单维测试评分",
+        "kind": "score",
+        "applicable_to": [
+          "direction"
+        ],
+        "version": 1,
+        "definition": {
+          "dimensions": [
+            {
+              "key": "research_value",
+              "title": "研究价值（测试维度）",
+              "min": 0,
+              "max": 10,
+              "direction": "higher_better",
+              "weight": 1,
+              "anchors": {
+                "0": "低",
+                "5": "中",
+                "10": "高"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "record_key": "direction",
+      "kind": "category",
+      "op": "snapshot",
+      "id": "f98a77df-07f1-5c4d-9bf7-e8f18cf7ca7b",
+      "fields": {
+        "title": "快照一致性测试方向",
+        "role": "direction",
+        "parent": null,
+        "content_template": {
+          "template": {
+            "local": "dir_template_v2"
+          },
+          "version": 2
+        },
+        "sections_complete": true,
+        "current_evaluation": {
+          "local": "eval_old"
+        },
+        "research_status": "researching"
+      }
+    },
+    {
+      "record_key": "overview",
+      "kind": "section",
+      "op": "snapshot",
+      "id": "da06752c-0f8c-56f9-b0a1-edfc312fccb1",
+      "fields": {
+        "owner": {
+          "local": "direction"
+        },
+        "owner_type": "category",
+        "key": "overview",
+        "title": "方向概述",
+        "body_file": "content/overview.md",
+        "content_status": "organized",
+        "personal": false,
+        "sort_order": 0
+      }
+    },
+    {
+      "record_key": "frontier",
+      "kind": "section",
+      "op": "snapshot",
+      "id": "62059d10-1d8e-555e-898f-ff0cec0d4de6",
+      "fields": {
+        "owner": {
+          "local": "direction"
+        },
+        "owner_type": "category",
+        "key": "frontier",
+        "title": "前沿进展",
+        "body_file": "content/frontier.md",
+        "content_status": "draft",
+        "personal": false,
+        "sort_order": 1
+      }
+    },
+    {
+      "record_key": "reference",
+      "kind": "reference",
+      "op": "snapshot",
+      "id": "517801dc-f995-5ca8-b95c-c5b75f620771",
+      "fields": {
+        "title": "格式测试用虚拟文献（非真实论文）",
+        "type": "report",
+        "authors": [],
+        "content_template": {
+          "template": {
+            "local": "reference_template_v1"
+          },
+          "version": 1
+        },
+        "sections_complete": true
+      }
+    },
+    {
+      "record_key": "contribution",
+      "kind": "section",
+      "op": "snapshot",
+      "id": "46fb71d7-784c-52b6-bf48-f29c162064f0",
+      "fields": {
+        "owner": {
+          "local": "reference"
+        },
+        "owner_type": "reference",
+        "key": "contribution",
+        "title": "核心贡献",
+        "body_file": "content/contribution.md",
+        "content_status": "empty",
+        "personal": false
+      }
+    },
+    {
+      "record_key": "ref_link",
+      "kind": "relation",
+      "op": "snapshot",
+      "id": "2aacabc3-5432-5e8b-9585-fe60ef780d56",
+      "fields": {
+        "relation_type": "reference_link",
+        "from": {
+          "local": "frontier"
+        },
+        "from_type": "section",
+        "to": {
+          "local": "reference"
+        },
+        "to_type": "reference",
+        "note": "测试同一文献关联的两条证据"
+      }
+    },
+    {
+      "record_key": "evidence_method",
+      "kind": "reference_evidence",
+      "op": "snapshot",
+      "id": "cd7348d3-51df-510e-a7fb-341a08682f5f",
+      "fields": {
+        "relation": {
+          "local": "ref_link"
+        },
+        "purpose": "方法",
+        "locator": {
+          "page": "3"
+        },
+        "note": "示例：支持方法假设（虚构定位）",
+        "sort_order": 0
+      }
+    },
+    {
+      "record_key": "evidence_gap",
+      "kind": "reference_evidence",
+      "op": "snapshot",
+      "id": "7b23b6df-3712-54ef-83f3-6a14874d9df0",
+      "fields": {
+        "relation": {
+          "local": "ref_link"
+        },
+        "purpose": "缺口证据",
+        "locator": {
+          "page": "9"
+        },
+        "note": "示例：说明研究局限（虚构定位）",
+        "sort_order": 1
+      }
+    },
+    {
+      "record_key": "eval_old",
+      "kind": "evaluation",
+      "op": "snapshot",
+      "id": "dad6f861-789b-5ab1-a331-9721e6a92a7e",
+      "fields": {
+        "owner": {
+          "local": "direction"
+        },
+        "owner_type": "category",
+        "owner_role_at_evaluation": "direction",
+        "template": {
+          "local": "score_template_v1"
+        },
+        "template_snapshot": {
+          "template_id": "1c54282d-49ab-5e76-96ab-a3a9dda40c39",
+          "title": "单维测试评分",
+          "version": 1,
+          "dimensions": [
+            {
+              "key": "research_value",
+              "title": "研究价值（测试维度）",
+              "min": 0,
+              "max": 10,
+              "direction": "higher_better",
+              "weight": 1,
+              "anchors": {
+                "0": "低",
+                "5": "中",
+                "10": "高"
+              }
+            }
+          ]
+        },
+        "scores": [
+          {
+            "dimension_key": "research_value",
+            "value": 6,
+            "reason": "仅为测试数据",
+            "evidence_refs": []
+          }
+        ],
+        "evaluated_at": "2026-11-24T00:00:00Z",
+        "evaluator": "test-fixture"
+      }
+    },
+    {
+      "record_key": "eval_new",
+      "kind": "evaluation",
+      "op": "snapshot",
+      "id": "774ff6ed-83e3-5ecf-9dcd-1229555ca2ba",
+      "fields": {
+        "owner": {
+          "local": "direction"
+        },
+        "owner_type": "category",
+        "owner_role_at_evaluation": "direction",
+        "template": {
+          "local": "score_template_v1"
+        },
+        "template_snapshot": {
+          "template_id": "1c54282d-49ab-5e76-96ab-a3a9dda40c39",
+          "title": "单维测试评分",
+          "version": 1,
+          "dimensions": [
+            {
+              "key": "research_value",
+              "title": "研究价值（测试维度）",
+              "min": 0,
+              "max": 10,
+              "direction": "higher_better",
+              "weight": 1,
+              "anchors": {
+                "0": "低",
+                "5": "中",
+                "10": "高"
+              }
+            }
+          ]
+        },
+        "scores": [
+          {
+            "dimension_key": "research_value",
+            "value": 8,
+            "reason": "仅为测试数据",
+            "evidence_refs": []
+          }
+        ],
+        "evaluated_at": "2026-11-26T00:00:00Z",
+        "evaluator": "test-fixture",
+        "supersedes": {
+          "local": "eval_old"
+        }
+      }
+    },
+    {
+      "record_key": "attachment",
+      "kind": "attachment",
+      "op": "snapshot",
+      "id": "75723b83-52a6-544b-9cf1-2dd00ab3ab38",
+      "fields": {
+        "display_name": "example.txt",
+        "original_name": "example.txt",
+        "sha256": "9d3bdb7bbc54596049cf318883d2088332d373a21bed07d9a105c453d98b8033",
+        "size_bytes": 43,
+        "asset_file": "assets/example.txt",
+        "extension": "txt",
+        "mime_type": "text/plain"
+      }
+    },
+    {
+      "record_key": "attachment_link",
+      "kind": "relation",
+      "op": "snapshot",
+      "id": "9b7ec7f9-8f36-5c8e-91c2-ae00acd58ea3",
+      "fields": {
+        "relation_type": "attachment_link",
+        "from": {
+          "local": "direction"
+        },
+        "from_type": "category",
+        "to": {
+          "local": "attachment"
+        },
+        "to_type": "attachment",
+        "note": "测试附件"
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "format": "research-topic-package",
+  "schema_version": "1.0",
+  "package_id": "7f89ff32-0d69-4d58-bd7d-8a14aff0d501",
+  "package_type": "direction",
+  "title": "多项式承诺方案优化（示例）",
+  "created_at": "2026-11-26T00:00:00Z",
+  "source": {"kind": "ai", "note": "仅演示数据格式"},
+  "source_workspace_id": null,
+  "roots": [{"local": "dir_main"}],
+  "target_hint": {"parent_path": ["密码学", "零知识证明"]},
+  "records_file": "records.json",
+  "omitted": []
+}
