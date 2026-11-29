@@ -113,8 +113,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [skipPage, setSkipPage] = useState(0);
   const [onlySkipped, setOnlySkipped] = useState(false);
   const [rename, setRename] = useState<Record<string, string>>({});
+  const [renamesNeedReview, setRenamesNeedReview] = useState(false);
   const [merge, setMerge] = useState<Record<string, string[]>>({});
   const [decisions, setDecisions] = useState<ImportOutcome[]>([]);
+  const [snapshotRevision, setSnapshotRevision] = useState<number | null>(null);
   const [decisionSearch,setDecisionSearch]=useState("");
   const [decisionPage,setDecisionPage]=useState(0);
   const [templateMap, setTemplateMap] = useState<Record<string, TemplateMapping>>({});
@@ -172,9 +174,21 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const decisionIndex=Math.min(decisionPage,lastDecisionPage);
   const externalOptions=[...new Map([...externalItems,...(externalTerm===null?tree.slice(0,100).map(({record})=>record):[])]
     .map(record=>[record.id,record])).values()];
+  const hasMergedFields = Object.values(merge).some(fields=>fields.length > 0);
+
+  function clearSnapshotReview() {
+    const hasRenames = Object.values(rename).some(value=>value.trim());
+    if (hasMergedFields || hasRenames) {
+      setNotice(hasRenames ? `导入范围或状态变化，已保留另建名称，请重新查看差异${hasMergedFields ? "；旧的字段选择已清除" : ""}。` :
+        "导入范围或状态变化，已清除此前的差异选择，请重新查看差异。");
+    }
+    if (hasRenames) setRenamesNeedReview(true);
+    setReady(null); setDecisions([]); setMerge({}); setSnapshotRevision(null);
+  }
 
   useEffect(()=>{setArchivedReferenceLink(null);},[source?.ticket,context?.id,parent,portable,selectedRoots,skip,
     mapping,rename,referenceChoices,limits,merge,templateMap,copyTemplates,personal,adoptTemplate,adoptEvaluation]);
+  useEffect(()=>{if(!Object.values(rename).some(value=>value.trim()))setRenamesNeedReview(false);},[rename]);
 
   async function withImportJob<T>(work: (job: string) => Promise<T>): Promise<T> {
     setProgress(null); setCancelNote(""); setCancelRequested(false);
@@ -211,7 +225,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setScopeQuery(""); setScopePage(0);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setSkipPage(0); setOnlySkipped(false);
-      setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
+      setRename({}); setRenamesNeedReview(false); setMerge({}); setDecisions([]); setSnapshotRevision(null); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
       setDecisionSearch("");setDecisionPage(0);
       setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);setExternalQuery("");
       setExternalTerm(null);setExternalPages([null]);setExternalNext(null);setMappedLabels({});
@@ -242,9 +256,15 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
 
   async function runImport(write: boolean) {
     if (!source || !details || busy || submitting.current) return;
+    if (write && renamesNeedReview && !returning) {
+      setFailure("请先重新查看差异，确认已填写的另建名称。"); return;
+    }
     if (Object.keys(referenceChoices).length && referenceRevision === null) {
       setReferenceChoices({}); setReferenceConflicts([]);
       setFailure("文献核对依据已失效，请重新导入并核对候选。"); return;
+    }
+    if (hasMergedFields && snapshotRevision === null) {
+      clearSnapshotReview(); setFailure("差异核对依据已失效，请重新查看差异。"); return;
     }
     submitting.current = true;
     setBusy(write ? "正在校验并导入" : "正在核对数据差异");
@@ -257,6 +277,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           ticket: source.ticket,
           expected_package_fingerprint: details.fingerprint,
           reviewed_reference_revision: Object.keys(referenceChoices).length ? referenceRevision : null,
+          reviewed_snapshot_revision: hasMergedFields || (snapshotRevision !== null && (adoptTemplate || adoptEvaluation))
+            ? snapshotRevision : null,
           intent: portable ? "portable-create" : null,
           topics_only: Boolean(topicTarget),
           target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null),
@@ -284,9 +306,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         setTemplateConflict(null); setPersonalConflict(null);
         setReferenceConflicts([]);setArchivedReferenceLink(null);
         if (!write) {
+          if (!Number.isSafeInteger(pending.plan.workspace_revision)) {
+            throw new Error("无法确认工作区修订，请重新查看差异。");
+          }
           setReady(pending);
+          setRenamesNeedReview(false);
+          setSnapshotRevision(pending.plan.workspace_revision);
           setDecisions(pending.plan.report.records.filter(record => record.selectable_fields.length > 0 ||
-            (record.action === "reuse" && details.only_create)));
+            (details.only_create && (record.action === "reuse" || Boolean(rename[record.record_key]?.trim())))));
           return;
         }
         let result: ImportResult;
@@ -308,10 +335,15 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       if (errorCode(error) === "IMPORT_CANCELLED") setNotice("本次操作已取消，没有提交变更。");
       else if (errorCode(error) === "SOURCE_CHANGED") {
         setDetails(null); setReferenceChoices({}); setReferenceConflicts([]); setReferenceRevision(null);
+        clearSnapshotReview();
         setFailure("数据包已变化，请重新读取并选择导入范围。");
-      } else if (["PLAN_STALE", "INVALID_IMPORT_OPTIONS"].includes(errorCode(error)) && Object.keys(referenceChoices).length) {
+      } else if (errorCode(error) === "PLAN_STALE" ||
+          (errorCode(error) === "INVALID_IMPORT_OPTIONS" && (Object.keys(referenceChoices).length || hasMergedFields))) {
         setReferenceChoices({}); setReferenceConflicts([]); setReferenceRevision(null);
-        setFailure("工作区状态或文献选择已变化，请重新导入并核对文献。");
+        if (snapshotRevision !== null || hasMergedFields) {
+          clearSnapshotReview(); setAdoptTemplate(false); setAdoptEvaluation(false);
+        }
+        setFailure("工作区状态或导入选择已变化，请重新核对后导入。");
       } else setFailure(errorText(error));
       setReady(null);
       if (error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object") {
@@ -394,11 +426,15 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         const committed=await request<unknown|null>(token,"batch status",{operation_id:operation}).catch(()=>null);
         if(!committed)throw error;
       }
-      setReferenceConflicts([]);setReferenceChoices({});setReferenceRevision(null);setArchivedReferenceLink(null);setReady(null);onChanged();
+      setReferenceConflicts([]);setReferenceChoices({});setReferenceRevision(null);setArchivedReferenceLink(null);
+      if (snapshotRevision !== null) {clearSnapshotReview();setAdoptTemplate(false);setAdoptEvaluation(false);}
+      setReady(null);onChanged();
       setNotice("已作为独立操作取消归档。请再次点击导入或回写结果，重新核对数据。");
     } catch(error) {
       if(["REVISION_CONFLICT","RECORD_DELETED","RECORD_NOT_FOUND"].includes(errorCode(error))) {
-        setReferenceConflicts([]);setReferenceChoices({});setReferenceRevision(null);setArchivedReferenceLink(null);setReady(null);
+        setReferenceConflicts([]);setReferenceChoices({});setReferenceRevision(null);setArchivedReferenceLink(null);
+        if (snapshotRevision !== null) {clearSnapshotReview();setAdoptTemplate(false);setAdoptEvaluation(false);}
+        setReady(null);
         setFailure("文献或附件的状态已变化，请重新点击导入或回写结果后处理。");
       } else setFailure(errorText(error));
     }
@@ -471,7 +507,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       {!summary && <fieldset disabled={!!busy} className="import-options">
         {sourceTask && details.only_create && !expectedTaskId && (
           <label className="check-field"><input type="checkbox" checked={portable} onChange={event => {
-            setPortable(event.target.checked); setReady(null); setReferenceChoices({}); setReferenceConflicts([]);
+            setPortable(event.target.checked); clearSnapshotReview(); setReferenceChoices({}); setReferenceConflicts([]);
           }}/> 作为普通新增包导入</label>
         )}
         {returning && <div className="output-result">
@@ -488,7 +524,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         </label>}
         {allowedParent && !hasParentMatch && <p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
         {allowedParent && <label>{topicScope ? "目标方向" : "上级分类"}<select value={parent} onChange={event => {
-          setParent(event.target.value); setReady(null);
+          setParent(event.target.value); clearSnapshotReview();
         }}>
           <option value="">{topicScope ? "依据包内容或显式映射" : "保留包内层级，根记录可直接挂在工作区"}</option>
           {canMountAtRoot&&<option value="root">把选中根记录挂到工作区根目录</option>}
@@ -507,7 +543,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
               const id=event.target.value;
               const record=externalOptions.find(item=>item.id===id);
               if(record)setMappedLabels(current=>({...current,[id]:`${paths.get(id)??label(record)} · ${record.kind}`}));
-              setMapping(previous => ({ ...previous, [missing]: id })); setReady(null);
+              setMapping(previous => ({ ...previous, [missing]: id })); clearSnapshotReview();
             }}>
             <option value="">请选择本地目标</option>
             {!!mapping[missing]&&<option value={mapping[missing]}>{mappedLabels[mapping[missing]]??mapping[missing]}</option>}
@@ -521,7 +557,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             <Button disabled={!externalNext} onClick={()=>void searchExternal([...externalPages,externalNext])}>下一页</Button>
           </div>}
           <label>或指定本地 UUID<input value={mapping[missing]??""} onChange={event=>{
-            setMapping(previous=>({...previous,[missing]:event.target.value.trim()}));setReady(null);
+            setMapping(previous=>({...previous,[missing]:event.target.value.trim()}));clearSnapshotReview();
           }}/></label>
         </div>}
         {(topicTarget || type === "field" || type === "selection") && eligibleScopePaths.length > 0 &&
@@ -534,7 +570,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             <label key={record.key} className="check-field"><input type="checkbox" checked={selectedRoots.includes(record.key)}
               onChange={event => {
                 setSelectedRoots(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
-                setReady(null); setReferenceChoices({}); setReferenceConflicts([]);
+                clearSnapshotReview(); setReferenceChoices({}); setReferenceConflicts([]);
               }}/>{path}</label>)}
           {!scopeMatches.length && <p className="muted">没有匹配项</p>}
           {scopeLastPage > 0 && <div className="inline-actions">
@@ -568,7 +604,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
               });
               setCopyTemplates(current=>choice==="copy"?[...new Set([...current,templateConflict.key])]:
                 current.filter(key=>key!==templateConflict.key));
-              setReady(null);
+              clearSnapshotReview();
             }}>
             <option value="">请选择</option><option value="copy">以独立模板另存来源版本</option>
             {templateConflict.equivalents.map(template => <option key={`${template.id}/${template.version}`}
@@ -581,14 +617,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           <p>{titles.get(missingMapped.key) || missingMapped.key} 已删除或不可用。可先恢复该对象，或排除相关记录后继续。</p>
           {(missingMapped.kind !== "reference" || missingMapped.referenceSkip) && <Button onClick={() => {
             if (missingMapped.kind === "reference") setReferenceChoices(current => ({...current,[missingMapped.key]:{action:"skip"}}));
-            else setSkip(current => [...new Set([...current,missingMapped.key])]);
+            else {setSkip(current => [...new Set([...current,missingMapped.key])]); clearSnapshotReview();}
             setMissingMapped(null);setFailure("");setReady(null);
           }}>跳过此记录并继续</Button>}
         </div>}
         {archivedReferenceLink && <div className="inline-alert">
           <p>复用的文献关联已归档。可单独取消归档后继续，也可排除此关联；取消归档不会随取消导入而撤销。</p>
           <div className="inline-actions"><Button onClick={()=>void restoreReferences([archivedReferenceLink])}>取消归档关联</Button>
-            <Button onClick={()=>{setSkip(current=>[...new Set([...current,archivedReferenceLink.key])]);
+            <Button onClick={()=>{setSkip(current=>[...new Set([...current,archivedReferenceLink.key])]);clearSnapshotReview();
               setArchivedReferenceLink(null);setFailure("");setReady(null);}}>排除此关联</Button></div>
         </div>}
         {referenceConflicts.length > 0 && <ReferenceImportReview conflicts={referenceConflicts} choices={referenceChoices}
@@ -614,7 +650,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           <div className="export-choices">{skipMatches.slice(skipIndex*40,(skipIndex+1)*40).map(record =>
             <label key={record.key} className="check-field"><input type="checkbox" checked={skipped.has(record.key)}
               onChange={event => {setSkip(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
-                setReady(null);setReferenceChoices({});setReferenceConflicts([]);}}/>
+                clearSnapshotReview();setReferenceChoices({});setReferenceConflicts([]);}}/>
               {record.title || record.key} · {record.kind}{record.title?` · ${record.key}`:""}</label>)}</div>
           {!skipMatches.length&&<p className="muted">没有匹配的记录</p>}
           <Pagination page={skipIndex} pages={skipPages} label="排除记录分页" onChange={setSkipPage}/>
@@ -627,7 +663,17 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             <strong>{recordByKey.get(record.record_key)?.title ?? record.record_key}</strong>
             {ready&&<Button variant="ghost" onClick={()=>setReviewing(record.record_key)}>核对本地与来源</Button>}
             {record.selectable_fields.map(field => <label key={field} className="check-field"><input type="checkbox" checked={Boolean(merge[record.record_key]?.includes(field))}
-              onChange={event => {setMerge(current => ({...current, [record.record_key]: event.target.checked ? [...(current[record.record_key] ?? []), field] : (current[record.record_key] ?? []).filter(value => value !== field)})); setReady(null);}}/>采用来源 {field}</label>)}
+              onChange={event => {
+                const checked=event.target.checked;
+                setMerge(current=>{
+                  const next={...current};
+                  const fields=checked ? [...new Set([...(current[record.record_key] ?? []),field])] :
+                    (current[record.record_key] ?? []).filter(value=>value!==field);
+                  if(fields.length)next[record.record_key]=fields;else delete next[record.record_key];
+                  return next;
+                });
+                setReady(null);
+              }}/>采用来源 {field}</label>)}
             {details.only_create && ["category", "topic", "reference", "resource"].includes(record.kind) &&
               !(topicTarget && record.kind === "reference") &&
               <label>新名称（另建）<input value={rename[record.record_key] ?? ""} onChange={event => {
@@ -672,12 +718,16 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       {details && !summary && !returning && !topicTarget && <Button onClick={() => void runImport(false)}
         disabled={!!busy || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>查看差异</Button>}
       {details && !summary && <Button icon={Check} variant="primary" onClick={() => void runImport(true)}
-        disabled={!!busy || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>
+        disabled={!!busy || (!returning && renamesNeedReview) || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>
         {returning ? "回写结果" : "导入"}
       </Button>}
     </div>
     {reviewing&&ready&&<ImportReviewDialog token={token} keyToReview={reviewing} options={ready.options} plan={ready.plan.plan}
-      onClose={()=>setReviewing(null)} onStale={()=>{setReviewing(null);setReady(null);}}/>}
+      onClose={()=>setReviewing(null)} onStale={code=>{
+        setReviewing(null);clearSnapshotReview();setReferenceChoices({});setReferenceConflicts([]);setReferenceRevision(null);
+        if(code==="SOURCE_CHANGED") {setDetails(null);setFailure("数据包已变化，请重新读取并选择导入范围。");}
+        else {setAdoptTemplate(false);setAdoptEvaluation(false);setFailure("工作区已变化，请重新查看差异。");}
+      }}/>}
     {undo&&summary&&<ImportUndo token={token} batchId={summary.operation_id} onClose={()=>setUndo(false)}
       onDone={()=>{setUndo(false);setUndone(true);onChanged();}}/>}
   </Modal>;

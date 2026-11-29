@@ -701,13 +701,45 @@ fn even_unselected_update_records_reject_a_different_workspace() {
     );
     let changed = root.path().join("可显式更新的快照.zip");
     export_snapshot(&changed);
-    commit(
-        &ws,
+    let reviewed = ws.preview_import(options(&changed)).unwrap();
+    let mut merge: ImportRequest =
         serde_json::from_value(json!({"path":changed,"snapshot_fields":{
             (format!("record_{}",section.id)):["body"]
         }}))
-        .unwrap(),
+        .unwrap();
+    merge.reviewed_snapshot_revision = reviewed["workspace_revision"].as_i64();
+    let local = ws.markdown(section.id).unwrap().body;
+    let change_workspace = || {
+        ws.apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"create","kind":"resource","id":Uuid::new_v4(),
+                "fields":{"title":format!("并发修改 {}", Uuid::new_v4()),"type":"dataset"}
+            }]}),
+        )
+        .unwrap();
+    };
+    change_workspace();
+    assert_eq!(
+        ws.preview_import(merge.clone()).unwrap_err().code,
+        "PLAN_STALE"
     );
+    assert_eq!(ws.markdown(section.id).unwrap().body, local);
+    merge.reviewed_snapshot_revision = Some(ws.info().unwrap().workspace_revision);
+    let plan = ws.preview_import(merge.clone()).unwrap()["plan"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    change_workspace();
+    assert_eq!(
+        ws.apply_import(Uuid::new_v4(), merge.clone(), plan)
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    assert_eq!(ws.markdown(section.id).unwrap().body, local);
+    merge.reviewed_snapshot_revision = Some(ws.info().unwrap().workspace_revision);
+    commit(&ws, merge);
     assert_eq!(
         ws.markdown(section.id).unwrap().body.as_deref(),
         Some("合法来源的新正文")

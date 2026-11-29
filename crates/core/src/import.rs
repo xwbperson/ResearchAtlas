@@ -65,6 +65,8 @@ pub struct ImportRequest {
     pub expected_package_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_reference_revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_snapshot_revision: Option<i64>,
     #[serde(default)]
     pub intent: Option<ImportIntent>,
     #[serde(default)]
@@ -217,9 +219,7 @@ impl Workspace {
         self.read(|db, manifest| {
             let intent = import_intent(&package, &request, manifest.workspace_id)?;
             let revision = revision(db)?;
-            if request.reviewed_reference_revision.is_some_and(|reviewed| reviewed != revision) {
-                return Err(Error::new("PLAN_STALE", "工作区已变化，请重新核对文献冲突"));
-            }
+            verify_reviewed_revision(&request, revision)?;
             let plan = plan_fingerprint(&package, &request, manifest.workspace_id, revision)?;
             if review.is_some_and(|(_,expected)|expected!=plan) {
                 return Err(Error::new("PLAN_STALE","导入依据已变化，请重新预览"));
@@ -311,12 +311,8 @@ impl Workspace {
                 .map_err(|_| Error::new("WORKSPACE_CORRUPT", "工作区身份无效"))?;
             let intent = import_intent(&package, &request, identity)?;
             let current_revision = revision(db)?;
-            if request
-                .reviewed_reference_revision
-                .is_some_and(|reviewed| reviewed != current_revision)
-                || plan_fingerprint(&package, &request, identity, current_revision)?
-                    != confirmed_plan
-            {
+            verify_reviewed_revision(&request, current_revision)?;
+            if plan_fingerprint(&package, &request, identity, current_revision)? != confirmed_plan {
                 return Err(Error::new(
                     "PLAN_STALE",
                     "工作区、数据包或导入选项已变化，请重新预览",
@@ -353,6 +349,20 @@ fn verify_package_fingerprint(package: &Package, request: &ImportRequest) -> Res
             "SOURCE_CHANGED",
             "数据包已变化，请重新读取并核对导入范围",
         ));
+    }
+    Ok(())
+}
+
+fn verify_reviewed_revision(request: &ImportRequest, current: i64) -> Result<()> {
+    if [
+        request.reviewed_reference_revision,
+        request.reviewed_snapshot_revision,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|reviewed| reviewed != current)
+    {
+        return Err(Error::new("PLAN_STALE", "工作区已变化，请重新核对导入选择"));
     }
     Ok(())
 }

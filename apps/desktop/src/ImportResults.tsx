@@ -153,22 +153,23 @@ function ScoreChoice({score}:{score:ScoreReview|null}){
 }
 
 export function ImportReviewDialog({token,keyToReview,options,plan,onClose,onStale}:{
-  token:string;keyToReview:string;options:Record<string,unknown>;plan:string;onClose:()=>void;onStale:()=>void;
+  token:string;keyToReview:string;options:Record<string,unknown>;plan:string;onClose:()=>void;onStale:(code:string)=>void;
 }){
   const [result,setResult]=useState<{review:RecordReview|null}|null>(null);
   const [failure,setFailure]=useState("");
-  const [stale,setStale]=useState(false);
+  const [stale,setStale]=useState<string|null>(null);
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
     let active=true;setFailure("");
     void request<{review:RecordReview|null}>(token,"import preview",{...options,plan,review:keyToReview})
       .then(data=>{if(active)setResult(data);})
-      .catch(error=>{if(active){setFailure(errorText(error));setStale(errorCode(error)==="PLAN_STALE");}});
+      .catch(error=>{if(active){setFailure(errorText(error));const code=errorCode(error);
+        setStale(["PLAN_STALE","SOURCE_CHANGED"].includes(code)?code:null);}});
     return()=>{active=false;};
   },[token,keyToReview,options,plan,attempt]);
   const review=result?.review;
   const fields=[...(review?.fields??[]),...(review?.body?[review.body]:[])];
-  return <Modal title="核对本地与来源" wide onClose={stale?onStale:onClose}>
+  return <Modal title="核对本地与来源" wide onClose={()=>stale?onStale(stale):onClose()}>
     {!result&&!failure&&<p className="muted" role="status">正在读取字段和正文差异</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     {result&&!review&&<Empty icon={FileArchive} title="此记录没有可审阅的本地基线"/>}
@@ -191,7 +192,7 @@ export function ImportReviewDialog({token,keyToReview,options,plan,onClose,onSta
     </>}
     <div className="modal-actions">
       {failure&&!stale&&<Button onClick={()=>setAttempt(value=>value+1)}>重新读取</Button>}
-      <Button onClick={stale?onStale:onClose}>{stale?"返回导入":"关闭"}</Button>
+      <Button onClick={()=>stale?onStale(stale):onClose()}>{stale?"返回导入":"关闭"}</Button>
     </div>
   </Modal>;
 }
