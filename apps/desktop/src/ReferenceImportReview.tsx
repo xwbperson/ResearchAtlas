@@ -15,6 +15,7 @@ interface Pdf {
 
 interface Citation {
   title?: string | null;
+  type?: string | null;
   authors?: string[] | null;
   year?: number | null;
   doi?: string | null;
@@ -22,6 +23,8 @@ interface Citation {
   venue?: string | null;
   publisher?: string | null;
   url?: string | null;
+  abstract_excerpt?: string | null;
+  abstract_truncated?: boolean;
 }
 
 export interface ReferenceConflict {
@@ -30,8 +33,8 @@ export interface ReferenceConflict {
   pdfs: Pdf[];
   can_separate: boolean;
   read_only_reuse?: boolean;
-  candidates: {id: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; archived_records?: ArchivedReferenceRecord[]}[];
-  package_candidates?: {record_key: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; read_only_reuse: boolean}[];
+  candidates: {id: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; differences?: string[]; archived_records?: ArchivedReferenceRecord[]}[];
+  package_candidates?: {record_key: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; differences?: string[]; read_only_reuse: boolean}[];
 }
 
 export type ReferenceChoice =
@@ -40,6 +43,11 @@ export type ReferenceChoice =
   | {action: "separate"}
   | {action: "skip"};
 
+const TYPE_LABELS: Record<string,string> = {article:"期刊论文",conference:"会议论文",book:"书籍",preprint:"预印本",
+  standard:"标准",thesis:"学位论文",report:"报告",other:"其他"};
+const FIELD_LABELS: Record<string,string> = {identifiers:"标准标识",title:"题名",type:"类型",authors:"作者",year:"年份",
+  venue:"刊物或会议",publisher:"发布机构",url:"来源网址",abstract:"摘要"};
+
 function Publication({title, citation, pdfs, onRestore, disabled}: {
   title: string; citation: Citation; pdfs: Pdf[]; onRestore?: (records: ArchivedReferenceRecord[]) => void; disabled?: boolean;
 }) {
@@ -47,10 +55,13 @@ function Publication({title, citation, pdfs, onRestore, disabled}: {
   return <div className="output-result">
     <small>{title}</small>
     <strong>{citation.title}</strong>
-    <p className="muted">{[Array.isArray(citation.authors) ? citation.authors.join("、") : null, citation.year, citation.venue, citation.publisher]
+    <p className="muted">{[citation.type && (TYPE_LABELS[citation.type] ?? citation.type),
+      Array.isArray(citation.authors) ? citation.authors.join("、") : null, citation.year, citation.venue, citation.publisher]
       .filter(Boolean).join(" · ") || "未填写作者或出处"}</p>
     {(citation.doi || identifiers.length > 0) && <p>{[citation.doi && "DOI " + citation.doi, ...identifiers].filter(Boolean).join(" · ")}</p>}
     {citation.url && <p className="muted">{citation.url}</p>}
+    {citation.abstract_excerpt && <details><summary>摘要{citation.abstract_truncated ? "（前 1200 字）" : ""}</summary>
+      <p style={{whiteSpace:"pre-wrap"}}>{citation.abstract_excerpt}</p></details>}
     {pdfs.map((file,index) => <div key={file.name + file.sha256 + index} title={"SHA-256 " + file.sha256}>
       <p>{file.name} <small>SHA-256 {file.sha256.slice(0, 12)}…{file.archived_records?.length ? " · 附件或关联已归档" : ""}</small></p>
       {!!file.archived_records?.length && onRestore && <Button disabled={disabled} onClick={()=>onRestore(file.archived_records!)}>取消归档此附件</Button>}
@@ -83,18 +94,22 @@ export function ReferenceImportReview({conflicts, choices, onChange, onRestore, 
         : choice?.action ?? "";
       return <div key={conflict.record_key}>
         <Publication title="来源文献" citation={conflict.source} pdfs={conflict.pdfs}/>
+        <p className="muted">复用时保留候选文献的书目信息，来源中新增或不同的字段不会自动合并。</p>
         {(conflict.package_candidates?.length ?? 0) > 0 && <p className="muted">复用包内文献时使用候选文献的书目信息，所关联的选题仍会保留。</p>}
         {conflict.candidates.map((row, index) => <div key={row.id}>
           <Publication title={"本地候选 " + (index + 1) + (row.archived_records?.some(record=>record.kind==="reference") ? " · 已归档" : "")}
             citation={row.reference} pdfs={row.pdfs} onRestore={onRestore} disabled={disabled}/>
+          {!!row.differences?.length && <p className="muted">书目差异：{row.differences.map(field=>FIELD_LABELS[field]??field).join("、")}</p>}
           {!!row.archived_records?.length && <div className="inline-alert">
             <p>复用所需的文献、相同文件或文件关联已归档。可先取消归档，再重新导入；也可选择另建或跳过。</p>
             <p>取消归档是独立操作，关闭导入窗口后仍然生效。</p>
             <Button disabled={disabled} onClick={()=>onRestore(row.archived_records!)}>取消归档并继续</Button>
           </div>}
         </div>)}
-        {(conflict.package_candidates ?? []).map((row, index) =>
-          <Publication key={row.record_key} title={"同一数据包中的候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs}/>)}
+        {(conflict.package_candidates ?? []).map((row, index) => <div key={row.record_key}>
+          <Publication title={"同一数据包中的候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs}/>
+          {!!row.differences?.length && <p className="muted">书目差异：{row.differences.map(field=>FIELD_LABELS[field]??field).join("、")}</p>}
+        </div>)}
         <label>处理「{conflict.source.title}」<select value={value} disabled={disabled} onChange={event => {
           const selected = event.target.value;
           if (selected === "separate" || selected === "skip") onChange(conflict.record_key, {action:selected});

@@ -426,6 +426,48 @@ fn bibliography_conflicts_can_be_separated_or_skipped() {
 }
 
 #[test]
+fn bibliography_import_reports_url_differences_before_reusing_a_doi() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "书目网址").unwrap();
+    let existing = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{
+        "action":"create","kind":"reference","id":existing,"fields":{
+            "title":"同一论文","type":"article","doi":"10.1234/same","url":"https://example.invalid/Published"
+        }
+    }]})).unwrap();
+    let original = workspace.record(existing).unwrap();
+    let source = temporary.path().join("来源.ris");
+    fs::write(&source, "TY  - JOUR\nTI  - 同一论文\nDO  - 10.1234/same\nUR  - https://example.invalid/Preprint\nER  -\n").unwrap();
+    let error = dispatch(
+        &workspace,
+        "reference bibliography-preview",
+        json!({"path":source}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "REFERENCE_REVIEW_REQUIRED");
+    let conflict = &error.details["conflicts"][0];
+    assert_eq!(conflict["candidates"][0]["id"], json!(existing));
+    assert!(
+        conflict["candidates"][0]["differences"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("url"))
+    );
+    let choices = json!({conflict["record_key"].as_str().unwrap():{
+        "action":"reuse","id":existing,"keep_incoming_pdfs":true
+    }});
+    let fingerprint = &error.details["source_fingerprint"];
+    let revision = &error.details["workspace_revision"];
+    let preview = dispatch(&workspace, "reference bibliography-preview", json!({
+        "path":source,"reference_choices":choices,"source_fingerprint":fingerprint,"reviewed_revision":revision
+    })).unwrap();
+    dispatch(&workspace, "reference bibliography-import", json!({
+        "path":source,"reference_choices":choices,"source_fingerprint":fingerprint,"plan":preview["plan"]
+    })).unwrap();
+    assert_eq!(workspace.record(existing).unwrap().fields, original.fields);
+}
+
+#[test]
 fn ris_preview_rejects_modified_or_invalid_input_and_export_respects_archive_scope() {
     let temporary = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temporary.path().join("工作区"), "文献基线").unwrap();

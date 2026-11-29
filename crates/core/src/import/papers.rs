@@ -96,6 +96,7 @@ fn package_conflict(
                 "reference": paper_details(&source.fields),
                 "pdfs": files.get(key.as_str()).into_iter().flatten().map(|f| &f.file).collect::<Vec<_>>(),
                 "pdf_differs": incoming_hashes(files.get(key.as_str())) != hashes,
+                "differences": metadata_differences(&row.fields, &source.fields),
                 "read_only_reuse": read_only_reuse && is_existing,
             })
         }).collect::<Vec<_>>(),
@@ -131,7 +132,7 @@ fn has_metadata(fields: &Fields) -> bool {
 
 fn paper_details(fields: &Fields) -> Value {
     let mut details = Fields::new();
-    for key in ["title", "doi", "venue", "publisher", "url"] {
+    for key in ["title", "type", "doi", "venue", "publisher", "url"] {
         if let Some(value) = fields.get(key).and_then(Value::as_str) {
             details.insert(key.into(), json!(value));
         }
@@ -157,33 +158,76 @@ fn paper_details(fields: &Fields) -> Value {
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     details.insert("identifiers".into(), json!(identifiers));
+    let abstract_text = text(fields, "abstract");
+    if !abstract_text.is_empty() {
+        let mut chars = abstract_text.chars();
+        let excerpt: String = chars.by_ref().take(1200).collect();
+        details.insert("abstract_excerpt".into(), json!(excerpt));
+        details.insert("abstract_truncated".into(), json!(chars.next().is_some()));
+    }
     json!(details)
 }
 
-fn different_metadata(source: &Fields, local: &Fields) -> bool {
+fn metadata_differences(source: &Fields, local: &Fields) -> Vec<&'static str> {
+    let mut differences = Vec::new();
     let identities = reference_keys(source);
     let other = reference_keys(local);
-    identities.iter().any(|key| {
-        key.split_once(':').is_some_and(|(scheme, _)| {
-            let mut comparable = other
-                .iter()
-                .filter(|value| {
-                    value
-                        .split_once(':')
-                        .is_some_and(|(kind, _)| kind == scheme)
-                })
-                .peekable();
-            comparable.peek().is_some() && !comparable.any(|value| value == key)
+    let unmatched = |left: &[String], right: &[String]| {
+        left.iter().any(|key| {
+            key.split_once(':').is_some_and(|(scheme, _)| {
+                let mut comparable = right
+                    .iter()
+                    .filter(|value| {
+                        value
+                            .split_once(':')
+                            .is_some_and(|(kind, _)| kind == scheme)
+                    })
+                    .peekable();
+                comparable.peek().is_some() && !comparable.any(|value| value == key)
+            })
         })
-    }) || ["title", "venue", "publisher"].iter().any(|field| {
+    };
+    if unmatched(&identities, &other) || unmatched(&other, &identities) {
+        differences.push("identifiers");
+    }
+    for field in ["title", "venue", "publisher"] {
         let a = text(source, field);
         let b = text(local, field);
-        !a.is_empty() && !b.is_empty() && normalize(a) != normalize(b)
-    }) || {
-        let a = authors(source);
-        let b = authors(local);
-        !a.is_empty() && !b.is_empty() && a != b
-    } || matches!((source.get("year").and_then(Value::as_i64),local.get("year").and_then(Value::as_i64)), (Some(a),Some(b)) if a!=b)
+        if !a.is_empty() && !b.is_empty() && normalize(a) != normalize(b) {
+            differences.push(field);
+        }
+    }
+    let source_type = text(source, "type");
+    let local_type = text(local, "type");
+    if !source_type.is_empty()
+        && !local_type.is_empty()
+        && source_type != "other"
+        && local_type != "other"
+        && source_type != local_type
+    {
+        differences.push("type");
+    }
+    let a = authors(source);
+    let b = authors(local);
+    if !a.is_empty() && !b.is_empty() && a != b {
+        differences.push("authors");
+    }
+    if matches!((source.get("year").and_then(Value::as_i64),local.get("year").and_then(Value::as_i64)), (Some(a),Some(b)) if a!=b)
+    {
+        differences.push("year");
+    }
+    if matches!((reference_url(source), reference_url(local)), (Some(a), Some(b)) if a != b) {
+        differences.push("url");
+    }
+    let source_abstract = text(source, "abstract");
+    let local_abstract = text(local, "abstract");
+    if !source_abstract.is_empty() && !local_abstract.is_empty() {
+        let collapse = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapse(source_abstract) != collapse(local_abstract) {
+            differences.push("abstract");
+        }
+    }
+    differences
 }
 
 #[derive(Default)]
@@ -357,6 +401,7 @@ fn local_conflict(
             "id":id,"reference":paper_details(&known.fields[id]),
             "pdfs":known.file_list(*id).iter().map(|(_, pdf)| pdf).collect::<Vec<_>>(),
             "pdf_differs":known.pdf_differs(*id, files),
+            "differences":metadata_differences(&row.fields, &known.fields[id]),
             "archived_records":known.required_restore(*id,files)
         })).collect::<Vec<_>>()
     })
@@ -740,7 +785,8 @@ pub(super) fn plan(
                 && !pdf_differs(*id)
                 && known.required_restore(*id, &files_to_review).is_empty()
                 && (!read_only_reuse || !adds_pdf(*id))
-                && (previous.is_some() || !different_metadata(source, &known.fields[id]))
+                && (previous.is_some()
+                    || metadata_differences(source, &known.fields[id]).is_empty())
         });
         let conflict = || {
             local_conflict(

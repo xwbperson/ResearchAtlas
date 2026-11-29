@@ -1592,6 +1592,113 @@ fn topic_import_reuses_doi_across_doi_and_identifier_fields() {
 }
 
 #[test]
+fn topic_import_reviews_conflicting_reference_type_url_and_abstract() {
+    let temp = tempfile::tempdir().unwrap();
+    let pdf = b"%PDF-1.4\n% same paper\n%%EOF\n";
+    let long_abstract = format!("{} 原始结论", "证".repeat(1200));
+    let original = json!({"title":"同一论文", "type":"article", "doi":"10.1234/same",
+        "url":"https://example.invalid/Paper", "abstract":long_abstract});
+    for field in ["type", "url", "abstract", "abstract_case", "identifiers"] {
+        let workspace = Workspace::create(temp.path().join(field), field).unwrap();
+        let direction = add_direction(&workspace);
+        let first = temp.path().join(format!("{field}-first.zip"));
+        let mut local = original.clone();
+        if field == "identifiers" {
+            local["identifiers"] = json!({"doi":"10.1234/other"});
+        } else if field == "abstract_case" {
+            local["abstract"] = json!("The P value is measured.");
+        }
+        paper_zip(&first, "第一个选题", local, "paper.pdf", pdf, None);
+        apply(&workspace, request(&first, direction));
+        let reference = workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Reference),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0);
+        let mut incoming = original.clone();
+        if field == "abstract_case" {
+            incoming["abstract"] = json!("The p value is measured.");
+        } else if field != "identifiers" {
+            incoming[field] = match field {
+                "type" => json!("preprint"),
+                "url" => json!("https://example.invalid/paper"),
+                _ => json!(format!("{} 不同结论", "证".repeat(1200))),
+            };
+        }
+        let second = temp.path().join(format!("{field}-second.zip"));
+        paper_zip(&second, "第二个选题", incoming, "renamed.pdf", pdf, None);
+        let mut options = request(&second, direction);
+        let before = workspace.info().unwrap();
+        let error = workspace.preview_import(options.clone()).unwrap_err();
+        assert_eq!(error.code, "REFERENCE_REVIEW_REQUIRED");
+        let conflict = &error.details["conflicts"][0];
+        let candidate = &conflict["candidates"][0];
+        assert_eq!(candidate["id"], json!(reference.id));
+        let expected_difference = if field == "abstract_case" {
+            "abstract"
+        } else {
+            field
+        };
+        assert!(
+            candidate["differences"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(expected_difference))
+        );
+        assert_eq!(conflict["source"]["type"].is_string(), true);
+        if field == "abstract" {
+            assert_eq!(conflict["source"]["abstract_truncated"], true);
+            assert_eq!(candidate["reference"]["abstract_truncated"], true);
+        }
+        assert_eq!(workspace.info().unwrap(), before);
+        options.reference_choices.insert(
+            "paper".into(),
+            ReferenceChoice::Reuse {
+                id: reference.id,
+                keep_incoming_pdfs: true,
+            },
+        );
+        apply(&workspace, options);
+        assert_eq!(workspace.info().unwrap().reference_count, 1);
+        assert_eq!(
+            workspace.record(reference.id).unwrap().fields,
+            reference.fields
+        );
+    }
+}
+
+#[test]
+fn topic_import_ignores_equivalent_url_and_abstract_formatting() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("工作区"), "规范化书目").unwrap();
+    let direction = add_direction(&workspace);
+    let pdf = b"%PDF-1.4\n% same paper\n%%EOF\n";
+    let first = temp.path().join("first.zip");
+    let metadata = json!({"title":"同一论文", "type":"article", "doi":"10.1234/same",
+        "url":"HTTPS://Example.COM:443/Paper", "abstract":"第一行\n  第二行"});
+    paper_zip(
+        &first,
+        "第一个选题",
+        metadata.clone(),
+        "paper.pdf",
+        pdf,
+        None,
+    );
+    apply(&workspace, request(&first, direction));
+    let mut equivalent = metadata;
+    equivalent["url"] = json!("https://example.com/Paper");
+    equivalent["abstract"] = json!("第一行 第二行");
+    equivalent["type"] = json!("other");
+    let second = temp.path().join("second.zip");
+    paper_zip(&second, "第二个选题", equivalent, "renamed.pdf", pdf, None);
+    apply(&workspace, request(&second, direction));
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+}
+
+#[test]
 fn direction_import_rejects_directory_records_and_json_cannot_read_neighboring_files() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "范围验收").unwrap();
