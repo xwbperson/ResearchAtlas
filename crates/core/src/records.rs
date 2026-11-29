@@ -378,6 +378,11 @@ pub(crate) fn persist_record(connection: &Connection, record: &Record) -> Result
             identity_key,
         ],
     )?;
+    index_reference_identifiers(connection, record)?;
+    Ok(())
+}
+
+pub(crate) fn index_reference_identifiers(connection: &Connection, record: &Record) -> Result<()> {
     if record.kind == Kind::Reference {
         connection.execute(
             "DELETE FROM reference_identifiers WHERE record_id = ?1",
@@ -393,34 +398,81 @@ pub(crate) fn persist_record(connection: &Connection, record: &Record) -> Result
     Ok(())
 }
 
+fn canonical_doi(value: &str) -> Option<String> {
+    let canonical = normalize(value);
+    let canonical = canonical
+        .strip_prefix("doi:")
+        .map(str::trim)
+        .unwrap_or(&canonical);
+    let doi = [
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi.org/",
+        "dx.doi.org/",
+    ]
+    .iter()
+    .find_map(|prefix| canonical.strip_prefix(prefix))
+    .unwrap_or(canonical)
+    .trim();
+    (!doi.is_empty()).then(|| doi.to_owned())
+}
+
 pub(crate) fn reference_keys(fields: &Fields) -> Vec<String> {
-    let mut identifiers = Vec::new();
-    if let Some(doi) = fields.get("doi").and_then(Value::as_str) {
-        let canonical = normalize(doi);
-        let doi = [
-            "https://doi.org/",
-            "http://doi.org/",
-            "https://dx.doi.org/",
-            "http://dx.doi.org/",
-            "doi:",
-        ]
-        .iter()
-        .find_map(|prefix| canonical.strip_prefix(prefix))
-        .unwrap_or(&canonical)
-        .trim();
-        if !doi.is_empty() {
-            identifiers.push(format!("doi:{doi}"));
-        }
+    let mut identifiers = std::collections::BTreeSet::new();
+    if let Some(doi) = fields
+        .get("doi")
+        .and_then(Value::as_str)
+        .and_then(canonical_doi)
+    {
+        identifiers.insert(format!("doi:{doi}"));
     }
     if let Some(values) = fields.get("identifiers").and_then(Value::as_object) {
         for (kind, value) in values {
             if let Some(value) = value.as_str().filter(|value| !value.trim().is_empty()) {
-                identifiers.push(format!("{}:{}", normalize(kind), normalize(value)));
+                let kind = normalize(kind);
+                if kind == "doi" {
+                    if let Some(doi) = canonical_doi(value) {
+                        identifiers.insert(format!("doi:{doi}"));
+                    }
+                } else {
+                    identifiers.insert(format!("{kind}:{}", normalize(value)));
+                }
             }
         }
     }
-    identifiers
+    identifiers.into_iter().collect()
 }
+
+pub(crate) fn reference_lookup_keys(fields: &Fields) -> Vec<String> {
+    let canonical = reference_keys(fields);
+    let mut lookup: std::collections::BTreeSet<_> = canonical.iter().cloned().collect();
+    for key in canonical {
+        if let Some(doi) = key.strip_prefix("doi:") {
+            // Older indexes stored the unstripped value from identifiers.doi.
+            for prefix in [
+                "doi:",
+                "doi: ",
+                "doi.org/",
+                "dx.doi.org/",
+                "https://doi.org/",
+                "http://doi.org/",
+                "https://dx.doi.org/",
+                "http://dx.doi.org/",
+            ] {
+                lookup.insert(format!("doi:{prefix}{doi}"));
+            }
+        }
+    }
+    lookup.into_iter().collect()
+}
+
+pub(crate) const LEGACY_DOI_INDEX_CONDITION: &str = "(
+    identifier GLOB 'doi:doi:*' OR identifier GLOB 'doi:doi.org/*'
+    OR identifier GLOB 'doi:dx.doi.org/*' OR identifier GLOB 'doi:http://doi.org/*'
+    OR identifier GLOB 'doi:https://doi.org/*' OR identifier GLOB 'doi:http://dx.doi.org/*'
+    OR identifier GLOB 'doi:https://dx.doi.org/*')";
 
 pub(crate) fn canonical_web_url(value: &str) -> Option<String> {
     if value
@@ -454,31 +506,48 @@ pub(crate) fn matching_reference(
     connection: &Connection,
     fields: &Fields,
 ) -> Result<Option<Record>> {
-    let mut matches = std::collections::HashSet::new();
-    let mut statement = connection.prepare_cached(
-        "SELECT record_id FROM reference_identifiers WHERE identifier = ?1 LIMIT 2",
-    )?;
-    for identifier in reference_keys(fields) {
+    let wanted: std::collections::BTreeSet<_> = reference_keys(fields).into_iter().collect();
+    let mut candidates = std::collections::HashSet::new();
+    let mut statement = connection
+        .prepare_cached("SELECT record_id FROM reference_identifiers WHERE identifier = ?1")?;
+    for identifier in reference_lookup_keys(fields) {
         let rows = statement.query_map([identifier], |row| row.get::<_, String>(0))?;
         for id in rows {
-            matches.insert(id?);
+            candidates.insert(id?);
         }
-        if matches.len() > 1 {
+    }
+    // Legacy identifiers.doi values could include a prefix and arbitrary spaces.
+    // Restrict the compatibility lookup to those old DOI key prefixes.
+    let mut legacy = connection.prepare_cached(&format!(
+        "SELECT record_id FROM reference_identifiers WHERE {LEGACY_DOI_INDEX_CONDITION} AND instr(identifier, ?1)>0"
+    ))?;
+    for doi in wanted.iter().filter_map(|key| key.strip_prefix("doi:")) {
+        for row in legacy.query_map([doi], |row| row.get::<_, String>(0))? {
+            candidates.insert(row?);
+        }
+    }
+    let mut matched = None;
+    for id in candidates {
+        let id = Uuid::parse_str(&id)
+            .map_err(|_| Error::new("WORKSPACE_CORRUPT", "文献索引 ID 无效"))?;
+        let record = require_record(connection, id)?;
+        if record.kind != Kind::Reference
+            || record.deleted_at.is_some()
+            || !reference_keys(&record.fields)
+                .iter()
+                .any(|key| wanted.contains(key))
+        {
+            continue;
+        }
+        if matched.is_some() {
             return Err(Error::new(
                 "REFERENCE_CONFLICT",
                 "文献标识匹配了多个本地记录",
             ));
         }
+        matched = Some(record);
     }
-    matches
-        .into_iter()
-        .next()
-        .map(|id| {
-            let id = Uuid::parse_str(&id)
-                .map_err(|_| Error::new("WORKSPACE_CORRUPT", "文献索引 ID 无效"))?;
-            require_record(connection, id)
-        })
-        .transpose()
+    Ok(matched)
 }
 
 pub(crate) fn active_children(

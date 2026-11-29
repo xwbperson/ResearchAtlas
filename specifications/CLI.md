@@ -29,6 +29,8 @@
 
 来源 URL 须为有效的 HTTP 或 HTTPS 地址。文献手动查重和纯新增导入使用同一解析及比较规则：协议与域名归一，路径、查询参数及片段区分大小写；同 URL 属于人工判断的候选，不作为自动复用的唯一依据。解析只在本地进行。
 
+`doi` 与 `identifiers` 对象中的 `doi` 使用同一规范化规则，接受裸 DOI、`doi:`、`doi.org/`、`dx.doi.org/` 及对应 HTTP(S) 链接。读取旧索引时兼容原始带前缀的 DOI 条目，匹配前重新核对文献字段。`workspace rebuild-index` 会同时重建搜索及文献标识索引，不修改书目元数据。
+
 纯新增导入或任务回写遇到已归档的文献、同散列附件或附件关联时，`REFERENCE_REVIEW_REQUIRED` 的候选 `archived_records` 给出待处理对象的 `id`、`kind` 和 `revision`。需要复用的文献关联本身已归档时，`REFERENCE_LINK_ARCHIVED` 提供关联的 `id`、`revision` 和 `record_key`。可由用户明确发起独立 `batch apply`，使用各自修订执行 `archive` 且 `archived: false`，再重新生成导入计划；也可在允许时另建或跳过。取消归档不是导入的一部分，不会随取消导入回滚。
 
 `relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。

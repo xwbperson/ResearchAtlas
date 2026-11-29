@@ -1429,6 +1429,65 @@ fn paper_urls_normalize_authority_but_keep_case_sensitive_components() {
 }
 
 #[test]
+fn topic_import_reuses_doi_across_doi_and_identifier_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "DOI 复用").unwrap();
+    let direction = add_direction(&workspace);
+    let pdf = b"%PDF-1.4\n% same paper\n%%EOF\n";
+    let first = temp.path().join("first.zip");
+    paper_zip(
+        &first,
+        "第一个选题",
+        json!({"title":"同一文献","type":"article",
+        "identifiers":{"DOI":"doi: https://doi.org/10.1234/Example"}}),
+        "first.pdf",
+        pdf,
+        None,
+    );
+    apply(&workspace, request(&first, direction));
+    let paper = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let second = temp.path().join("second.zip");
+    paper_zip(
+        &second,
+        "第二个选题",
+        json!({"title":"同一文献","type":"article",
+        "doi":"doi.org/10.1234/example"}),
+        "renamed.pdf",
+        pdf,
+        None,
+    );
+    let result = apply(&workspace, request(&second, direction));
+    assert!(
+        result["data"]["report"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["record_key"] == "paper"
+                && record["action"] == "reuse"
+                && record["target"]["id"] == json!(paper.id))
+    );
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+    assert_eq!(
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Attachment),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn direction_import_rejects_directory_records_and_json_cannot_read_neighboring_files() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "范围验收").unwrap();

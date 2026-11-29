@@ -184,6 +184,88 @@ fn reference_candidates_normalize_url_authority_without_folding_paths_or_queries
 }
 
 #[test]
+fn doi_matching_supports_legacy_identifier_indexes_without_rewriting_metadata() {
+    use research_core::dispatch;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "旧 DOI 索引").unwrap();
+    let [paper, other] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"reference","id":paper,"fields":{
+            "title":"原始文献","type":"article","identifiers":{"DOI":"doi:   https://doi.org/10.1234/Example"}}},
+        {"action":"create","kind":"reference","id":other,"fields":{
+            "title":"不同文献","type":"article","identifiers":{"doi":"doi:   https://doi.org/10.1234/Example-extra"}}}
+    ]})).unwrap();
+    let before = workspace.record(paper).unwrap();
+    {
+        let db =
+            rusqlite::Connection::open(workspace.root().join("data/workspace.sqlite")).unwrap();
+        for (id, key) in [
+            (paper, "doi:doi:   https://doi.org/10.1234/example"),
+            (other, "doi:doi:   https://doi.org/10.1234/example-extra"),
+        ] {
+            db.execute(
+                "DELETE FROM reference_identifiers WHERE record_id=?1",
+                [id.to_string()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO reference_identifiers(record_id,identifier) VALUES(?1,?2)",
+                rusqlite::params![id.to_string(), key],
+            )
+            .unwrap();
+        }
+    }
+    let fields = json!({"title":"新题名","doi":"doi.org/10.1234/EXAMPLE"});
+    let page = dispatch(&workspace, "reference candidates", json!({"fields":fields})).unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["record"]["id"], json!(paper));
+    assert!(
+        items[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("identifier"))
+    );
+    assert_eq!(
+        dispatch(&workspace, "reference duplicate", json!({"fields":fields})).unwrap()["id"],
+        json!(paper)
+    );
+    assert_eq!(workspace.record(paper).unwrap(), before);
+
+    workspace.rebuild_index().unwrap();
+    let db = rusqlite::Connection::open(workspace.root().join("data/workspace.sqlite")).unwrap();
+    let stored: String = db
+        .query_row(
+            "SELECT identifier FROM reference_identifiers WHERE record_id=?1",
+            [paper.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "doi:10.1234/example");
+    drop(db);
+    assert_eq!(workspace.record(paper).unwrap(), before);
+    assert_eq!(
+        dispatch(&workspace, "reference duplicate", json!({"fields":fields})).unwrap()["id"],
+        json!(paper)
+    );
+    let revision = workspace.record(other).unwrap().revision;
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{"action":"update","id":other,
+        "expect_revision":revision,"fields":{"identifiers":{"doi":"10.1234/example"}}}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        dispatch(&workspace, "reference duplicate", json!({"fields":fields}))
+            .unwrap_err()
+            .code,
+        "REFERENCE_CONFLICT"
+    );
+}
+
+#[test]
 fn reference_connections_report_archived_paths_and_archived_sections_remain_selectable() {
     use research_core::{Kind, RecordQuery, dispatch};
 

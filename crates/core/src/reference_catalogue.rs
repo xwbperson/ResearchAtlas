@@ -1,5 +1,8 @@
 use crate::queries::path_titles_with_archive;
-use crate::records::{normalize, reference_keys, reference_url, require_record, required_string};
+use crate::records::{
+    LEGACY_DOI_INDEX_CONDITION, normalize, reference_keys, reference_lookup_keys, reference_url,
+    require_record, required_string,
+};
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -57,6 +60,11 @@ impl Workspace {
         crate::domain::validate_fields(Kind::Reference, &query.fields)?;
         let title = normalize(required_string(&query.fields, "title")?);
         let identifiers: BTreeSet<_> = reference_keys(&query.fields).into_iter().collect();
+        let lookup = reference_lookup_keys(&query.fields);
+        let doi_values: Vec<_> = identifiers
+            .iter()
+            .filter_map(|key| key.strip_prefix("doi:"))
+            .collect();
         let authors = normalized_authors(&query.fields);
         let year = query.fields.get("year").and_then(Value::as_i64);
         let url = reference_url(&query.fields);
@@ -82,10 +90,12 @@ impl Workspace {
             let revision: i64 = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
             // The metadata index folds case and stores the original URL, so it cannot reliably
             // prefilter parsed URLs with equivalent hosts, ports or Unicode representations.
-            let mut statement = db.prepare(
+            let mut statement = db.prepare(&format!(
                 "WITH possible(id) AS (
                     SELECT record_id FROM reference_identifiers WHERE identifier IN (SELECT value FROM json_each(?1))
                     UNION SELECT record_id FROM search_index WHERE ?2<>'' AND instr(metadata,?2)>0
+                    UNION SELECT record_id FROM reference_identifiers WHERE {LEGACY_DOI_INDEX_CONDITION}
+                        AND EXISTS (SELECT 1 FROM json_each(?6) WHERE instr(identifier,value)>0)
                     UNION SELECT id FROM records WHERE ?3 AND kind='reference' AND deleted_at IS NULL
                         AND json_type(fields,'$.url')='text' AND (?4 IS NULL OR id>?4)
                         AND (?5 IS NULL OR id<>?5)
@@ -94,12 +104,13 @@ impl Workspace {
                  WHERE ref.kind='reference' AND ref.deleted_at IS NULL AND (?4 IS NULL OR ref.id>?4)
                    AND (?5 IS NULL OR ref.id<>?5)
                  ORDER BY ref.id"
-            ).map_err(|error| match error.to_string().contains("no such table: search_index") {
+            )).map_err(|error| match error.to_string().contains("no such table: search_index") {
                 true => Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引"),
                 false => error.into(),
             })?;
-            let rows = statement.query_map(params![serde_json::to_string(&identifiers)?,search_title,url.is_some(),
-                query.cursor.map(|id|id.to_string()),query.exclude_id.map(|id|id.to_string())], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
+            let rows = statement.query_map(params![serde_json::to_string(&lookup)?,search_title,url.is_some(),
+                query.cursor.map(|id|id.to_string()),query.exclude_id.map(|id|id.to_string()),
+                serde_json::to_string(&doi_values)?], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
             let mut items = Vec::new();
             let mut last = None;
             let mut has_more = false;

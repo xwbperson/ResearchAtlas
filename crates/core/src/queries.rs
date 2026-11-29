@@ -1,6 +1,7 @@
 use crate::journal::FileChanges;
 use crate::records::{
-    active_children, active_tree_records, normalize, record_by_id, require_record, required_string,
+    active_children, active_tree_records, index_reference_identifiers, normalize, record_by_id,
+    require_record, required_string,
 };
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
 use rusqlite::{Connection, params};
@@ -319,7 +320,8 @@ impl Workspace {
                      record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id) ON DELETE CASCADE,
                      metadata TEXT NOT NULL, body TEXT NOT NULL, body_normalized TEXT NOT NULL
                  ) STRICT;
-                 DELETE FROM search_index;",
+                 DELETE FROM search_index;
+                 DELETE FROM reference_identifiers;",
                 )?;
                 let mut cursor = None;
                 let mut indexed = 0;
@@ -335,6 +337,7 @@ impl Workspace {
                         },
                     )?;
                     for record in page.items {
+                        index_reference_identifiers(db, &record)?;
                         if let Err(error) = index_record(db, self, files, &record, true) {
                             if !matches!(
                                 error.code,
