@@ -924,3 +924,86 @@ fn authorizes_topic_returns_after_restart_and_rejects_a_different_destination() 
     );
     assert_eq!(workspace.info().unwrap().topic_count, 2);
 }
+
+#[test]
+fn purging_a_returned_topic_does_not_reset_the_task_topic_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "任务限额").unwrap();
+    let direction_id = Uuid::new_v4();
+    direction(&workspace, direction_id, "任务方向");
+    let task = workspace
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({
+                "target_id":direction_id,"create_topics":true,"topic_limit":1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let first = temp.path().join("first");
+    result_package(
+        &first,
+        workspace.info().unwrap().workspace_id,
+        task.payload.task_id,
+        direction_id,
+        direction_id,
+        "第一次回写",
+    );
+    let options = request(json!({"path":first}));
+    let preview = workspace.preview_import(options.clone()).unwrap();
+    workspace
+        .apply_import(
+            Uuid::new_v4(),
+            options,
+            preview["plan"].as_str().unwrap().into(),
+        )
+        .unwrap();
+    let topic = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Topic),
+            scope_id: Some(direction_id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let mutation =
+        json!({"action":"delete","id":topic.id,"expect_revision":topic.revision,"confirmed":true});
+    let revision = workspace
+        .preview_batch(json!({"operations":[mutation]}))
+        .unwrap()["workspace_revision"]
+        .clone();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"expect_workspace_revision":revision,"operations":[mutation]}),
+        )
+        .unwrap();
+    let batch = workspace.record(topic.id).unwrap().delete_batch_id.unwrap();
+    let plan = serde_json::to_value(workspace.preview_trash_purge(batch).unwrap()).unwrap();
+    assert_eq!(plan["blockers"], json!([]));
+    workspace
+        .apply_trash_purge(
+            Uuid::new_v4(),
+            batch,
+            plan["workspace_revision"].as_i64().unwrap(),
+            "永久清理",
+        )
+        .unwrap();
+    let second = temp.path().join("second");
+    result_package(
+        &second,
+        workspace.info().unwrap().workspace_id,
+        task.payload.task_id,
+        direction_id,
+        direction_id,
+        "超限回写",
+    );
+    assert_eq!(
+        workspace
+            .preview_import(request(json!({"path":second})))
+            .unwrap_err()
+            .code,
+        "TASK_SCOPE_VIOLATION"
+    );
+}

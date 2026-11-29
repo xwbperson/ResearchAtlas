@@ -458,12 +458,6 @@ pub(super) fn plan(
             .get(key)
             .map(|value| crate::diagnostics::parse_id(value))
             .transpose()?;
-        if let Some(id) = previous
-            && !known.fields.contains_key(&id)
-        {
-            return Err(Error::new("IMPORT_CONFLICT", "已导入的文献记录不可用")
-                .with_details(json!({"record_key":key,"id":id})));
-        }
         let files = incoming_files
             .get(key)
             .into_iter()
@@ -507,6 +501,12 @@ pub(super) fn plan(
             skipped_papers.insert(row.record_key.clone());
             result.skipped.insert(row.record_key.clone());
             continue;
+        }
+        if let Some(id) = previous {
+            super::require_previous_record(db, row, id).map_err(|mut error| {
+                error.details["reference_skip_supported"] = json!(true);
+                error
+            })?;
         }
         if result.package_references.contains_key(key) || result.references.get(key) == Some(&None)
         {
@@ -720,7 +720,15 @@ pub(super) fn plan(
                 .transpose()?
                 .or_else(|| result.attachments.get(key).copied());
             if let Some(id) = mapped {
-                let record = crate::records::require_record(db, id)?;
+                let record = if already_imported.contains_key(key) {
+                    let index = graph
+                        .keys
+                        .get(key.as_str())
+                        .ok_or_else(|| Error::new("INVALID_PACKAGE", "附件映射缺少包内记录"))?;
+                    super::require_previous_record(db, &package.records[*index], id)?
+                } else {
+                    crate::records::require_record(db, id)?
+                };
                 if record.kind != crate::Kind::Attachment
                     || record.deleted_at.is_some()
                     || text(&record.fields, "sha256") != hash

@@ -739,6 +739,7 @@ struct Importer<'a, 'b> {
     intent: ImportIntent,
     workspace_id: Uuid,
     mapping: HashMap<usize, Mapping>,
+    modified_mappings: HashSet<String>,
     report: ImportReport,
     template_changed: bool,
     instantiate: Vec<Uuid>,
@@ -980,6 +981,7 @@ fn execute_import(
             }
         }
     }
+    let modified_mappings = modified_import_mappings(db, package.manifest.package_id)?;
     let mut importer = Importer {
         editor: Editor::new(
             workspace,
@@ -997,6 +999,7 @@ fn execute_import(
         intent,
         workspace_id,
         mapping: HashMap::new(),
+        modified_mappings,
         template_changed: false,
         report: ImportReport {
             intent,
@@ -1087,7 +1090,7 @@ fn execute_import(
         }
         importer.mapping.insert(position, mapping.clone());
         importer.add_outcome(raw, action, Some(mapping.clone()), differences);
-        if action != "already_applied" {
+        if !matches!(action, "already_applied" | "already_modified") {
             db.execute(
                 "INSERT INTO import_mappings (package_id, record_key, target_id, template_version, operation_id)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1314,6 +1317,12 @@ impl Importer<'_, '_> {
                 .map_err(|_| Error::new("WORKSPACE_CORRUPT", "已记录的导入映射无效"))?;
             self.validate_previous_mount(index, raw, id)?;
             if raw.kind == "template" {
+                let stored_version = version
+                    .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "已记录的模板映射缺少版本"))?;
+                if template_by_version(self.editor.db, id, stored_version)?.is_none() {
+                    return Err(Error::new("IMPORT_MAPPING_CONFLICT", "此数据包对应的模板版本已不可用")
+                        .with_details(json!({"record_key":raw.record_key,"target_id":id,"version":stored_version})));
+                }
                 let requested = self
                     .request
                     .template_map
@@ -1333,7 +1342,12 @@ impl Importer<'_, '_> {
                     .with_details(json!({"record_key":raw.record_key,"id":id,"version":version})));
                 }
             }
-            return Ok((Mapping { id, version }, "already_applied", Vec::new()));
+            let action = if self.modified_mappings.contains(&raw.record_key) {
+                "already_modified"
+            } else {
+                "already_applied"
+            };
+            return Ok((Mapping { id, version }, action, Vec::new()));
         }
         if raw.kind == "template" {
             return self.template(raw);
@@ -2017,9 +2031,12 @@ impl Importer<'_, '_> {
     }
 
     fn validate_previous_mount(&self, index: usize, raw: &ExchangeRecord, id: Uuid) -> Result<()> {
+        if raw.kind == "template" {
+            return Ok(());
+        }
+        let item = require_previous_record(self.editor.db, raw, id)?;
         if self.root_indices.contains(&index) && override_parent(raw, self.request) {
-            let item = require_record(self.editor.db, id)?;
-            if item.scope_id != self.request.target_parent_id || item.deleted_at.is_some() {
+            if item.scope_id != self.request.target_parent_id {
                 return Err(Error::new(
                     "IMPORT_MAPPING_CONFLICT",
                     "已经导入的对象与新的挂载位置不同",
@@ -2064,6 +2081,54 @@ impl Importer<'_, '_> {
         rewritten.push_str(&body[from..]);
         Ok(rewritten)
     }
+}
+
+fn require_previous_record(db: &Connection, raw: &ExchangeRecord, id: Uuid) -> Result<Record> {
+    let item = record_by_id(db, id)?.ok_or_else(|| {
+        Error::new(
+            "IMPORT_MAPPING_CONFLICT",
+            "此数据包对应的对象已永久清理或不可用，不能自动重新创建",
+        )
+        .with_details(
+            json!({"record_key":raw.record_key,"target_id":id,"kind":raw.kind,"reason":"missing"}),
+        )
+    })?;
+    if item.deleted_at.is_some() {
+        return Err(Error::new(
+            "IMPORT_MAPPING_CONFLICT",
+            "此数据包对应的对象在回收站，请先恢复对象，或排除该记录",
+        )
+        .with_details(
+            json!({"record_key":raw.record_key,"target_id":id,"kind":raw.kind,"reason":"in_trash"}),
+        ));
+    }
+    if item.kind != raw.entity_kind()? {
+        return Err(Error::new(
+            "IMPORT_MAPPING_CONFLICT",
+            "此数据包原来的映射目标类型已改变",
+        )
+        .with_details(
+            json!({"record_key":raw.record_key,"target_id":id,"reason":"kind_mismatch"}),
+        ));
+    }
+    Ok(item)
+}
+
+fn modified_import_mappings(db: &Connection, package_id: Uuid) -> Result<HashSet<String>> {
+    let mut statement = db.prepare(
+        "SELECT DISTINCT mapping.record_key
+         FROM import_mappings mapping
+         JOIN committed_operations original ON original.operation_id=mapping.operation_id
+         JOIN change_entries change ON change.record_id=mapping.target_id
+         JOIN committed_operations later ON later.operation_id=change.operation_id
+         WHERE mapping.package_id=?1 AND change.before_json IS NOT NULL
+           AND json_extract(later.result_json,'$.workspace_revision') > json_extract(original.result_json,'$.workspace_revision')
+           AND json_remove(change.before_json,'$.revision','$.updated_at')
+             <> json_remove(change.after_json,'$.revision','$.updated_at')",
+    )?;
+    Ok(statement
+        .query_map([package_id.to_string()], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn differences(existing: &Record, fields: &Fields, body: Option<&str>) -> Vec<String> {

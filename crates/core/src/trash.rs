@@ -8,9 +8,21 @@ use crate::{Draft, Error, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use uuid::Uuid;
+
+// Older workspaces may still contain active links or folders owned by a deleted
+// object. They are invisible while the owner is in the trash and belong to the
+// same permanent cleanup; independently deleted records stay in their own batch.
+const PURGE_TARGET: &str = "WITH RECURSIVE target(id) AS (
+    SELECT id FROM records WHERE delete_batch_id = ?1
+    UNION
+    SELECT child.id FROM records child JOIN target parent ON
+        (child.kind IN ('relation','reference_evidence') AND child.scope_id=parent.id)
+        OR (child.kind='attachment_folder' AND json_extract(child.fields,'$.owner_id')=parent.id)
+    WHERE child.deleted_at IS NULL
+)";
 
 #[derive(Serialize)]
 pub struct TrashPurgePreview {
@@ -94,6 +106,11 @@ impl Workspace {
                         .with_details(json!({"blockers":blockers})));
                 }
 
+                // Fold legacy hidden dependants into the batch inside the same
+                // transaction; they will be removed below, never exposed active.
+                db.execute(&format!("{PURGE_TARGET} UPDATE records SET deleted_at=?2, delete_batch_id=?1
+                    WHERE id IN target AND deleted_at IS NULL"), params![batch.to_string(), crate::workspace::now()])?;
+
                 // Only registered files owned by this batch are removed. Asset blobs can be shared.
                 for record in &records {
                     if let Some((path, hash)) = record.body_path.as_ref().zip(record.body_hash.as_ref()) {
@@ -113,15 +130,8 @@ impl Workspace {
                     files.remove(path, hash)?;
                 }
 
-                // Keep operation IDs to prevent old requests from recreating purged content.
-                // Their former results could contain the deleted titles or full record fields.
-                db.execute(
-                    &format!("UPDATE committed_operations
-                              SET result_json = json_set(result_json, '$.data', json('{{\"purged_history\":true}}'))
-                              WHERE operation_id IN (SELECT operation_id FROM change_entries
-                                                      WHERE record_id IN ({batch_filter}))"),
-                    [&batch_key],
-                )?;
+                retain_task_topic_limits(db, &batch_key)?;
+                redact_purged_history(db, &batch_key, &records)?;
                 db.execute(
                     &format!("DELETE FROM change_entries WHERE record_id IN ({batch_filter})"),
                     [&batch_key],
@@ -131,6 +141,7 @@ impl Workspace {
                      SELECT 'retired_record:' || id, 'true' FROM records WHERE delete_batch_id = ?1",
                     [&batch_key],
                 )?;
+                db.execute(&format!("DELETE FROM reference_identifiers WHERE record_id IN ({batch_filter})"), [&batch_key])?;
                 db.execute("DELETE FROM records WHERE delete_batch_id = ?1", [&batch_key])?;
                 Ok((true, json!({"batch_id":batch,"purged_records":records.len()})))
             },
@@ -146,10 +157,166 @@ fn revision(db: &Connection) -> Result<i64> {
     )?)
 }
 
-fn deleted_batch(db: &Connection, batch: Uuid) -> Result<Vec<Record>> {
+fn retain_task_topic_limits(db: &Connection, batch: &str) -> Result<()> {
     let mut statement = db.prepare(
-        "SELECT id FROM records WHERE delete_batch_id = ?1 ORDER BY updated_at DESC, id",
+        "SELECT returns.task_id, count(DISTINCT changes.record_id)
+         FROM change_entries changes
+         JOIN research_task_returns returns ON returns.operation_id=changes.operation_id
+         JOIN records item ON item.id=changes.record_id
+         WHERE item.delete_batch_id=?1 AND item.kind='topic' AND changes.before_json IS NULL
+         GROUP BY returns.task_id",
     )?;
+    let rows = statement
+        .query_map([batch], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for (task, count) in rows {
+        let key = format!("retired_task_topics:{task}");
+        let old: Option<String> = db
+            .query_row(
+                "SELECT value FROM workspace_settings WHERE key=?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let previous = old
+            .map(|value| serde_json::from_str::<i64>(&value))
+            .transpose()
+            .map_err(|_| Error::new("WORKSPACE_CORRUPT", "已清理任务选题的计数无效"))?
+            .unwrap_or(0);
+        let total = previous
+            .checked_add(count)
+            .filter(|total| *total >= 0)
+            .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "已清理任务选题的计数超出范围"))?;
+        db.execute(
+            "INSERT INTO workspace_settings(key,value) VALUES (?1,?2)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, total.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+fn redact_purged_history(db: &Connection, batch: &str, records: &[Record]) -> Result<()> {
+    let ids: HashSet<String> = records.iter().map(|record| record.id.to_string()).collect();
+    let mut keys: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut mappings = db.prepare(
+        "SELECT package_id,record_key FROM import_mappings
+        WHERE target_id IN (SELECT id FROM records WHERE delete_batch_id=?1)",
+    )?;
+    for row in mappings.query_map([batch], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (package, key) = row?;
+        keys.entry(package).or_default().insert(key);
+    }
+    drop(mappings);
+    let mut statement = db.prepare(
+        "SELECT operation_id,result_json FROM committed_operations operation
+         WHERE EXISTS (SELECT 1 FROM change_entries c JOIN records r ON r.id=c.record_id
+                       WHERE c.operation_id=operation.operation_id AND r.delete_batch_id=?1)
+            OR EXISTS (SELECT 1 FROM import_mappings m JOIN records r ON r.id=m.target_id
+                       WHERE m.operation_id=operation.operation_id AND r.delete_batch_id=?1)
+            OR (json_type(operation.result_json,'$.data.report.records')='array' AND EXISTS (
+                SELECT 1 FROM json_each(operation.result_json,'$.data.report.records') outcome
+                JOIN records r ON r.id=json_extract(outcome.value,'$.target.id')
+                WHERE r.delete_batch_id=?1
+            ))",
+    )?;
+    let rows = statement
+        .query_map([batch], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for (operation, raw) in rows {
+        let mut result: Value = serde_json::from_str(&raw)?;
+        let data = result
+            .get_mut("data")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "历史操作结果缺少数据"))?;
+        let package = data
+            .get("package_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let is_import = package.is_some()
+            && data
+                .get("report")
+                .and_then(Value::as_object)
+                .and_then(|report| report.get("records"))
+                .is_some_and(Value::is_array);
+        if is_import {
+            let package = package.expect("validated package");
+            let target_keys = keys.get(&package);
+            data.insert("purged_history".into(), json!(true));
+            data.insert("package_title".into(), json!("部分记录已永久清理"));
+            data.insert("source_name".into(), Value::Null);
+            if data
+                .get("target_parent_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.contains(id))
+            {
+                data.insert("target_parent_id".into(), Value::Null);
+            }
+            let report = data
+                .get_mut("report")
+                .and_then(Value::as_object_mut)
+                .expect("validated report");
+            if let Some(rows) = report.get_mut("records").and_then(Value::as_array_mut) {
+                rows.retain(|row| {
+                    let target = row
+                        .get("target")
+                        .and_then(|target| target.get("id"))
+                        .and_then(Value::as_str);
+                    let key = row.get("record_key").and_then(Value::as_str);
+                    !target.is_some_and(|id| ids.contains(id))
+                        && !key
+                            .is_some_and(|key| target_keys.is_some_and(|keys| keys.contains(key)))
+                });
+            }
+            if let Some(rows) = report
+                .get_mut("additional_changes")
+                .and_then(Value::as_array_mut)
+            {
+                rows.retain(|row| {
+                    !row.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| ids.contains(id))
+                });
+            }
+            if let Some(rows) = report
+                .get_mut("inferred_links")
+                .and_then(Value::as_array_mut)
+            {
+                rows.retain(|row| {
+                    !["id", "from", "to"].iter().any(|key| {
+                        row.get(*key)
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| ids.contains(id))
+                    })
+                });
+            }
+            // Omission notes may be arbitrary source text and can contain removed titles.
+            report.insert("omitted".into(), json!([]));
+            report.remove("review");
+        } else {
+            result["data"] = json!({"purged_history":true});
+        }
+        db.execute(
+            "UPDATE committed_operations SET result_json=?2 WHERE operation_id=?1",
+            params![operation, serde_json::to_string(&result)?],
+        )?;
+    }
+    Ok(())
+}
+
+fn deleted_batch(db: &Connection, batch: Uuid) -> Result<Vec<Record>> {
+    let mut statement = db.prepare(&format!(
+        "{PURGE_TARGET} SELECT records.id FROM records
+        JOIN target ON target.id=records.id ORDER BY records.updated_at DESC, records.id"
+    ))?;
     let records = statement
         .query_map([batch.to_string()], |row| row.get::<_, String>(0))?
         .map(|row| require_record(db, parse_id(&row?)?))
@@ -169,8 +336,7 @@ fn dependencies(
 ) -> Result<Vec<TrashBlocker>> {
     let mut blockers = Vec::new();
     let batch_key = batch.to_string();
-    let target =
-        "WITH target(id) AS MATERIALIZED (SELECT id FROM records WHERE delete_batch_id = ?1)";
+    let target = PURGE_TARGET;
     let checks = [
         (
             "批次外仍有下属对象或关联",
@@ -190,13 +356,12 @@ fn dependencies(
             "SELECT record_id FROM change_entries
              WHERE record_id NOT IN target
                 AND operation_id IN (SELECT operation_id FROM change_entries WHERE record_id IN target)
+                AND operation_id NOT IN (SELECT operation_id FROM committed_operations
+                    WHERE json_type(result_json,'$.data.report.records')='array'
+                      AND json_type(result_json,'$.data.package_id')='text')
                 AND (before_json IS NULL OR json_remove(before_json, '$.updated_at', '$.revision')
                                        <> json_remove(after_json, '$.updated_at', '$.revision'))
              LIMIT 1",
-        ),
-        (
-            "导入映射仍需保留待清理对象",
-            "SELECT package_id FROM import_mappings WHERE target_id IN target LIMIT 1",
         ),
         (
             "调研任务仍引用待清理对象",

@@ -4,16 +4,17 @@ import { Button, Modal } from "./components";
 
 type CitationSource = {ticket: string; name: string};
 type PreviewRow = {key: string; title: string; doi: string | null; authors: string[]};
-type ImportAction = "create" | "reuse" | "already_applied" | "skip";
+type ImportAction = "create" | "reuse" | "already_applied" | "already_modified" | "skip";
 type ImportReport = {records: {record_key: string; action: ImportAction}[]};
 type CitationPreview = {plan: string; report: ImportReport; references: PreviewRow[]};
-const labels: Record<ImportAction, string> = {create: "新增", reuse: "复用本地记录", already_applied: "此前已导入", skip: "跳过"};
+const labels: Record<ImportAction, string> = {create: "新增", reuse: "复用本地记录", already_applied: "此前已导入", already_modified: "已导入，后续已修改", skip: "跳过"};
 
 function counts(report: ImportReport) {
   return {
     created: report.records.filter(row => row.action === "create").length,
     reused: report.records.filter(row => row.action === "reuse").length,
     applied: report.records.filter(row => row.action === "already_applied").length,
+    modified: report.records.filter(row => row.action === "already_modified").length,
   };
 }
 
@@ -64,7 +65,8 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
     {busy && <p role="status">正在处理文献文件</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {totals && <p role="status">导入完成 · 新增 {totals.created} 条 · 复用 {totals.reused} 条
-      {totals.applied > 0 && ` · 此前已导入 ${totals.applied} 条`}</p>}
+      {totals.applied > 0 && ` · 此前已导入 ${totals.applied} 条`}
+      {totals.modified > 0 && ` · 已导入且后续修改 ${totals.modified} 条，已保留本地内容`}</p>}
     {preview && result && <>
       <div className="compare-table">
         <table className="data-table"><thead><tr><th>标题</th><th>作者</th><th>DOI</th><th>操作</th></tr></thead>

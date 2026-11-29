@@ -265,7 +265,12 @@ pub(crate) fn convert(
     for mut relation in cross_references(editor.db, owner.id, old_relation)? {
         if options.unlink.contains(&relation.id) {
             let id = relation.id;
-            editor.soft_delete(relation)?;
+            if relation.deleted_at.is_some() {
+                relation.delete_batch_id = Some(editor.operation);
+                editor.save(relation, false)?;
+            } else {
+                editor.soft_delete(relation)?;
+            }
             relation_changes.push(json!({"id":id,"action":"unlink"}));
             continue;
         }
@@ -352,8 +357,12 @@ fn children_of(db: &Connection, id: Uuid, kind: Kind) -> Result<Vec<Record>> {
 
 fn cross_references(db: &Connection, id: Uuid, kind: &str) -> Result<Vec<Record>> {
     let mut statement=db.prepare_cached(
-        "SELECT id FROM records WHERE kind='relation' AND deleted_at IS NULL
-         AND json_extract(fields,'$.to_id')=?1 AND json_extract(fields,'$.relation_type')=?2 ORDER BY id"
+        "SELECT link.id FROM records link WHERE link.kind='relation'
+         AND (link.deleted_at IS NULL OR EXISTS (
+             SELECT 1 FROM records owner WHERE owner.id=link.scope_id AND owner.deleted_at IS NOT NULL
+               AND owner.delete_batch_id=link.delete_batch_id
+         ))
+         AND json_extract(link.fields,'$.to_id')=?1 AND json_extract(link.fields,'$.relation_type')=?2 ORDER BY link.id"
     )?;
     let ids = statement.query_map(params![id.to_string(), kind], |row| row.get::<_, String>(0))?;
     ids.map(|id| require_record(db, parse_id(&id?)?)).collect()

@@ -916,13 +916,31 @@ pub(crate) fn validate_task_effects(
              JOIN records r ON r.id=ce.record_id WHERE tr.task_id=?1 AND ce.before_json IS NULL AND r.kind='topic'",
             [task.payload.task_id.to_string()], |row| row.get(0),
         )?;
-        if already
-            + (newborn
-                .values()
-                .filter(|item| item.kind == Kind::Topic)
-                .count() as i64)
-            > i64::from(limit)
-        {
+        let retired: Option<String> = editor
+            .db
+            .query_row(
+                "SELECT value FROM workspace_settings WHERE key=?1",
+                [format!("retired_task_topics:{}", task.payload.task_id)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let retired = retired
+            .map(|value| serde_json::from_str::<i64>(&value))
+            .transpose()
+            .map_err(|_| Error::new("WORKSPACE_CORRUPT", "已清理任务选题的计数无效"))?
+            .unwrap_or(0);
+        if retired < 0 {
+            return Err(Error::new("WORKSPACE_CORRUPT", "已清理任务选题的计数无效"));
+        }
+        let new_topics = newborn
+            .values()
+            .filter(|item| item.kind == Kind::Topic)
+            .count() as i64;
+        let total = already
+            .checked_add(retired)
+            .and_then(|value| value.checked_add(new_topics))
+            .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "任务选题计数超出范围"))?;
+        if total > i64::from(limit) {
             return Err(scope_error(
                 task.payload.target.id,
                 "新增选题数超出原任务上限",
@@ -930,7 +948,7 @@ pub(crate) fn validate_task_effects(
         }
     }
     for (kind, id, action, fields) in input_effects {
-        if action == "already_applied" {
+        if matches!(action.as_str(), "already_applied" | "already_modified") {
             continue;
         }
         let Some(rule) = scope.create_rules.iter().find(|rule| rule.kind == *kind) else {

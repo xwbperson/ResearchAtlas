@@ -261,6 +261,9 @@ pub(crate) fn record_page(connection: &Connection, query: RecordQuery) -> Result
                      AND parent.delete_batch_id = records.delete_batch_id
                      AND parent.id IN (
                          records.scope_id,
+                         CASE WHEN records.kind = 'attachment_folder'
+                             THEN json_extract(records.fields, '$.owner_id')
+                         END,
                          CASE WHEN records.kind = 'relation'
                              AND json_extract(records.fields, '$.relation_type') = 'attachment_link'
                              THEN json_extract(records.fields, '$.folder_id')

@@ -167,6 +167,138 @@ fn soft_delete(workspace: &Workspace, id: Uuid) {
 }
 
 #[test]
+fn recycling_topic_keeps_shared_papers_and_restores_owned_links_and_folders() {
+    let (root, ws) = setup();
+    let [
+        direction,
+        first,
+        second,
+        paper,
+        first_link,
+        second_link,
+        evidence,
+        folder,
+        nested,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"方向"}},
+        {"action":"create","kind":"topic","id":first,"fields":{"title":"待删除选题","direction_id":direction}},
+        {"action":"create","kind":"topic","id":second,"fields":{"title":"共享文献的选题","direction_id":direction}},
+        {"action":"create","kind":"reference","id":paper,"fields":{"title":"共享文献","type":"article"}},
+        {"action":"create","kind":"relation","id":first_link,"fields":{"relation_type":"reference_link","from_type":"topic","from_id":first,"to_type":"reference","to_id":paper}},
+        {"action":"create","kind":"relation","id":second_link,"fields":{"relation_type":"reference_link","from_type":"topic","from_id":second,"to_type":"reference","to_id":paper}},
+        {"action":"create","kind":"reference_evidence","id":evidence,"fields":{"relation_id":first_link,"purpose":"研究依据"}},
+        {"action":"create","kind":"attachment_folder","id":folder,"fields":{"title":"资料","owner_id":first,"owner_type":"topic"}},
+        {"action":"create","kind":"attachment_folder","id":nested,"fields":{"title":"子目录","owner_id":first,"owner_type":"topic","parent_folder_id":folder}}
+    ]})).unwrap();
+    let path = root.path().join("资料.txt");
+    std::fs::write(&path, "共享附件内容").unwrap();
+    ws.add_attachments(
+        Uuid::new_v4(),
+        research_core::AttachmentAdd {
+            paths: vec![path],
+            owner_id: Some(first),
+            folder_id: Some(nested),
+            expect_revision: None,
+        },
+    )
+    .unwrap();
+    let attachment = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0)
+        .id;
+    let attachment_link = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(first),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["relation_type"] == "attachment_link")
+        .unwrap()
+        .id;
+
+    soft_delete(&ws, first);
+    let batch = ws.record(first).unwrap().delete_batch_id.unwrap();
+    for id in [first_link, evidence, folder, nested, attachment_link] {
+        assert_eq!(ws.record(id).unwrap().delete_batch_id, Some(batch));
+    }
+    for id in [second, second_link, paper, attachment] {
+        assert!(ws.record(id).unwrap().deleted_at.is_none());
+    }
+    let roots = ws
+        .list_records(RecordQuery {
+            deleted_only: true,
+            trash_roots_only: true,
+            limit: Some(100),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(
+        roots
+            .iter()
+            .filter(|item| item.delete_batch_id == Some(batch))
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        vec![first]
+    );
+
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"restore","id":first,
+        "expect_revision":ws.record(first).unwrap().revision,"descendants":true}]}),
+    )
+    .unwrap();
+    for id in [
+        first,
+        first_link,
+        evidence,
+        folder,
+        nested,
+        attachment_link,
+        paper,
+        second_link,
+        attachment,
+    ] {
+        assert!(ws.record(id).unwrap().deleted_at.is_none());
+    }
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
+fn permanently_purging_reference_removes_its_identifier_index() {
+    let (_root, ws) = setup();
+    let paper = Uuid::new_v4();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"create","kind":"reference","id":paper,
+        "fields":{"title":"待清理文献","type":"article","doi":"10.0000/purged"}}]}),
+    )
+    .unwrap();
+    soft_delete(&ws, paper);
+    let batch = ws.record(paper).unwrap().delete_batch_id.unwrap();
+    let plan = serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
+    assert_eq!(plan["blockers"], json!([]));
+    ws.apply_trash_purge(
+        Uuid::new_v4(),
+        batch,
+        plan["workspace_revision"].as_i64().unwrap(),
+        "永久清理",
+    )
+    .unwrap();
+    assert_eq!(ws.record(paper).unwrap_err().code, "RECORD_NOT_FOUND");
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn trash_roots_hide_only_descendants_deleted_with_their_parent() {
     let (_root, ws) = setup();
     let direction = Uuid::new_v4();

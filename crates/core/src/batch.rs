@@ -503,15 +503,35 @@ impl<'a> Editor<'a> {
                     Kind::Section,
                     Kind::Evaluation,
                     Kind::AttachmentFolder,
+                    Kind::Relation,
                 ],
-                Kind::Topic => &[Kind::Section, Kind::Evaluation, Kind::AttachmentFolder],
-                Kind::Reference => &[Kind::Section],
+                Kind::Topic => &[
+                    Kind::Section,
+                    Kind::Evaluation,
+                    Kind::AttachmentFolder,
+                    Kind::Relation,
+                ],
+                Kind::Reference => &[Kind::Section, Kind::Relation],
+                Kind::Section | Kind::Resource => &[Kind::Relation],
                 Kind::Relation => &[Kind::ReferenceEvidence],
                 Kind::AttachmentFolder => &[Kind::AttachmentFolder],
                 _ => &[],
             };
             for &kind in kinds {
                 queue.extend(active_children(self.db, kind, item.id)?);
+            }
+            if crate::domain::supports_attachments(item.kind) {
+                let mut statement = self.db.prepare_cached(
+                    "SELECT id FROM records WHERE kind='attachment_folder' AND deleted_at IS NULL
+                       AND json_extract(fields,'$.owner_id')=?1
+                       AND json_extract(fields,'$.parent_folder_id') IS NULL ORDER BY id",
+                )?;
+                let ids = statement
+                    .query_map([item.id.to_string()], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                for id in ids {
+                    queue.push_back(require_record(self.db, crate::diagnostics::parse_id(&id)?)?);
+                }
             }
             item.deleted_at = Some(self.timestamp.clone());
             item.delete_batch_id = Some(self.operation);
@@ -612,7 +632,8 @@ impl<'a> Editor<'a> {
         let mut queue = VecDeque::from([first]);
         let mut seen = HashSet::new();
         let mut restored = Vec::new();
-        while let Some(mut record) = queue.pop_front() {
+        let mut deferred = Vec::new();
+        while let Some(record) = queue.pop_front() {
             if !seen.insert(record.id) {
                 continue;
             }
@@ -632,6 +653,25 @@ impl<'a> Editor<'a> {
                         Uuid::parse_str(&id)
                             .map_err(|_| Error::new("WORKSPACE_CORRUPT", "回收站记录的 ID 无效"))?,
                     )?);
+                }
+                if descendants && crate::domain::supports_attachments(record.kind) {
+                    let mut folders = self.db.prepare_cached(
+                        "SELECT id FROM records WHERE kind='attachment_folder' AND delete_batch_id=?1
+                           AND json_extract(fields,'$.owner_id')=?2
+                           AND json_extract(fields,'$.parent_folder_id') IS NULL ORDER BY id",
+                    )?;
+                    let ids = folders
+                        .query_map(
+                            params![delete_batch.to_string(), record.id.to_string()],
+                            |row| row.get::<_, String>(0),
+                        )?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    for id in ids {
+                        queue.push_back(require_record(
+                            self.db,
+                            crate::diagnostics::parse_id(&id)?,
+                        )?);
+                    }
                 }
                 if record.kind == Kind::AttachmentFolder {
                     let mut links = self.db.prepare_cached(
@@ -657,23 +697,35 @@ impl<'a> Editor<'a> {
                     }
                 }
             }
-            if !descendants && is_content_owner(record.kind) {
-                if let Some(evaluation) = record.identifier("current_evaluation_id")? {
-                    if require_record(self.db, evaluation)?.deleted_at.is_some() {
-                        record
-                            .fields
-                            .insert("current_evaluation_id".into(), Value::Null);
-                    }
-                }
+            if matches!(record.kind, Kind::Relation | Kind::ReferenceEvidence) {
+                deferred.push(record);
+                continue;
             }
-            record.deleted_at = None;
-            record.delete_batch_id = None;
-            ensure_structure(self.db, &mut record)?;
-            let record = self.save(record, false)?;
-            self.touch_owner(&record)?;
-            restored.push(record);
+            restored.push(self.restore_one(record, descendants)?);
+        }
+        deferred.sort_by_key(|record| record.kind == Kind::ReferenceEvidence);
+        for record in deferred {
+            restored.push(self.restore_one(record, descendants)?);
         }
         Ok(restored)
+    }
+
+    fn restore_one(&mut self, mut record: Record, descendants: bool) -> Result<Record> {
+        if !descendants && is_content_owner(record.kind) {
+            if let Some(evaluation) = record.identifier("current_evaluation_id")? {
+                if require_record(self.db, evaluation)?.deleted_at.is_some() {
+                    record
+                        .fields
+                        .insert("current_evaluation_id".into(), Value::Null);
+                }
+            }
+        }
+        record.deleted_at = None;
+        record.delete_batch_id = None;
+        ensure_structure(self.db, &mut record)?;
+        let record = self.save(record, false)?;
+        self.touch_owner(&record)?;
+        Ok(record)
     }
 
     pub(crate) fn finish(self) -> Result<Vec<Value>> {

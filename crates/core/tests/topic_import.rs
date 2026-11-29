@@ -1070,6 +1070,107 @@ fn selected_topics_stay_under_the_requested_direction() {
 }
 
 #[test]
+fn repeated_import_reports_local_edits_and_does_not_recreate_purged_topics() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "重复导入").unwrap();
+    let direction = add_direction(&workspace);
+    let mut document = example();
+    document["manifest"]["package_type"] = json!("selection");
+    document["manifest"]["roots"] = json!([{"local":"topic"},{"local":"second"}]);
+    document["records"].as_array_mut().unwrap().push(json!({
+        "record_key":"second","kind":"topic","op":"create","fields":{"title":"保留的选题"}
+    }));
+    let source = temp.path().join("多选题.json");
+    fs::write(&source, serde_json::to_vec(&document).unwrap()).unwrap();
+    let options = request(&source, direction);
+    let receipt = apply(&workspace, options.clone());
+    let operation = Uuid::parse_str(receipt["operation_id"].as_str().unwrap()).unwrap();
+    let rows = receipt["data"]["report"]["records"].as_array().unwrap();
+    let topic = Uuid::parse_str(
+        rows.iter()
+            .find(|row| row["record_key"] == "topic")
+            .unwrap()["target"]["id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let current = workspace.record(topic).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{"action":"update","id":topic,
+        "expect_revision":current.revision,"fields":{"title":"本地修改"}}]}),
+        )
+        .unwrap();
+    let preview = workspace.preview_import(options.clone()).unwrap();
+    assert!(
+        preview["report"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["record_key"] == "topic" && row["action"] == "already_modified")
+    );
+    assert_eq!(workspace.record(topic).unwrap().title(), "本地修改");
+
+    let mutation = json!({"action":"delete","id":topic,"expect_revision":workspace.record(topic).unwrap().revision,"confirmed":true});
+    let revision = workspace
+        .preview_batch(json!({"operations":[mutation]}))
+        .unwrap()["workspace_revision"]
+        .clone();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"expect_workspace_revision":revision,"operations":[mutation]}),
+        )
+        .unwrap();
+    let conflict = workspace.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "IMPORT_MAPPING_CONFLICT");
+    assert_eq!(conflict.details["reason"], "in_trash");
+    let batch = workspace.record(topic).unwrap().delete_batch_id.unwrap();
+    let plan = serde_json::to_value(workspace.preview_trash_purge(batch).unwrap()).unwrap();
+    assert_eq!(plan["blockers"], json!([]));
+    workspace
+        .apply_trash_purge(
+            Uuid::new_v4(),
+            batch,
+            plan["workspace_revision"].as_i64().unwrap(),
+            "永久清理",
+        )
+        .unwrap();
+    let conflict = workspace.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "IMPORT_MAPPING_CONFLICT");
+    assert_eq!(conflict.details["reason"], "missing");
+    let retained = ImportRequest {
+        selected_roots: Some(vec!["second".into()]),
+        ..options
+    };
+    workspace.preview_import(retained).unwrap();
+    let history = workspace.import_history_details(operation, 0).unwrap();
+    assert!(
+        history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["record_key"] == "second")
+    );
+    assert!(
+        !history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["record_key"] == "topic")
+    );
+    assert_eq!(
+        workspace.operation_status(operation).unwrap_err().code,
+        "OPERATION_PURGED"
+    );
+    assert_eq!(
+        workspace.preview_undo(operation).unwrap_err().code,
+        "NO_UNDO_RECORDS"
+    );
+}
+
+#[test]
 fn directory_packages_are_available_through_general_import() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "格式验收").unwrap();

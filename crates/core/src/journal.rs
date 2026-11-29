@@ -650,9 +650,19 @@ impl Workspace {
                     |row| row.get(0),
                 )
                 .optional()?;
-            result
+            let result = result
                 .map(|result| workspace_operation_result(&result, manifest.workspace_id))
-                .transpose()
+                .transpose()?;
+            if result
+                .as_ref()
+                .is_some_and(|result| result["data"]["purged_history"] == true)
+            {
+                return Err(Error::new(
+                    "OPERATION_PURGED",
+                    "此操作的部分对象已从回收站永久清理",
+                ));
+            }
+            Ok(result)
         })
     }
 }

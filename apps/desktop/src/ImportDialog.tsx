@@ -97,6 +97,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const submitting = useRef(false);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<string | null>(null);
+  const [missingMapped, setMissingMapped] = useState<{key:string;kind:string;referenceSkip:boolean}|null>(null);
   const [externalItems, setExternalItems] = useState<Item[]>([]);
   const [externalQuery,setExternalQuery]=useState("");
   const [limits, setLimits] = useState(DEFAULT_PACKAGE_LIMITS);
@@ -186,7 +187,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       if (!selected) return;
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
-      setSelectedRoots([]); setPortable(false); setParent(null); setParentQuery(""); setMapping({}); setMissing(null);
+      setSelectedRoots([]); setPortable(false); setParent(null); setParentQuery(""); setMapping({}); setMissing(null); setMissingMapped(null);
       setScopeQuery(""); setScopePage(0);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
@@ -248,6 +249,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           operation: crypto.randomUUID(),
         };
         setMissing(null);
+        setMissingMapped(null);
         setTemplateConflict(null); setPersonalConflict(null);
         setReferenceConflicts([]);
         if (!write) {
@@ -292,6 +294,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             equivalents:"equivalent_templates" in detail&&Array.isArray(detail.equivalent_templates)?detail.equivalent_templates:[]});
         }
         if (errorCode(error) === "PERSONAL_UPDATE_REQUIRED" && "id" in detail) setPersonalConflict(String(detail.id));
+        if (errorCode(error) === "IMPORT_MAPPING_CONFLICT" && "record_key" in detail && "kind" in detail &&
+            "reason" in detail && ["in_trash","missing"].includes(String(detail.reason))) {
+          setMissingMapped({key:String(detail.record_key),kind:String(detail.kind),
+            referenceSkip:"reference_skip_supported" in detail && detail.reference_skip_supported === true});
+        }
         if (errorCode(error) === "REFERENCE_REVIEW_REQUIRED" && "conflicts" in detail && Array.isArray(detail.conflicts)) {
           setReferenceConflicts(detail.conflicts as ReferenceConflict[]);
         }
@@ -480,6 +487,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         </div>}
         {personalConflict && !returning && <label className="check-field"><input type="checkbox" checked={personal.includes(personalConflict)}
           onChange={event => { setPersonal(current => event.target.checked ? [...current, personalConflict] : current.filter(id => id !== personalConflict)); setReady(null); }}/>允许更新此个人板块 {personalConflict}</label>}
+        {missingMapped && <div className="output-result">
+          <p>{titles.get(missingMapped.key) || missingMapped.key} 已删除或不可用。可先恢复该对象，或排除相关记录后继续。</p>
+          {(missingMapped.kind !== "reference" || missingMapped.referenceSkip) && <Button onClick={() => {
+            if (missingMapped.kind === "reference") setReferenceChoices(current => ({...current,[missingMapped.key]:{action:"skip"}}));
+            else setSkip(current => [...new Set([...current,missingMapped.key])]);
+            setMissingMapped(null);setFailure("");setReady(null);
+          }}>跳过此记录并继续</Button>}
+        </div>}
         {referenceConflicts.length > 0 && <ReferenceImportReview conflicts={referenceConflicts} choices={referenceChoices}
           onChange={(key, choice) => {
             setReferenceChoices(current => {

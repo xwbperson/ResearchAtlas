@@ -30,7 +30,8 @@ impl Workspace {
                         json_extract(op.result_json, '$.data.target_parent_id'),
                         json_extract(op.result_json, '$.data.mounted_at_root'),
                         json_extract(op.result_json, '$.data.report.intent'),
-                        (SELECT task_id FROM research_task_returns WHERE operation_id = op.operation_id)
+                        (SELECT task_id FROM research_task_returns WHERE operation_id = op.operation_id),
+                        coalesce(json_extract(op.result_json, '$.data.purged_history'), 0)
                  FROM committed_operations op WHERE {IMPORTS}
                    AND (?1 IS NULL OR (op.committed_at, op.operation_id) <
                        (SELECT committed_at, operation_id FROM committed_operations WHERE operation_id = ?1))
@@ -50,6 +51,7 @@ impl Workspace {
                         "mounted_at_root": row.get::<_, Option<bool>>(7)?,
                         "intent": row.get::<_, String>(8)?,
                         "task_id": row.get::<_, Option<String>>(9)?,
+                        "purged_history": row.get::<_, bool>(10)?,
                     }))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;

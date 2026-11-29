@@ -5,7 +5,7 @@ import { Button, Empty, Modal } from "./components";
 import type { BatchPreview } from "./RecordManagement";
 
 export const OUTCOMES: Record<string,string> = {
-  create:"新增",reuse:"复用本地记录",update:"更新",merge:"快照合并",already_applied:"已导入",skip:"跳过",
+  create:"新增",reuse:"复用本地记录",update:"更新",merge:"快照合并",already_applied:"已导入",already_modified:"已导入，后续已修改",skip:"跳过",
 };
 const KINDS:Record<string,string>={
   category:"分类或方向",topic:"选题",section:"板块",reference:"文献",reference_evidence:"文献证据",
@@ -91,6 +91,7 @@ export function ImportReportView({report,titles,onReview,onOpen}:{
       {[...counts].map(([key,count])=><span className="tag" key={key}>{OUTCOMES[key]??key} {count.toLocaleString()}</span>)}
       <span className="tag">实际受影响 {report.additional_changes.length.toLocaleString()} 项</span>
     </div>
+    {(counts.get("already_modified")??0)>0&&<p className="quiet-note">部分已导入对象后来发生过修改，已保留当前内容。</p>}
     <div className="evaluation-controls">
       <label className="toolbar-label">查找记录<input type="search" value={search} onChange={event=>{setSearch(event.target.value);setPage(0);}}/></label>
       <label className="toolbar-label">处理结果<select value={action} onChange={event=>{setAction(event.target.value);setPage(0);}}>

@@ -15,6 +15,7 @@ interface ImportReceipt {
   mounted_at_root: boolean | null;
   intent: string;
   task_id: string | null;
+  purged_history: boolean;
 }
 
 interface ImportDetails {
@@ -116,13 +117,14 @@ function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()
       </dl>
       {details&&<>
         <p>{details.total.toLocaleString()} 条处理结果 · {details.changed?"已更新工作区":"本次无需写入业务变更"}</p>
+        {selected.purged_history&&<p className="quiet-note">此批次部分对象已永久清理，剩余结果仍可查看，但不能整体撤销。</p>}
         <div className="task-list">{details.items.map(row=><div className="diagnostic-row" key={row.record_key}>
           <strong>{row.record_key} · {OUTCOMES[row.action]??row.action}</strong>
           {row.target&&<small>目标 {row.target.id}{row.target.version==null?"":` · 版本 ${row.target.version}`}</small>}
           {row.differences.length>0&&<small>差异 {row.differences.join("、")}</small>}
         </div>)}</div>
         {details.next_offset!==null&&<Button disabled={busy} onClick={()=>void detail(selected,details.next_offset??0)}>加载更多记录</Button>}
-        {details.changed&&!notice&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>撤销导入</Button>}
+        {details.changed&&!selected.purged_history&&!notice&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>撤销导入</Button>}
       </>}
     </section>}
     {undo&&selected&&<ImportUndo token={token} batchId={selected.operation_id} onClose={()=>setUndo(false)}
