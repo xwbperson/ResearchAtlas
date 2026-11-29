@@ -72,6 +72,40 @@ fn reference_candidates_include_identifier_and_title_matches_without_silent_dupl
             .any(|row| row["record"]["id"] == json!(unrelated))
     );
 
+    let mut cursor = Value::Null;
+    let mut others = Vec::new();
+    loop {
+        let page = dispatch(
+            &workspace,
+            "reference candidates",
+            json!({"fields":fields,"exclude_id":first,"cursor":cursor,"limit":1}),
+        )
+        .unwrap();
+        others.extend(page["items"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(others.len(), 2);
+    assert!(others.iter().all(|row| row["record"]["id"] != json!(first)));
+    assert!(
+        others
+            .iter()
+            .any(|row| row["record"]["id"] == json!(second))
+    );
+    assert!(others.iter().any(|row| row["record"]["id"] == json!(weak)));
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "reference candidates",
+            json!({"fields":fields,"exclude_id":direction})
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_INPUT"
+    );
+
     workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
         {"action":"create","kind":"reference","fields":{"title":"并发文献","type":"article"}}
     ]})).unwrap();
@@ -89,6 +123,20 @@ fn reference_candidates_include_identifier_and_title_matches_without_silent_dupl
     assert_eq!(
         workspace.record(stale_id).unwrap_err().code,
         "RECORD_NOT_FOUND"
+    );
+    let stale_update = dispatch(
+        &workspace,
+        "reference update",
+        json!({
+            "id":first,"expect_revision":workspace.record(first).unwrap().revision,
+            "expect_workspace_revision":revision,"fields":{"doi":"10.1234/changed"}
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(stale_update.code, "PLAN_STALE");
+    assert_eq!(
+        workspace.record(first).unwrap().fields["doi"],
+        "10.1234/example"
     );
 }
 

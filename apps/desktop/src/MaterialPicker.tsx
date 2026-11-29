@@ -4,7 +4,7 @@ import { errorCode, errorText, field, label, request, words, type BatchResult, t
 import { Button, Empty, Modal } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { ResourceForm, resourceType } from "./Materials";
-import { IdentifierFields, identifierValues, type IdentifierRow } from "./ReferenceIdentifiers";
+import { IdentifierFields, identifierSummary, identifierValues, type IdentifierRow } from "./ReferenceIdentifiers";
 
 export type MaterialKind = "reference" | "resource" | "attachment";
 const materialNames: Record<MaterialKind, string> = {reference: "文献", resource: "科研资源", attachment: "附件"};
@@ -139,10 +139,10 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
   </Modal>;
 }
 
-type ReferenceCandidate={record:Item;reasons:string[];link:Item|null};
-type ReferenceCandidatePage=List<ReferenceCandidate>&{workspace_revision:number};
+export type ReferenceCandidate={record:Item;reasons:string[];link:Item|null};
+export type ReferenceCandidatePage=List<ReferenceCandidate>&{workspace_revision:number};
 type ReferenceReview={fields:Record<string,unknown>;items:ReferenceCandidate[];next:string|null;revision:number};
-const candidateReasons:Record<string,string>={identifier:"相同 DOI 或其他标识",url:"相同来源链接",title_author:"题名和作者相同",title_year:"题名和年份相同"};
+export const candidateReasons:Record<string,string>={identifier:"相同 DOI 或其他标识",url:"相同来源链接",title_author:"题名和作者相同",title_year:"题名和年份相同"};
 
 export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
   token: string; owner?: Item; guard?: NavigationGuard;
@@ -267,7 +267,7 @@ export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
         <h3>发现可能重复的文献</h3><p className="muted">请选择复用已有文献或另建条目。复用会保留现有书目和阅读笔记。</p>
         <div className="reference-candidates">{review.items.map(candidate=><div className="record-row static reference-candidate" key={candidate.record.id}>
           <span><strong>{label(candidate.record)}</strong><small>{[words(candidate.record,"authors").join("、"),candidate.record.fields.year,
-            field(candidate.record,"venue"),field(candidate.record,"publisher"),field(candidate.record,"doi"),
+            field(candidate.record,"venue"),field(candidate.record,"publisher"),field(candidate.record,"doi"),identifierSummary(candidate.record.fields.identifiers),
             ...candidate.reasons.map(reason=>candidateReasons[reason]??reason)].filter(Boolean).join(" · ")}</small>
             {field(candidate.record,"url")&&<small>{field(candidate.record,"url")}</small>}
             <small>记录 ID · {candidate.record.id}</small>

@@ -25,7 +25,7 @@
 
 `category tree` 按层级顺序返回记录，父节点紧接其完整子树，同级按排序值和规范化名称排列。可用 JSON 中的 `root` 和 `depth` 限制范围，`include_archived: true` 纳入归档节点。
 
-`reference candidates` 接收 `fields`（至少包含题名，可包含 DOI、`identifiers`、URL、作者及年份），按标准标识、来源链接或题名与作者/年份查找可能重复的文献。响应提供匹配原因、候选记录、可选 `owner_id` 下已有的关联、`workspace_revision` 和分页 `next_cursor`；归档记录也会列出。候选仅供人工判断，不会自动修改书目。后续写入可用 `batch apply` 和该工作区修订共同检查并发变化。
+`reference candidates` 接收 `fields`（至少包含题名，可包含 DOI、`identifiers`、URL、作者及年份），按标准标识、来源链接或题名与作者/年份查找可能重复的文献。编辑已有文献时可用 `exclude_id` 排除该文献自身。响应提供匹配原因、候选记录、可选 `owner_id` 下已有的关联、`workspace_revision` 和分页 `next_cursor`；归档记录也会列出。候选仅供人工判断，不会自动修改书目。后续写入可用 `reference update` 或 `batch apply` 和该工作区修订共同检查并发变化。
 
 `relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。
 

@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Link2, Plus, RefreshCw, Search, Sparkles, Target, Trash2, Upload } from "lucide-react";
-import { decisionStatus, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
+import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./Editor";
@@ -16,7 +16,7 @@ import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 import { ExchangeHistory } from "./ExchangeHistory";
 import { InterfaceSettings } from "./InterfacePreferences";
 import { About } from "./About";
-import { ReferenceForm } from "./MaterialPicker";
+import { ReferenceForm, candidateReasons, type ReferenceCandidate, type ReferenceCandidatePage } from "./MaterialPicker";
 import { IdentifierFields, identifiersChanged, identifierSummary, identifierValues, readIdentifiers } from "./ReferenceIdentifiers";
 import { ImportDialog } from "./ImportDialog";
 import { PROMPT_ROLES, PromptProperties, promptVariables } from "./PromptTools";
@@ -298,7 +298,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
           onSaved={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>)}
     {promptProperties&&<PromptProperties token={token} item={promptProperties} onClose={()=>setPromptProperties(null)}
       onSaved={item=>{setActive(item);setPromptProperties(null);onChanged();}}/>}
-    {editing && active?.kind === "reference" && <EditReference token={token} item={active}
+    {editing && active?.kind === "reference" && <EditReference key={active.id} token={token} item={active}
       onClose={() => setEditing(false)} onSave={item => {setActive(item);setEditing(false);onChanged();}}/>}
     {previewing && active && group === "prompt" && <PromptPreview token={token} prompt={active} onClose={() => setPreviewing(false)}/>}
     {history && <TaskHistory token={token} tree={tree} onClose={() => setHistory(false)} onChanged={onChanged} onOpenTarget={onOpenItem}/>}
@@ -340,26 +340,56 @@ async function readPrompts(token:string,query:string,group:string,role:string,ar
   return {items,next_cursor:null};
 }
 
+type ReferenceEditReview={fields:Record<string,unknown>;candidateFields:Record<string,unknown>;
+  items:ReferenceCandidate[];next:string|null;revision:number};
+
 function EditReference({token, item, onClose, onSave}: {token: string; item: Item; onClose: () => void; onSave: (record: Item) => void}) {
-  const [initialIdentifiers]=useState(()=>readIdentifiers(item.fields.identifiers));
+  const [base]=useState(item);
+  const [initialIdentifiers]=useState(()=>readIdentifiers(base.fields.identifiers));
   const [identifiers,setIdentifiers]=useState(initialIdentifiers.rows);
-  const [initialLegacyIdentifiers]=useState(()=>initialIdentifiers.editable?"":JSON.stringify(item.fields.identifiers,null,2)??"");
+  const [initialLegacyIdentifiers]=useState(()=>initialIdentifiers.editable?"":JSON.stringify(base.fields.identifiers,null,2)??"");
   const [legacyIdentifiers,setLegacyIdentifiers]=useState(initialLegacyIdentifiers);
-  const [fields, setFields] = useState({title: label(item), type:field(item,"type","other"),
-    authors: words(item, "authors").join("\n"), year: String(item.fields.year ?? ""), venue:field(item,"venue"),
-    publisher:field(item,"publisher"), keywords:words(item,"keywords").join("\n"), tags:words(item,"tags").join("\n"),
-    source_note:field(item,"source_note"),
-    doi: field(item,"doi"), url: field(item,"url"), abstract: field(item,"abstract"), reading_status: field(item,"reading_status","unread"),
-    verification_status: field(item,"verification_status","unverified")});
+  const [fields, setFields] = useState({title: label(base), type:field(base,"type","other"),
+    authors: words(base, "authors").join("\n"), year: String(base.fields.year ?? ""), venue:field(base,"venue"),
+    publisher:field(base,"publisher"), keywords:words(base,"keywords").join("\n"), tags:words(base,"tags").join("\n"),
+    source_note:field(base,"source_note"),
+    doi: field(base,"doi"), url: field(base,"url"), abstract: field(base,"abstract"), reading_status: field(base,"reading_status","unread"),
+    verification_status: field(base,"verification_status","unverified")});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const change = (key: keyof typeof fields, value: string) => setFields(current => ({...current,[key]:value}));
+  const [review,setReview]=useState<ReferenceEditReview|null>(null);
+  const submitting=useRef(false);
+  const invalidate=()=>{setReview(null);setError("");};
+  const change = (key: keyof typeof fields, value: string) => {setFields(current => ({...current,[key]:value}));invalidate();};
   const lines=(text:string)=>text.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
-  async function save() {
-    setBusy(true);setError("");
+  function fail(failure:unknown) {
+    if(errorCode(failure)==="PLAN_STALE") {setReview(null);setError("工作区已变化，请重新保存并核对候选文献。");}
+    else if(errorCode(failure)==="REVISION_CONFLICT") {setReview(null);setError("这条文献已被其他操作修改，请保留当前输入并重新打开后核对。");}
+    else setError(errorText(failure));
+  }
+  async function apply(updated:Record<string,unknown>,revision?:number) {
+    const operation=crypto.randomUUID();
+    let result:BatchResult;
     try {
+      result=await request<BatchResult>(token,"reference update",{id:base.id,expect_revision:base.revision,
+        expect_workspace_revision:revision,operation_id:operation,fields:updated});
+    } catch(failure) {
+      const committed=await request<BatchResult|null>(token,"batch status",{operation_id:operation}).catch(()=>null);
+      if(!committed)throw failure;
+      result=committed;
+    }
+    const saved=result.data.results[0];
+    if(!saved)throw new Error("更新结果缺少文献");
+    onSave(saved);
+  }
+  async function save() {
+    if(submitting.current||review||!fields.title.trim())return;
+    submitting.current=true;setBusy(true);setError("");
+    try {
+      const year=fields.year.trim()?Number(fields.year):null;
+      if(year!==null&&(!Number.isInteger(year)||year<1||year>9999))throw new Error("出版年份应为 1 到 9999 的整数。");
       const updated:Record<string,unknown>={...fields,title:fields.title.trim(),authors:lines(fields.authors),
-        keywords:lines(fields.keywords),tags:lines(fields.tags),year:fields.year ? Number(fields.year) : null};
+        keywords:lines(fields.keywords),tags:lines(fields.tags),year};
       for(const key of ["venue","publisher","doi","url","abstract","source_note"] as const)updated[key]=fields[key].trim()||null;
       if(initialIdentifiers.editable && identifiersChanged(identifiers,initialIdentifiers.rows))
         updated.identifiers=identifierValues(identifiers);
@@ -370,15 +400,41 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
         if(!parsed || typeof parsed!=="object")throw new Error("原有标识应为 JSON 对象或数组。");
         updated.identifiers=parsed;
       }
-      const result = await request<BatchResult>(token,"reference update", {id:item.id,expect_revision:item.revision,fields:updated});
-      const saved = result.data.results[0];
-      if (!saved) throw new Error("更新结果缺少文献");
-      onSave(saved);
-    } catch (failure) { setError(errorText(failure)); }
-    finally { setBusy(false); }
+      const identityChanged=fields.title!==label(base)||fields.authors!==words(base,"authors").join("\n")||
+        fields.year!==String(base.fields.year??"")||fields.doi!==field(base,"doi")||fields.url!==field(base,"url")||
+        (initialIdentifiers.editable?identifiersChanged(identifiers,initialIdentifiers.rows):legacyIdentifiers!==initialLegacyIdentifiers);
+      if(!identityChanged) {await apply(updated);return;}
+      const candidateFields:Record<string,unknown>={title:updated.title,authors:updated.authors,year,doi:updated.doi,url:updated.url};
+      const effectiveIdentifiers="identifiers" in updated?updated.identifiers:base.fields.identifiers;
+      if(effectiveIdentifiers && typeof effectiveIdentifiers==="object")candidateFields.identifiers=effectiveIdentifiers;
+      const page=await request<ReferenceCandidatePage>(token,"reference candidates",{fields:candidateFields,exclude_id:base.id,limit:20});
+      if(page.items.length)setReview({fields:updated,candidateFields,items:page.items,next:page.next_cursor,revision:page.workspace_revision});
+      else await apply(updated,page.workspace_revision);
+    } catch (failure) {fail(failure);}
+    finally {submitting.current=false;setBusy(false);}
+  }
+  async function more() {
+    if(submitting.current||!review?.next)return;
+    submitting.current=true;setBusy(true);setError("");
+    try {
+      const page=await request<ReferenceCandidatePage>(token,"reference candidates",{
+        fields:review.candidateFields,exclude_id:base.id,cursor:review.next,limit:20,
+      });
+      if(page.workspace_revision!==review.revision) {setReview(null);throw new Error("工作区已变化，请重新保存并核对候选文献。");}
+      setReview({...review,items:[...review.items,...page.items],next:page.next_cursor});
+    } catch(failure) {fail(failure);}
+    finally {submitting.current=false;setBusy(false);}
+  }
+  async function saveDespiteMatch() {
+    if(submitting.current||!review)return;
+    submitting.current=true;setBusy(true);setError("");
+    try {await apply(review.fields,review.revision);}
+    catch(failure) {fail(failure);}
+    finally {submitting.current=false;setBusy(false);}
   }
   return <Modal title="编辑文献属性" wide onClose={() => {if (!busy) onClose();}}>
     <form onSubmit={event => {event.preventDefault();void save();}}>
+      <fieldset className="edit-reference-fields" disabled={busy}>
       <label>标题<input required value={fields.title} onChange={event => change("title",event.target.value)} autoFocus/></label>
       <div className="form-columns">
         <label>类型<select value={fields.type} onChange={event=>change("type",event.target.value)}>
@@ -402,15 +458,30 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
       </div>
       <label>来源说明及核验依据<textarea rows={3} value={fields.source_note} onChange={event=>change("source_note",event.target.value)}/></label>
       {initialIdentifiers.editable
-        ? <IdentifierFields rows={identifiers} onChange={setIdentifiers} disabled={busy}/>
+        ? <IdentifierFields rows={identifiers} onChange={rows=>{setIdentifiers(rows);invalidate();}} disabled={busy}/>
         : <><p className="inline-alert">现有其他标识的格式无法使用普通表单，保存其他属性时会保留原有内容。</p>
           <details><summary>查看或编辑原有标识（JSON）</summary>
             <label>标识数据<textarea rows={4} value={legacyIdentifiers} disabled={busy}
-              onChange={event=>setLegacyIdentifiers(event.target.value)}/></label>
+              onChange={event=>{setLegacyIdentifiers(event.target.value);invalidate();}}/></label>
           </details></>}
+      </fieldset>
+      {review&&<section className="output-result" aria-label="可能重复的文献">
+        <h3>发现可能重复的文献</h3>
+        <p className="muted">请核对后选择返回修改，或继续保存并保留两条文献。继续保存不会合并已有的附件和关联。</p>
+        <div className="reference-candidates">{review.items.map(candidate=><div className="record-row static reference-candidate" key={candidate.record.id}>
+          <span><strong>{label(candidate.record)}</strong><small>{[words(candidate.record,"authors").join("、"),candidate.record.fields.year,
+            field(candidate.record,"venue"),field(candidate.record,"doi"),identifierSummary(candidate.record.fields.identifiers),
+            ...candidate.reasons.map(reason=>candidateReasons[reason]??reason)].filter(Boolean).join(" · ")}</small>
+            {field(candidate.record,"url")&&<small>{field(candidate.record,"url")}</small>}
+            <small>记录 ID · {candidate.record.id}{candidate.record.archived_at?" · 已归档":""}</small></span>
+        </div>)}</div>
+        {review.next&&<Button disabled={busy} onClick={()=>void more()}>加载更多候选</Button>}
+        <div className="inline-actions"><Button disabled={busy} onClick={()=>setReview(null)}>返回修改</Button>
+          <Button variant="primary" disabled={busy} onClick={()=>void saveDespiteMatch()}>仍然保存</Button></div>
+      </section>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
-        <Button variant="primary" type="submit" disabled={busy || !fields.title.trim()}>保存文献</Button></div>
+        <Button variant="primary" type="submit" disabled={busy || !fields.title.trim() || !!review}>保存文献</Button></div>
     </form>
   </Modal>;
 }

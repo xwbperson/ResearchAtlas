@@ -35,6 +35,7 @@ pub(crate) struct ConnectionsQuery {
 pub(crate) struct CandidateQuery {
     fields: Fields,
     owner_id: Option<Uuid>,
+    exclude_id: Option<Uuid>,
     cursor: Option<Uuid>,
     limit: Option<u32>,
 }
@@ -77,6 +78,12 @@ impl Workspace {
                     return Err(Error::new("INVALID_PARENT", "请选择可关联文献的活动对象"));
                 }
             }
+            if let Some(exclude_id) = query.exclude_id {
+                let reference = require_record(db, exclude_id)?;
+                if reference.deleted_at.is_some() || reference.kind != Kind::Reference {
+                    return Err(Error::new("INVALID_INPUT", "排除项必须是可用的文献"));
+                }
+            }
             let revision: i64 = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
             let mut statement = db.prepare(
                 "WITH possible(id) AS (
@@ -86,13 +93,14 @@ impl Workspace {
                  )
                  SELECT ref.id,ref.fields FROM possible JOIN records ref ON ref.id=possible.id
                  WHERE ref.kind='reference' AND ref.deleted_at IS NULL AND (?4 IS NULL OR ref.id>?4)
+                   AND (?5 IS NULL OR ref.id<>?5)
                  ORDER BY ref.id"
             ).map_err(|error| match error.to_string().contains("no such table: search_index") {
                 true => Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引"),
                 false => error.into(),
             })?;
             let rows = statement.query_map(params![serde_json::to_string(&identifiers)?,search_title,url,
-                query.cursor.map(|id|id.to_string())], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
+                query.cursor.map(|id|id.to_string()),query.exclude_id.map(|id|id.to_string())], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
             let mut items = Vec::new();
             let mut last = None;
             let mut has_more = false;
