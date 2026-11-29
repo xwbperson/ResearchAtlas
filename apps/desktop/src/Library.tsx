@@ -398,6 +398,7 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
   const [prompt, setPrompt] = useState<Item | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -485,13 +486,14 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
       {records?.map(record => <button type="button" key={record.id} className={selected?.id === record.id ? "active" : ""}
         onClick={() => { void (async () => {
           if (selected?.id === record.id || !guard.current || await guard.current()) {
-            setCurrent(record.id);onVisit?.(record);
+            setCurrent(record.id);setNotice("");onVisit?.(record);
           }
         })(); }}><FileText size={15}/><span>{label(record)}</span></button>)}
     </aside>
     <div className="section-content">
     {loadError&&<div className="inline-alert" role="alert"><p>{loadError}</p><Button onClick={()=>setAttempt(value=>value+1)}>重新读取板块</Button></div>}
     {error&&!adding&&<p className="form-error" role="alert">{error}</p>}
+    {notice&&<p className="muted" role="status">{notice}</p>}
     {selected ? <>
       <div className="section-actions">
         <Button icon={Clipboard} onClick={()=>setPrompt(selected)}>复制板块提示词</Button>
@@ -499,7 +501,10 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
         {onExport&&<Button icon={Download} onClick={()=>onExport(selected)}>导出板块数据包</Button>}
       </div>
       <Suspense fallback={<div className="muted">正在加载编辑器</div>}>
-        <Editor key={selected.id} token={token} item={selected} guard={guard} onSaved={onChanged} />
+        <Editor key={selected.id} token={token} item={selected} guard={guard} onSaved={onChanged} onDeleted={deleted=>{
+          setRecords(previous=>previous?.filter(record=>record.id!==deleted.id)??null);
+          setCurrent(null);setNotice("已将「"+label(deleted)+"」移入回收站");onChanged();
+        }}/>
       </Suspense>
       <details className="section-materials" onToggle={event => setMaterials(event.currentTarget.open)}>
         <summary>本板块的文献、资源和附件</summary>

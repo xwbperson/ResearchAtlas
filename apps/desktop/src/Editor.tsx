@@ -95,11 +95,12 @@ export function MarkdownView({ text, token, onChanged }: { text: string; token: 
   </article>;
 }
 
-export function Editor({ token, item, guard, onSaved }: {
+export function Editor({ token, item, guard, onSaved, onDeleted }: {
   token: string;
   item: Item;
   guard: NavigationGuard;
   onSaved: () => void;
+  onDeleted?: (item: Item) => void;
 }) {
   const {preferences} = useInterfacePreferences();
   const [loaded, setLoaded] = useState<Markdown | null>(null);
@@ -493,7 +494,13 @@ export function Editor({ token, item, guard, onSaved }: {
         onClick={() => void save(true)}>保存</Button>
     </footer>
     {properties && <SectionProperties token={token} record={loaded.record} onClose={() => setProperties(false)}
-      onSaved={record => { setLoaded({...loaded, record}); setProperties(false); setNote("板块属性已保存"); onSaved(); }}/>}
+      onSaved={record => {
+        setProperties(false);
+        if (record.deleted_at && onDeleted) { onDeleted(record); return; }
+        setLoaded({...loaded, record});
+        setNote(record.deleted_at ? "板块已移入回收站" : "板块属性已保存");
+        onSaved();
+      }}/>}
     {history && <RecordHistory token={token} record={loaded.record} onClose={() => setHistory(false)}
       onChanged={() => { void load().catch(error => setFailure(errorText(error))); onSaved(); }}/>}
   </section>;
@@ -511,7 +518,6 @@ function SectionProperties({token, record, onClose, onSaved}: {
   const [verification, setVerification] = useState(field(record, "verification_status", "unverified"));
   const [date, setDate] = useState(field(record, "research_as_of"));
   const [personal, setPersonal] = useState(record.fields.personal === true);
-  const [removing, setRemoving] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function save() {
@@ -527,20 +533,17 @@ function SectionProperties({token, record, onClose, onSaved}: {
     finally { setBusy(false); }
   }
   async function moveToTrash() {
+    if (busy) return;
     setBusy(true); setError("");
     try {
       const operation = {action: "delete", id: record.id, expect_revision: record.revision};
-      if (removing === null) {
-        const preview = await request<{workspace_revision: number}>(token, "batch preview", {operations: [operation]});
-        setRemoving(preview.workspace_revision);
-        return;
-      }
-      const result = await request<BatchResult<Item[]>>(token, "batch apply", {expect_workspace_revision: removing,
+      const checked = await request<{workspace_revision: number}>(token, "batch preview", {operations: [operation]});
+      const result = await request<BatchResult<Item[]>>(token, "batch apply", {expect_workspace_revision: checked.workspace_revision,
         operations: [{...operation, confirmed: true}]});
       const deleted = result.data.results[0]?.find(item => item.id === record.id);
       if (!deleted?.deleted_at) throw new Error("未取得已移除的板块");
       onSaved(deleted);
-    } catch (failure) { setError(errorText(failure)); setRemoving(null); }
+    } catch (failure) { setError(errorText(failure)); }
     finally { setBusy(false); }
   }
   return <Modal title="板块属性" onClose={() => { if (!busy) onClose(); }}>
@@ -555,12 +558,11 @@ function SectionProperties({token, record, onClose, onSaved}: {
       </select></label>
       <label>调研截止日期<input type="date" value={date} onChange={event => setDate(event.target.value)}/></label>
       <label className="check-field"><input type="checkbox" checked={personal} onChange={event => setPersonal(event.target.checked)}/>个人笔记</label>
-      {removing !== null && <p className="inline-alert">此板块将移入回收站，可在设置中恢复。仍在模板中跟踪的板块会继续计入调研完整度分母。</p>}
+      <p className="muted">移入回收站后可在设置中恢复。仍在模板中跟踪的板块会继续计入调研完整度分母。</p>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="modal-actions"><Button onClick={() => { if (removing !== null) setRemoving(null); else onClose(); }} disabled={busy}>取消</Button>
-        <Button variant="danger" disabled={busy} onClick={() => void moveToTrash()}>
-          {removing !== null ? "确认移入回收站" : "移入回收站"}</Button>
-        <Button variant="primary" type="submit" disabled={busy || removing !== null || !title.trim()}>保存属性</Button></div>
+      <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
+        <Button variant="danger" disabled={busy} onClick={() => void moveToTrash()}>移入回收站</Button>
+        <Button variant="primary" type="submit" disabled={busy || !title.trim()}>保存属性</Button></div>
     </form>
   </Modal>;
 }
