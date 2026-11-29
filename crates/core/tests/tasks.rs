@@ -662,6 +662,115 @@ fn task_reference_attachments_require_authority_and_keep_shared_reuse_read_only(
         .len(),
         1
     );
+    let current = ws.record(reference.id).unwrap();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{
+            "action":"archive","id":reference.id,"expect_revision":current.revision,"archived":true
+        }]}),
+    )
+    .unwrap();
+    let archived = ws.record(reference.id).unwrap();
+    let fourth_target = Uuid::new_v4();
+    direction(&ws, fourth_target, "第四个方向");
+    let fourth_task = create_task(fourth_target, true);
+    let archived_source = temp.path().join("复用已归档论文");
+    task_paper_package(
+        &archived_source,
+        fourth_task.payload.workspace_id,
+        fourth_task.payload.task_id,
+        fourth_target,
+        "论文",
+        pdf,
+    );
+    let mut archived_request = request(json!({"path":archived_source}));
+    let conflict = ws.preview_import(archived_request.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(conflict.details["conflicts"][0]["read_only_reuse"], true);
+    assert!(
+        conflict.details["conflicts"][0]["candidates"][0]["archived_records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["id"] == json!(reference.id))
+    );
+    archived_request.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: reference.id,
+            keep_incoming_pdfs: false,
+        },
+    );
+    assert_eq!(
+        ws.preview_import(archived_request.clone())
+            .unwrap_err()
+            .code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    assert_eq!(ws.record(reference.id).unwrap(), archived);
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[{
+        "action":"archive","id":reference.id,"expect_revision":archived.revision,"archived":false
+    }]})).unwrap();
+    let independently_restored = ws.record(reference.id).unwrap();
+    let plan = ws.preview_import(archived_request.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        archived_request,
+        plan["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    assert_eq!(ws.record(reference.id).unwrap(), independently_restored);
+
+    let citation = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(first_target),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|record| {
+            record.fields["relation_type"] == "reference_link"
+                && record.fields["to_id"] == json!(reference.id)
+        })
+        .unwrap();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{
+            "action":"archive","id":citation.id,"expect_revision":citation.revision,"archived":true
+        }]}),
+    )
+    .unwrap();
+    let fifth_task = create_task(first_target, true);
+    let archived_link_source = temp.path().join("复用已归档文献关联");
+    task_paper_package(
+        &archived_link_source,
+        fifth_task.payload.workspace_id,
+        fifth_task.payload.task_id,
+        first_target,
+        "论文",
+        pdf,
+    );
+    let archived_link_request = request(json!({"path":archived_link_source}));
+    let conflict = ws
+        .preview_import(archived_link_request.clone())
+        .unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_LINK_ARCHIVED");
+    assert_eq!(conflict.details["id"], json!(citation.id));
+    let archived_citation = ws.record(citation.id).unwrap();
+    assert!(archived_citation.archived_at.is_some());
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[{
+        "action":"archive","id":citation.id,"expect_revision":archived_citation.revision,"archived":false
+    }]})).unwrap();
+    let plan = ws.preview_import(archived_link_request.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        archived_link_request,
+        plan["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    assert!(ws.record(citation.id).unwrap().archived_at.is_none());
 }
 
 #[test]

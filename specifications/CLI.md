@@ -27,6 +27,8 @@
 
 `reference candidates` 接收 `fields`（至少包含题名，可包含 DOI、`identifiers`、URL、作者及年份），按标准标识、来源链接或题名与作者/年份查找可能重复的文献。编辑已有文献时可用 `exclude_id` 排除该文献自身。响应提供匹配原因、候选记录、可选 `owner_id` 下已有的关联、`workspace_revision` 和分页 `next_cursor`；归档记录也会列出。候选仅供人工判断，不会自动修改书目。后续写入可用 `reference update` 或 `batch apply` 和该工作区修订共同检查并发变化。
 
+纯新增导入或任务回写遇到已归档的文献、同散列附件或附件关联时，`REFERENCE_REVIEW_REQUIRED` 的候选 `archived_records` 给出待处理对象的 `id`、`kind` 和 `revision`。需要复用的文献关联本身已归档时，`REFERENCE_LINK_ARCHIVED` 提供关联的 `id`、`revision` 和 `record_key`。可由用户明确发起独立 `batch apply`，使用各自修订执行 `archive` 且 `archived: false`，再重新生成导入计划；也可在允许时另建或跳过。取消归档不是导入的一部分，不会随取消导入回滚。
+
 `relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。
 
 `prompt render` 可在 JSON 中传入 `target_id`、临时变量 `values` 和 `include_constraints`。可选 `context` 支持 `include_topics`、非个人板块 ID 数组 `sections`、`include_content_template`、`include_score_template` 及 `include_specifications`。响应的 `text` 是可直接复制的全文，`included_context` 列出已带入的内容。

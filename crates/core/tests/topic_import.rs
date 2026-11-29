@@ -731,6 +731,379 @@ fn papers_without_doi_match_by_bytes_and_pdf_version_choices_are_explicit() {
 }
 
 #[test]
+fn archived_paper_and_matching_attachment_require_separate_restore_before_reuse() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "归档文献").unwrap();
+    let direction = add_direction(&workspace);
+    let metadata = json!({"title":"可复用论文","type":"article","authors":["作者"],"year":2024});
+    let pdf = b"%PDF-1.4\n% same paper\n%%EOF\n";
+    let original = temp.path().join("original.zip");
+    paper_zip(
+        &original,
+        "第一个选题",
+        metadata.clone(),
+        "paper.pdf",
+        pdf,
+        None,
+    );
+    apply(&workspace, request(&original, direction));
+    let paper = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let link = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(paper.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["relation_type"] == "attachment_link")
+        .unwrap();
+    let attachment: Uuid = serde_json::from_value(link.fields["to_id"].clone()).unwrap();
+    let ids = [paper.id, attachment, link.id];
+    let operations:Vec<_>=ids.iter().map(|id|json!({
+        "action":"archive","id":id,"expect_revision":workspace.record(*id).unwrap().revision,"archived":true
+    })).collect();
+    workspace
+        .apply_batch(Uuid::new_v4(), json!({"operations":operations}))
+        .unwrap();
+
+    let renamed = temp.path().join("renamed.zip");
+    paper_zip(
+        &renamed,
+        "第二个选题",
+        metadata,
+        "不同文件名.pdf",
+        pdf,
+        None,
+    );
+    let mut options = request(&renamed, direction);
+    let conflict = workspace.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    let candidate = &conflict.details["conflicts"][0]["candidates"][0];
+    assert_eq!(candidate["id"], json!(paper.id));
+    let archived = candidate["archived_records"].as_array().unwrap();
+    for id in ids {
+        assert!(archived.iter().any(|record| record["id"] == json!(id)));
+    }
+    options.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: paper.id,
+            keep_incoming_pdfs: true,
+        },
+    );
+    assert_eq!(
+        workspace.preview_import(options.clone()).unwrap_err().code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    assert!(
+        ids.iter()
+            .all(|id| workspace.record(*id).unwrap().archived_at.is_some())
+    );
+
+    let mut separate = options.clone();
+    separate
+        .reference_choices
+        .insert("paper".into(), ReferenceChoice::Separate);
+    let separate_plan = workspace.preview_import(separate).unwrap();
+    let separate_attachment = separate_plan["report"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["record_key"] == "pdf")
+        .unwrap();
+    assert_eq!(separate_attachment["action"], "create");
+    assert_ne!(separate_attachment["target"]["id"], json!(attachment));
+    assert!(
+        ids.iter()
+            .all(|id| workspace.record(*id).unwrap().archived_at.is_some())
+    );
+
+    let operations:Vec<_>=ids.iter().map(|id|json!({
+        "action":"archive","id":id,"expect_revision":workspace.record(*id).unwrap().revision,"archived":false
+    })).collect();
+    workspace
+        .apply_batch(Uuid::new_v4(), json!({"operations":operations}))
+        .unwrap();
+    apply(&workspace, options.clone());
+    assert!(
+        ids.iter()
+            .all(|id| workspace.record(*id).unwrap().archived_at.is_none())
+    );
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+    assert_eq!(
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Attachment),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+
+    let current = workspace.record(paper.id).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"archive","id":paper.id,"expect_revision":current.revision,"archived":true
+            }]}),
+        )
+        .unwrap();
+    options.reference_choices.clear();
+    workspace.preview_import(options).unwrap();
+    assert!(workspace.record(paper.id).unwrap().archived_at.is_some());
+}
+
+#[test]
+fn general_direction_import_reviews_archived_papers_and_keeps_direction_metadata_optional() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "方向文献").unwrap();
+    let paper = Uuid::new_v4();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"create","kind":"reference","id":paper,"fields":{
+                    "title":"方向文献","type":"article","doi":"10.1234/direction"}},
+                {"action":"archive","id":paper,"expect_revision":1,"archived":true}
+            ]}),
+        )
+        .unwrap();
+    let package = json!({
+        "manifest":{"format":"research-topic-package","schema_version":"1.0",
+            "package_id":Uuid::new_v4(),"package_type":"direction","title":"方向及文献",
+            "created_at":"2026-11-29T00:00:00Z","source":{"kind":"manual"},
+            "roots":[{"local":"direction"}],"records_file":"records.json"},
+        "records":[
+            {"record_key":"direction","kind":"category","op":"create","fields":{"title":"新方向","role":"direction"}},
+            {"record_key":"paper","kind":"reference","op":"create","fields":{"title":"方向文献","type":"article","doi":"10.1234/direction"}},
+            {"record_key":"link","kind":"relation","op":"create","fields":{"relation_type":"reference_link",
+                "from":{"local":"direction"},"from_type":"category","to":{"local":"paper"},"to_type":"reference"}}
+        ]
+    });
+    let path = temp.path().join("direction.json");
+    fs::write(&path, serde_json::to_vec(&package).unwrap()).unwrap();
+    let mut options = ImportRequest {
+        path,
+        ..Default::default()
+    };
+    let conflict = workspace.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert!(
+        conflict.details["conflicts"][0]["candidates"][0]["archived_records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["id"] == json!(paper))
+    );
+    options.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: paper,
+            keep_incoming_pdfs: true,
+        },
+    );
+    assert_eq!(
+        workspace.preview_import(options.clone()).unwrap_err().code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    let archived = workspace.record(paper).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"archive","id":paper,"expect_revision":archived.revision,"archived":false
+            }]}),
+        )
+        .unwrap();
+    apply(&workspace, options);
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+    assert!(workspace.record(paper).unwrap().archived_at.is_none());
+
+    let other = Workspace::create(temp.path().join("other"), "方向附件").unwrap();
+    let mut no_metadata = package;
+    no_metadata["manifest"]["package_id"] = json!(Uuid::new_v4());
+    no_metadata["records"][1]["fields"] = json!({"title":"资料不完整","type":"article"});
+    no_metadata["records"].as_array_mut().unwrap().extend([
+        json!({"record_key":"pdf","kind":"attachment","op":"create","fields":{
+            "display_name":"paper.pdf","asset_file":"assets/paper.pdf"}}),
+        json!({"record_key":"pdf_link","kind":"relation","op":"create","fields":{
+            "relation_type":"attachment_link","from":{"local":"paper"},"from_type":"reference",
+            "to":{"local":"pdf"},"to_type":"attachment"}}),
+    ]);
+    let zip_path = temp.path().join("direction.zip");
+    let mut zip = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    zip.start_file("package.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&serde_json::to_vec(&no_metadata).unwrap())
+        .unwrap();
+    zip.start_file("assets/paper.pdf", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"%PDF-1.4\n% direction paper\n%%EOF\n")
+        .unwrap();
+    zip.finish().unwrap();
+    apply(
+        &other,
+        ImportRequest {
+            path: zip_path,
+            ..Default::default()
+        },
+    );
+    assert_eq!(other.info().unwrap().reference_count, 1);
+}
+
+#[test]
+fn package_alias_checks_archived_attachment_of_reused_local_paper() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "包内复用归档附件").unwrap();
+    let direction = add_direction(&workspace);
+    let fields = json!({"title":"同一论文","type":"article","doi":"10.1234/alias"});
+    let old_pdf = b"%PDF-1.4\n% old\n%%EOF\n";
+    let new_pdf = b"%PDF-1.4\n% new\n%%EOF\n";
+    let original = temp.path().join("original.zip");
+    paper_zip(
+        &original,
+        "已有选题",
+        fields.clone(),
+        "old.pdf",
+        old_pdf,
+        None,
+    );
+    apply(&workspace, request(&original, direction));
+    let paper = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let link = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(paper.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item.fields["relation_type"] == "attachment_link")
+        .unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"archive","id":link.id,"expect_revision":link.revision,"archived":true
+            }]}),
+        )
+        .unwrap();
+    let package = temp.path().join("two.zip");
+    duplicate_paper_package(&package, fields.clone(), fields, new_pdf, old_pdf, "pdf");
+    let mut options = request(&package, direction);
+    assert_eq!(
+        workspace.preview_import(options.clone()).unwrap_err().code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    options.reference_choices.insert(
+        "paper_b".into(),
+        ReferenceChoice::ReusePackage {
+            record_key: "paper_a".into(),
+            keep_incoming_pdfs: true,
+        },
+    );
+    assert_eq!(
+        workspace.preview_import(options.clone()).unwrap_err().code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    options.reference_choices.insert(
+        "paper_a".into(),
+        ReferenceChoice::Reuse {
+            id: paper.id,
+            keep_incoming_pdfs: true,
+        },
+    );
+    let conflict = workspace.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(conflict.details["conflicts"][0]["record_key"], "paper_b");
+    assert!(
+        conflict.details["conflicts"][0]["candidates"][0]["archived_records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| record["id"] == json!(link.id))
+    );
+    let archived = workspace.record(link.id).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"archive","id":link.id,"expect_revision":archived.revision,"archived":false
+            }]}),
+        )
+        .unwrap();
+    apply(&workspace, options);
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+    assert!(workspace.record(link.id).unwrap().archived_at.is_none());
+}
+
+#[test]
+fn continuing_other_topics_does_not_force_restore_of_an_unrelated_archived_paper() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "分批导入").unwrap();
+    let direction = add_direction(&workspace);
+    let package = json!({
+        "manifest":{"format":"research-topic-package","schema_version":"1.0",
+            "package_id":Uuid::new_v4(),"package_type":"selection","title":"分批选题",
+            "created_at":"2026-11-29T00:00:00Z","source":{"kind":"manual"},
+            "roots":[{"local":"first"},{"local":"second"}],"records_file":"records.json"},
+        "records":[
+            {"record_key":"first","kind":"topic","op":"create","fields":{"title":"已有选题"}},
+            {"record_key":"second","kind":"topic","op":"create","fields":{"title":"无关选题"}},
+            {"record_key":"paper","kind":"reference","op":"create","fields":{"title":"旧文献","type":"article","doi":"10.1234/old"}},
+            {"record_key":"cite","kind":"relation","op":"create","fields":{"relation_type":"reference_link",
+                "from":{"local":"first"},"from_type":"topic","to":{"local":"paper"},"to_type":"reference"}}
+        ]
+    });
+    let path = temp.path().join("selection.json");
+    fs::write(&path, serde_json::to_vec(&package).unwrap()).unwrap();
+    let partial = ImportRequest {
+        selected_roots: Some(vec!["first".into()]),
+        ..request(&path, direction)
+    };
+    apply(&workspace, partial);
+    let paper = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"archive","id":paper.id,"expect_revision":paper.revision,"archived":true
+            }]}),
+        )
+        .unwrap();
+    apply(&workspace, request(&path, direction));
+    assert_eq!(workspace.info().unwrap().topic_count, 2);
+    assert!(workspace.record(paper.id).unwrap().archived_at.is_some());
+}
+
+#[test]
 fn general_create_import_checks_topic_papers_and_keeps_other_references_in_scope() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "通用导入文献").unwrap();

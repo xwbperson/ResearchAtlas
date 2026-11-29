@@ -862,12 +862,17 @@ fn execute_import(
             "原任务未授权导入文献附件",
         ));
     }
+    let mut strict_papers = HashSet::new();
     let paper_order = if request.topics_only
         || (task.is_some()
             && order
                 .iter()
                 .any(|&index| package.records[index].kind == "reference"))
     {
+        strict_papers.extend(order.iter().filter_map(|&index| {
+            let row = &package.records[index];
+            (row.kind == "reference").then(|| row.record_key.clone())
+        }));
         Some(order.clone())
     } else if package.only_create() {
         let topics: Vec<_> = order
@@ -877,16 +882,27 @@ fn execute_import(
                 (record.kind == "topic").then(|| record.record_key.clone())
             })
             .collect();
-        if topics.is_empty() {
-            None
-        } else {
-            // Limit bibliographic matching to materials reachable from the selected topics.
-            // A temporary root override avoids pulling their ancestor classifications into scope.
+        let has_topics = !topics.is_empty();
+        if has_topics {
+            // Topic-linked papers retain the stricter identifying-metadata requirement.
+            // The root override avoids pulling their ancestor classifications into scope.
             let mut topic_scope = request.clone();
             topic_scope.selected_roots = Some(topics);
             topic_scope.target_parent_id = Some(Uuid::nil());
             topic_scope.mount_at_root = false;
-            Some(graph.selected(&topic_scope)?.0)
+            strict_papers.extend(graph.selected(&topic_scope)?.0.iter().filter_map(|&index| {
+                let row = &package.records[index];
+                (row.kind == "reference").then(|| row.record_key.clone())
+            }));
+        }
+        if has_topics
+            || order
+                .iter()
+                .any(|&index| package.records[index].kind == "reference")
+        {
+            Some(order.clone())
+        } else {
+            None
         }
     } else {
         None
@@ -894,7 +910,7 @@ fn execute_import(
     if paper_order.is_none() && !request.reference_choices.is_empty() {
         return Err(Error::new(
             "INVALID_IMPORT_OPTIONS",
-            "当前范围没有可处理的选题文献",
+            "当前范围没有可处理的文献",
         ));
     }
     let mut review_topic_papers: HashSet<_> = paper_order
@@ -940,9 +956,15 @@ fn execute_import(
         }
     }
     let mut papers = match paper_order {
-        Some(paper_order) => {
-            papers::plan(db, graph, &paper_order, &order, request, read_only_reuse)?
-        }
+        Some(paper_order) => papers::plan(
+            db,
+            graph,
+            &paper_order,
+            &order,
+            request,
+            read_only_reuse,
+            &strict_papers,
+        )?,
         None => papers::Plan::default(),
     };
     let effective_request;
@@ -1364,6 +1386,20 @@ impl Importer<'_, '_> {
         }
         let mut fields = self.fields(index, raw, kind)?;
         validate_fields(kind, &fields)?;
+        if kind == Kind::ReferenceEvidence && raw.op == Operation::Create {
+            let link = require_record(
+                self.editor.db,
+                crate::records::required_id(&fields, "relation_id")?,
+            )?;
+            if link.kind == Kind::Relation && link.archived_at.is_some() {
+                return Err(Error::new(
+                    "REFERENCE_LINK_ARCHIVED",
+                    "添加文献证据前请先处理已归档的关联",
+                )
+                .with_details(json!({"record_key":raw.record_key,"id":link.id,
+                        "revision":link.revision,"kind":"relation"})));
+            }
+        }
         let original_id = raw.id.unwrap_or_else(|| {
             derived_uuid(&[
                 b"exchange",
@@ -1432,7 +1468,8 @@ impl Importer<'_, '_> {
                 && existing.deleted_at.is_none()
             {
                 let changed_asset = kind == Kind::Attachment
-                    && existing.fields.get("sha256") != fields.get("sha256");
+                    && (existing.fields.get("sha256") != fields.get("sha256")
+                        || existing.archived_at.is_some());
                 let remapped_link = kind == Kind::Relation
                     && matches!(
                         fields.get("relation_type").and_then(Value::as_str),
@@ -1467,6 +1504,29 @@ impl Importer<'_, '_> {
                 );
             }
             id = existing.id;
+            let reference_link = kind == Kind::Relation
+                && raw.op == Operation::Create
+                && (fields.get("relation_type") == Some(&json!("reference_link"))
+                    || (fields.get("relation_type") == Some(&json!("attachment_link"))
+                        && fields.get("from_type") == Some(&json!("reference"))));
+            if reference_link
+                && ["from_id", "to_id", "relation_type"]
+                    .iter()
+                    .any(|field| existing.fields.get(*field) != fields.get(*field))
+            {
+                return Err(
+                    Error::new("IMPORT_MAPPING_CONFLICT", "已有文献关联 ID 指向其他对象")
+                        .with_details(json!({"record_key":raw.record_key,"id":existing.id})),
+                );
+            }
+            if reference_link && existing.archived_at.is_some() {
+                return Err(Error::new(
+                    "REFERENCE_LINK_ARCHIVED",
+                    "复用前请先处理已归档的文献关联",
+                )
+                .with_details(json!({"record_key":raw.record_key,"id":existing.id,
+                        "revision":existing.revision,"kind":"relation"})));
+            }
         }
         if raw.op == Operation::Update {
             let existing = self.editor.check_baseline(

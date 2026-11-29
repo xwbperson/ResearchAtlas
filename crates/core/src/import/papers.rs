@@ -4,7 +4,7 @@ use crate::{Error, Fields, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -36,6 +36,15 @@ pub(super) struct Plan {
 struct Pdf {
     name: String,
     sha256: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archived_records: Vec<ArchivedRecord>,
+}
+
+#[derive(Clone, Serialize)]
+struct ArchivedRecord {
+    id: Uuid,
+    kind: &'static str,
+    revision: i64,
 }
 
 struct IncomingPdf {
@@ -68,6 +77,7 @@ fn package_conflict(
     imported: &HashMap<String, String>,
     request: &ImportRequest,
     read_only_reuse: bool,
+    strict_papers: &HashSet<String>,
 ) -> Value {
     let key = row.record_key.as_str();
     let hashes = incoming_hashes(files.get(key));
@@ -75,7 +85,7 @@ fn package_conflict(
         "record_key": key,
         "source": paper_details(&row.fields),
         "pdfs": files.get(key).into_iter().flatten().map(|f| &f.file).collect::<Vec<_>>(),
-        "can_separate": hashes.is_empty() || has_metadata(&row.fields),
+        "can_separate": !strict_papers.contains(key) || hashes.is_empty() || has_metadata(&row.fields),
         "candidates": [],
         "package_candidates": candidates.iter().map(|key| {
             let source = sources[key.as_str()];
@@ -187,6 +197,7 @@ fn different_metadata(source: &Fields, local: &Fields) -> bool {
 #[derive(Default)]
 struct LibraryIndex {
     fields: BTreeMap<Uuid, Fields>,
+    archived: BTreeMap<Uuid, ArchivedRecord>,
     by_identifier: HashMap<String, BTreeSet<Uuid>>,
     by_title: HashMap<String, BTreeSet<Uuid>>,
     by_url: HashMap<String, BTreeSet<Uuid>>,
@@ -198,13 +209,28 @@ impl LibraryIndex {
     fn load(db: &Connection) -> Result<Self> {
         let mut index = Self::default();
         let mut papers = db.prepare(
-            "SELECT id, fields FROM records WHERE kind='reference' AND deleted_at IS NULL",
+            "SELECT id, fields, archived_at, revision FROM records WHERE kind='reference' AND deleted_at IS NULL",
         )?;
         for row in papers.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
         })? {
-            let (id, fields) = row?;
+            let (id, fields, archived, revision) = row?;
             let id = crate::diagnostics::parse_id(&id)?;
+            if archived.is_some() {
+                index.archived.insert(
+                    id,
+                    ArchivedRecord {
+                        id,
+                        kind: "reference",
+                        revision,
+                    },
+                );
+            }
             let fields = serde_json::from_str::<Fields>(&fields)?;
             for key in reference_keys(&fields) {
                 index.by_identifier.entry(key).or_default().insert(id);
@@ -220,28 +246,60 @@ impl LibraryIndex {
             index.fields.insert(id, fields);
         }
         let mut files = db.prepare(
-            "SELECT link.scope_id, attachment.id, attachment.fields
+            "SELECT link.scope_id, attachment.id, attachment.fields, attachment.archived_at,
+                    attachment.revision, link.id, link.archived_at, link.revision
              FROM records link
              JOIN records paper ON paper.id=link.scope_id AND paper.kind='reference' AND paper.deleted_at IS NULL
              JOIN records attachment ON attachment.id=json_extract(link.fields,'$.to_id')
                   AND attachment.kind='attachment' AND attachment.deleted_at IS NULL
              WHERE link.kind='relation' AND link.deleted_at IS NULL
                  AND json_extract(link.fields,'$.relation_type')='attachment_link'
-             ORDER BY attachment.id",
+             ORDER BY (attachment.archived_at IS NOT NULL OR link.archived_at IS NOT NULL), attachment.id, link.id",
         )?;
         for row in files.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
             ))
         })? {
-            let (paper, attachment, fields) = row?;
+            let (
+                paper,
+                attachment,
+                fields,
+                attachment_archived,
+                attachment_revision,
+                link,
+                link_archived,
+                link_revision,
+            ) = row?;
             let fields = serde_json::from_str::<Fields>(&fields)?;
             let id = crate::diagnostics::parse_id(&paper)?;
+            let attachment_id = crate::diagnostics::parse_id(&attachment)?;
+            let mut archived_records = Vec::new();
+            if attachment_archived.is_some() {
+                archived_records.push(ArchivedRecord {
+                    id: attachment_id,
+                    kind: "attachment",
+                    revision: attachment_revision,
+                });
+            }
+            if link_archived.is_some() {
+                archived_records.push(ArchivedRecord {
+                    id: crate::diagnostics::parse_id(&link)?,
+                    kind: "relation",
+                    revision: link_revision,
+                });
+            }
             let file = Pdf {
                 name: text(&fields, "display_name").to_owned(),
                 sha256: required_string(&fields, "sha256")?.to_owned(),
+                archived_records,
             };
             index
                 .by_hash
@@ -252,7 +310,7 @@ impl LibraryIndex {
                 .pdfs
                 .entry(id)
                 .or_default()
-                .push((crate::diagnostics::parse_id(&attachment)?, file));
+                .push((attachment_id, file));
         }
         Ok(index)
     }
@@ -260,6 +318,56 @@ impl LibraryIndex {
     fn file_list(&self, id: Uuid) -> &[(Uuid, Pdf)] {
         self.pdfs.get(&id).map(Vec::as_slice).unwrap_or_default()
     }
+
+    fn required_restore(&self, id: Uuid, files: &[&IncomingPdf]) -> Vec<ArchivedRecord> {
+        let mut records = BTreeMap::new();
+        if let Some(record) = self.archived.get(&id) {
+            records.insert(record.id, record.clone());
+        }
+        for file in files {
+            if let Some((_, existing)) = self
+                .file_list(id)
+                .iter()
+                .find(|(_, existing)| existing.sha256 == file.file.sha256)
+            {
+                for record in &existing.archived_records {
+                    records.insert(record.id, record.clone());
+                }
+            }
+        }
+        records.into_values().collect()
+    }
+
+    fn pdf_differs(&self, id: Uuid, files: &[&IncomingPdf]) -> bool {
+        let known_files = self.file_list(id);
+        !known_files.is_empty()
+            && files.iter().any(|incoming| {
+                !known_files
+                    .iter()
+                    .any(|(_, local)| local.sha256 == incoming.file.sha256)
+            })
+    }
+}
+
+fn local_conflict(
+    row: &ExchangeRecord,
+    files: &[&IncomingPdf],
+    candidates: &BTreeSet<Uuid>,
+    known: &LibraryIndex,
+    read_only_reuse: bool,
+    can_separate: bool,
+) -> Value {
+    json!({
+        "record_key":row.record_key,"source":paper_details(&row.fields),
+        "pdfs":files.iter().map(|file| &file.file).collect::<Vec<_>>(),
+        "can_separate":can_separate,"read_only_reuse":read_only_reuse,
+        "candidates":candidates.iter().map(|id| json!({
+            "id":id,"reference":paper_details(&known.fields[id]),
+            "pdfs":known.file_list(*id).iter().map(|(_, pdf)| pdf).collect::<Vec<_>>(),
+            "pdf_differs":known.pdf_differs(*id, files),
+            "archived_records":known.required_restore(*id,files)
+        })).collect::<Vec<_>>()
+    })
 }
 
 pub(super) fn plan(
@@ -269,6 +377,7 @@ pub(super) fn plan(
     all_order: &[usize],
     request: &ImportRequest,
     read_only_reuse: bool,
+    strict_papers: &HashSet<String>,
 ) -> Result<Plan> {
     let package = graph.package;
     let incoming_refs: Vec<_> = order
@@ -280,7 +389,7 @@ pub(super) fn plan(
         if !incoming_refs.iter().any(|row| row.record_key == *key) {
             return Err(Error::new(
                 "INVALID_IMPORT_OPTIONS",
-                "文献处理选项必须指向当前选题范围内的文献",
+                "文献处理选项必须指向当前选区内的文献",
             ));
         }
     }
@@ -318,6 +427,7 @@ pub(super) fn plan(
                 file: Pdf {
                     name: text(&fields, "display_name").to_owned(),
                     sha256: required_string(&fields, "sha256")?.to_owned(),
+                    archived_records: Vec::new(),
                 },
             });
     }
@@ -327,6 +437,51 @@ pub(super) fn plan(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let mut pending_papers = BTreeSet::new();
+    for &position in order {
+        let row = &package.records[position];
+        if already_imported.contains_key(&row.record_key)
+            || request.skip_records.contains(&row.record_key)
+            || matches!(
+                request.reference_choices.get(&row.record_key),
+                Some(ReferenceChoice::Skip)
+            )
+        {
+            continue;
+        }
+        if row.kind == "reference" {
+            pending_papers.insert(row.record_key.clone());
+        }
+        let mut references = Vec::new();
+        if row.kind == "relation" {
+            references.extend(
+                [row.reference("from")?, row.reference("to")?]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        references.extend(
+            graph
+                .markdown_refs
+                .get(&position)
+                .into_iter()
+                .flatten()
+                .map(|(reference, _)| reference.clone()),
+        );
+        for reference in references {
+            if let Some(index) = graph.internal(&reference, None)? {
+                let target = &package.records[index];
+                if target.kind == "reference"
+                    && !matches!(
+                        request.reference_choices.get(&target.record_key),
+                        Some(ReferenceChoice::Skip)
+                    )
+                {
+                    pending_papers.insert(target.record_key.clone());
+                }
+            }
+        }
+    }
     let sources: HashMap<&str, &ExchangeRecord> = incoming_refs
         .iter()
         .map(|row| (row.record_key.as_str(), *row))
@@ -375,7 +530,10 @@ pub(super) fn plan(
                         .insert(key.into(), *keep_incoming_pdfs);
                 }
                 Some(ReferenceChoice::Separate) => {
-                    if !hashes.is_empty() && !has_metadata(&row.fields) {
+                    if strict_papers.contains(key)
+                        && !hashes.is_empty()
+                        && !has_metadata(&row.fields)
+                    {
                         return Err(Error::new(
                             "REFERENCE_METADATA_REQUIRED",
                             "另建带附件的文献需要题名及可核对的标识或出处",
@@ -405,6 +563,7 @@ pub(super) fn plan(
                             &already_imported,
                             request,
                             read_only_reuse,
+                            strict_papers,
                         ));
                     }
                 }
@@ -416,6 +575,7 @@ pub(super) fn plan(
                     &already_imported,
                     request,
                     read_only_reuse,
+                    strict_papers,
                 )),
                 Some(ReferenceChoice::Skip) => unreachable!(),
             }
@@ -458,12 +618,22 @@ pub(super) fn plan(
             .get(key)
             .map(|value| crate::diagnostics::parse_id(value))
             .transpose()?;
+        let has_pending = pending_papers.contains(key);
         let files = incoming_files
             .get(key)
             .into_iter()
             .flatten()
             .filter(|file| !already_imported.contains_key(&file.relation))
             .collect::<Vec<_>>();
+        let files_to_review = if previous.is_some() && has_pending {
+            incoming_files
+                .get(key)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        } else {
+            files.clone()
+        };
         let renamed = request.rename.contains_key(key);
         if renamed && (request.topics_only || request.reference_choices.contains_key(key)) {
             return Err(Error::new(
@@ -472,7 +642,7 @@ pub(super) fn plan(
             ));
         }
         let title = required_string(source, "title")?;
-        let identifiable = files.is_empty() || has_metadata(source);
+        let identifiable = !strict_papers.contains(key) || files.is_empty() || has_metadata(source);
         if renamed && !identifiable {
             return Err(Error::new(
                 "REFERENCE_METADATA_REQUIRED",
@@ -519,7 +689,12 @@ pub(super) fn plan(
                     "此文献已导入，复用目标与已有映射不同",
                 ));
             }
-            if files.is_empty() {
+            if files.is_empty()
+                && (!has_pending
+                    || known
+                        .required_restore(previous, &files_to_review)
+                        .is_empty())
+            {
                 continue;
             }
         }
@@ -558,15 +733,7 @@ pub(super) fn plan(
             candidates = BTreeSet::from([previous]);
             exact = candidates.clone();
         }
-        let pdf_differs = |id: Uuid| {
-            let known_files = known.file_list(id);
-            !known_files.is_empty()
-                && files.iter().any(|incoming| {
-                    !known_files
-                        .iter()
-                        .any(|(_, local)| local.sha256 == incoming.file.sha256)
-                })
-        };
+        let pdf_differs = |id: Uuid| known.pdf_differs(id, &files_to_review);
         let adds_pdf = |id: Uuid| {
             let known_files = known.file_list(id);
             files.iter().any(|incoming| {
@@ -579,13 +746,34 @@ pub(super) fn plan(
             candidates.len() == 1
                 && exact.contains(id)
                 && !pdf_differs(*id)
+                && known.required_restore(*id, &files_to_review).is_empty()
                 && (!read_only_reuse || !adds_pdf(*id))
                 && (previous.is_some() || !different_metadata(source, &known.fields[id]))
         });
+        let conflict = || {
+            local_conflict(
+                row,
+                &files_to_review,
+                &candidates,
+                &known,
+                read_only_reuse,
+                identifiable && previous.is_none(),
+            )
+        };
         let (resolved, keep_pdfs) = match choice {
+            Some(ReferenceChoice::Reuse { id, .. }) if candidates.contains(id)
+                && !known.required_restore(*id, &files_to_review).is_empty() => {
+                    conflicts.push(conflict());
+                    continue;
+                }
             Some(ReferenceChoice::Reuse { id, keep_incoming_pdfs }) if candidates.contains(id)
                 && !(read_only_reuse && *keep_incoming_pdfs && adds_pdf(*id)) => (Some(*id), *keep_incoming_pdfs),
             Some(ReferenceChoice::Separate) if identifiable && previous.is_none() && (!candidates.is_empty() || renamed) => (None, true),
+            Some(ReferenceChoice::Separate) if previous.is_some_and(|id|
+                !known.required_restore(id, &files_to_review).is_empty()) => {
+                    conflicts.push(conflict());
+                    continue;
+                }
             Some(ReferenceChoice::Separate) if previous.is_some() => (previous, true),
             Some(_) => return Err(Error::new("INVALID_IMPORT_OPTIONS", "文献处理选项已失效，请重新选择")
                 .with_details(json!({"record_key":key}))),
@@ -595,15 +783,7 @@ pub(super) fn plan(
                 "带附件的文献需要题名及可核对的标识或出处。没有 DOI 时可填写其他标识、原始链接，或作者与年份、刊物。")
                 .with_details(json!({"record_key":key,"title":title}))),
             None => {
-                conflicts.push(json!({
-                    "record_key":key,"source":paper_details(source),"pdfs":files.iter().map(|f| &f.file).collect::<Vec<_>>(),
-                    "can_separate":identifiable && previous.is_none(), "read_only_reuse":read_only_reuse,
-                    "candidates":candidates.iter().map(|id| json!({
-                        "id":id,"reference":paper_details(&known.fields[id]),
-                        "pdfs":known.file_list(*id).iter().map(|(_, pdf)| pdf).collect::<Vec<_>>(),
-                        "pdf_differs":pdf_differs(*id)
-                    })).collect::<Vec<_>>()
-                }));
+                conflicts.push(conflict());
                 continue;
             }
         };
@@ -651,6 +831,36 @@ pub(super) fn plan(
         let group = existing.map_or_else(|| format!("package:{root}"), |id| format!("local:{id}"));
         let is_alias = result.package_references.contains_key(key);
         let keep = result.package_keep_files.get(key).copied().unwrap_or(true);
+        if is_alias
+            && pending_papers.contains(key)
+            && let Some(id) = existing
+        {
+            let alias_files = incoming_files
+                .get(key)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            if !known.required_restore(id, &alias_files).is_empty() {
+                let candidates = BTreeSet::from([id]);
+                let can_separate = !already_imported.contains_key(key)
+                    && (!strict_papers.contains(key)
+                        || alias_files.is_empty()
+                        || has_metadata(&row.fields));
+                let conflict = local_conflict(
+                    row,
+                    &alias_files,
+                    &candidates,
+                    &known,
+                    read_only_reuse,
+                    can_separate,
+                );
+                return Err(Error::new(
+                    "REFERENCE_REVIEW_REQUIRED",
+                    "复用前请处理已归档的文献或附件",
+                )
+                .with_details(json!({"conflicts":[conflict]})));
+            }
+        }
         for file in incoming_files.get(key).into_iter().flatten() {
             if result.skipped.contains(&file.relation) {
                 continue;
@@ -676,6 +886,7 @@ pub(super) fn plan(
                     &already_imported,
                     request,
                     true,
+                    strict_papers,
                 );
                 conflict["package_candidates"][0]["read_only_reuse"] = json!(true);
                 return Err(Error::new(

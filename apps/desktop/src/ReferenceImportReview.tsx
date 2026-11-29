@@ -1,6 +1,15 @@
+import { Button } from "./components";
+
+export interface ArchivedReferenceRecord {
+  id: string;
+  kind: "reference" | "attachment" | "relation";
+  revision: number;
+}
+
 interface Pdf {
   name: string;
   sha256: string;
+  archived_records?: ArchivedReferenceRecord[];
 }
 
 interface Citation {
@@ -20,7 +29,7 @@ export interface ReferenceConflict {
   pdfs: Pdf[];
   can_separate: boolean;
   read_only_reuse?: boolean;
-  candidates: {id: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean}[];
+  candidates: {id: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; archived_records?: ArchivedReferenceRecord[]}[];
   package_candidates?: {record_key: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; read_only_reuse: boolean}[];
 }
 
@@ -30,7 +39,9 @@ export type ReferenceChoice =
   | {action: "separate"}
   | {action: "skip"};
 
-function Publication({title, citation, pdfs}: {title: string; citation: Citation; pdfs: Pdf[]}) {
+function Publication({title, citation, pdfs, onRestore}: {
+  title: string; citation: Citation; pdfs: Pdf[]; onRestore?: (records: ArchivedReferenceRecord[]) => void;
+}) {
   const identifiers = Object.entries(citation.identifiers ?? {}).map(([kind, value]) => kind + " " + value);
   return <div className="output-result">
     <small>{title}</small>
@@ -39,16 +50,18 @@ function Publication({title, citation, pdfs}: {title: string; citation: Citation
       .filter(Boolean).join(" · ") || "未填写作者或出处"}</p>
     {(citation.doi || identifiers.length > 0) && <p>{[citation.doi && "DOI " + citation.doi, ...identifiers].filter(Boolean).join(" · ")}</p>}
     {citation.url && <p className="muted">{citation.url}</p>}
-    {pdfs.map(file => <p key={file.name + file.sha256} title={"SHA-256 " + file.sha256}>
-      {file.name} <small>SHA-256 {file.sha256.slice(0, 12)}…</small>
-    </p>)}
+    {pdfs.map((file,index) => <div key={file.name + file.sha256 + index} title={"SHA-256 " + file.sha256}>
+      <p>{file.name} <small>SHA-256 {file.sha256.slice(0, 12)}…{file.archived_records?.length ? " · 附件或关联已归档" : ""}</small></p>
+      {!!file.archived_records?.length && onRestore && <Button onClick={()=>onRestore(file.archived_records!)}>取消归档此附件</Button>}
+    </div>)}
   </div>;
 }
 
-export function ReferenceImportReview({conflicts, choices, onChange}: {
+export function ReferenceImportReview({conflicts, choices, onChange, onRestore}: {
   conflicts: ReferenceConflict[];
   choices: Record<string, ReferenceChoice>;
   onChange: (key: string, choice?: ReferenceChoice) => void;
+  onRestore: (records: ArchivedReferenceRecord[]) => void;
 }) {
   return <section aria-label="文献及附件冲突">
     <h3>确认文献及附件</h3>
@@ -62,8 +75,15 @@ export function ReferenceImportReview({conflicts, choices, onChange}: {
       return <div key={conflict.record_key}>
         <Publication title="来源文献" citation={conflict.source} pdfs={conflict.pdfs}/>
         {(conflict.package_candidates?.length ?? 0) > 0 && <p className="muted">复用包内文献时使用候选文献的书目信息，所关联的选题仍会保留。</p>}
-        {conflict.candidates.map((row, index) =>
-          <Publication key={row.id} title={"本地候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs}/>)}
+        {conflict.candidates.map((row, index) => <div key={row.id}>
+          <Publication title={"本地候选 " + (index + 1) + (row.archived_records?.some(record=>record.kind==="reference") ? " · 已归档" : "")}
+            citation={row.reference} pdfs={row.pdfs} onRestore={onRestore}/>
+          {!!row.archived_records?.length && <div className="inline-alert">
+            <p>复用所需的文献、相同文件或文件关联已归档。可先取消归档，再重新导入；也可选择另建或跳过。</p>
+            <p>取消归档是独立操作，关闭导入窗口后仍然生效。</p>
+            <Button onClick={()=>onRestore(row.archived_records!)}>取消归档并继续</Button>
+          </div>}
+        </div>)}
         {(conflict.package_candidates ?? []).map((row, index) =>
           <Publication key={row.record_key} title={"同一数据包中的候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs}/>)}
         <label>处理「{conflict.source.title}」<select value={value} onChange={event => {
@@ -76,7 +96,8 @@ export function ReferenceImportReview({conflicts, choices, onChange}: {
           } else onChange(conflict.record_key);
         }}>
           <option value="">请选择</option>
-          {conflict.candidates.map((row, index) => <optgroup key={row.id} label={"本地候选 " + (index + 1) + " · " + row.reference.title}>
+          {conflict.candidates.map((row, index) => <optgroup key={row.id} disabled={!!row.archived_records?.length}
+            label={"本地候选 " + (index + 1) + " · " + row.reference.title + (row.archived_records?.length ? "（需先取消归档）" : "")}>
             {conflict.read_only_reuse ? <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option> : row.pdf_differs ? <>
               <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option>
               <option value={"versions:" + row.id}>复用文献，保留双方附件</option>

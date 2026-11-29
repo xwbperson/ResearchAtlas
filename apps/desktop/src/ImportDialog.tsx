@@ -1,11 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
 import { beginImportJob, cancelImportJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endImportJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
 import { Button, Modal, Pagination, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
-import { ReferenceImportReview, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
+import { ReferenceImportReview, type ArchivedReferenceRecord, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
 import { treePathLabels } from "./treePaths";
 
 type Source = { ticket: string; name: string };
@@ -123,6 +123,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [personalConflict, setPersonalConflict] = useState<string | null>(null);
   const [referenceChoices, setReferenceChoices] = useState<Record<string, ReferenceChoice>>({});
   const [referenceConflicts, setReferenceConflicts] = useState<ReferenceConflict[]>([]);
+  const [archivedReferenceLink,setArchivedReferenceLink]=useState<(ArchivedReferenceRecord&{key:string})|null>(null);
   const recordByKey = new Map(details?.records.map(record => [record.key, record]));
   const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
   const topicTarget = context?.kind === "category" && context.fields.role === "direction" ? context : null;
@@ -170,6 +171,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const externalOptions=[...new Map([...externalItems,...(externalTerm===null?tree.slice(0,100).map(({record})=>record):[])]
     .map(record=>[record.id,record])).values()];
 
+  useEffect(()=>{setArchivedReferenceLink(null);},[source?.ticket,context?.id,parent,portable,selectedRoots,skip,
+    mapping,rename,referenceChoices,limits,merge,templateMap,copyTemplates,personal,adoptTemplate,adoptEvaluation]);
+
   async function withImportJob<T>(work: (job: string) => Promise<T>): Promise<T> {
     setProgress(null); setCancelNote(""); setCancelRequested(false);
     const job = crypto.randomUUID();
@@ -195,7 +199,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     if (busy || submitting.current) return;
     submitting.current = true;
     setBusy("正在读取数据包");
-    setFailure(""); setNotice("");
+    setFailure(""); setNotice("");setArchivedReferenceLink(null);
     try {
       const selected = directory === undefined ? source : await chooseImport(token, directory);
       if (!selected) return;
@@ -209,7 +213,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setDecisionSearch("");setDecisionPage(0);
       setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);setExternalQuery("");
       setExternalTerm(null);setExternalPages([null]);setExternalNext(null);setMappedLabels({});
-      setReferenceChoices({}); setReferenceConflicts([]);
+      setReferenceChoices({}); setReferenceConflicts([]);setArchivedReferenceLink(null);
       const result = await withImportJob(job => importRequest<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits }, job));
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
@@ -235,7 +239,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     if (!source || !details || busy || submitting.current) return;
     submitting.current = true;
     setBusy(write ? "正在校验并导入" : "正在核对数据差异");
-    setFailure(""); setNotice("");
+    setFailure(""); setNotice("");setArchivedReferenceLink(null);
     try {
       await withImportJob(async job => {
         const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
@@ -267,7 +271,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         setMissing(null);
         setMissingMapped(null);
         setTemplateConflict(null); setPersonalConflict(null);
-        setReferenceConflicts([]);
+        setReferenceConflicts([]);setArchivedReferenceLink(null);
         if (!write) {
           setReady(pending);
           setDecisions(pending.plan.report.records.filter(record => record.selectable_fields.length > 0 ||
@@ -318,6 +322,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         if (errorCode(error) === "REFERENCE_REVIEW_REQUIRED" && "conflicts" in detail && Array.isArray(detail.conflicts)) {
           setReferenceConflicts(detail.conflicts as ReferenceConflict[]);
         }
+        if(errorCode(error)==="REFERENCE_LINK_ARCHIVED" && "id" in detail && "revision" in detail && "record_key" in detail &&
+          typeof detail.id==="string" && typeof detail.revision==="number" && typeof detail.record_key==="string") {
+          setArchivedReferenceLink({id:detail.id,revision:detail.revision,kind:"relation",key:detail.record_key});
+        }
       }
     } finally {
       setBusy("");
@@ -344,6 +352,30 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     } finally {
       if (activeJob.current === job) setCancelPending(false);
     }
+  }
+
+  async function restoreReferences(records:ArchivedReferenceRecord[]) {
+    if(submitting.current||!records.length)return;
+    submitting.current=true;setBusy("正在取消归档");setFailure("");setNotice("");
+    const operation=crypto.randomUUID();
+    try {
+      try {
+        await request(token,"batch apply",{operation_id:operation,operations:records.map(record=>({
+          action:"archive",id:record.id,expect_revision:record.revision,archived:false,
+        }))});
+      } catch(error) {
+        const committed=await request<unknown|null>(token,"batch status",{operation_id:operation}).catch(()=>null);
+        if(!committed)throw error;
+      }
+      setReferenceConflicts([]);setArchivedReferenceLink(null);setReady(null);onChanged();
+      setNotice("已作为独立操作取消归档。请再次点击导入或回写结果，重新核对数据。");
+    } catch(error) {
+      if(["REVISION_CONFLICT","RECORD_DELETED","RECORD_NOT_FOUND"].includes(errorCode(error))) {
+        setReferenceConflicts([]);setArchivedReferenceLink(null);setReady(null);
+        setFailure("文献或附件的状态已变化，请重新点击导入或回写结果后处理。");
+      } else setFailure(errorText(error));
+    }
+    finally {submitting.current=false;setBusy("");}
   }
 
   const progressText = progress && (() => {
@@ -526,7 +558,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             setMissingMapped(null);setFailure("");setReady(null);
           }}>跳过此记录并继续</Button>}
         </div>}
+        {archivedReferenceLink && <div className="inline-alert">
+          <p>复用的文献关联已归档。可单独取消归档后继续，也可排除此关联；取消归档不会随取消导入而撤销。</p>
+          <div className="inline-actions"><Button onClick={()=>void restoreReferences([archivedReferenceLink])}>取消归档关联</Button>
+            <Button onClick={()=>{setSkip(current=>[...new Set([...current,archivedReferenceLink.key])]);
+              setArchivedReferenceLink(null);setFailure("");setReady(null);}}>排除此关联</Button></div>
+        </div>}
         {referenceConflicts.length > 0 && <ReferenceImportReview conflicts={referenceConflicts} choices={referenceChoices}
+          onRestore={records=>void restoreReferences(records)}
           onChange={(key, choice) => {
             setReferenceChoices(current => {
               const next = {...current};
