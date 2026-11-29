@@ -141,6 +141,49 @@ fn reference_candidates_include_identifier_and_title_matches_without_silent_dupl
 }
 
 #[test]
+fn reference_candidates_normalize_url_authority_without_folding_paths_or_queries() {
+    use research_core::dispatch;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "网址查重").unwrap();
+    let [first, other_path, other_query] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"reference","id":first,"fields":{
+            "title":"原始页面","type":"article","url":"https://Example.COM:443/Paper?ID=A#Top"}},
+        {"action":"create","kind":"reference","id":other_path,"fields":{
+            "title":"另一页面","type":"article","url":"https://example.com/paper?ID=A#Top"}},
+        {"action":"create","kind":"reference","id":other_query,"fields":{
+            "title":"另一参数","type":"article","url":"https://example.com/Paper?id=A#Top"}}
+    ]})).unwrap();
+    let page = dispatch(
+        &workspace,
+        "reference candidates",
+        json!({"fields":{
+            "title":"不同题名","url":"HTTPS://EXAMPLE.com/Paper?ID=A#Top"
+        }}),
+    )
+    .unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["record"]["id"], json!(first));
+    assert!(
+        items[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("url"))
+    );
+    let invalid = dispatch(
+        &workspace,
+        "reference candidates",
+        json!({"fields":{
+            "title":"无效网址","url":"https://:443/path"
+        }}),
+    )
+    .unwrap_err();
+    assert_eq!(invalid.code, "INVALID_FIELD");
+}
+
+#[test]
 fn reference_connections_report_archived_paths_and_archived_sections_remain_selectable() {
     use research_core::{Kind, RecordQuery, dispatch};
 

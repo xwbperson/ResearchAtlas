@@ -1,5 +1,5 @@
 use crate::queries::path_titles_with_archive;
-use crate::records::{normalize, reference_keys, require_record, required_string};
+use crate::records::{normalize, reference_keys, reference_url, require_record, required_string};
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -59,12 +59,7 @@ impl Workspace {
         let identifiers: BTreeSet<_> = reference_keys(&query.fields).into_iter().collect();
         let authors = normalized_authors(&query.fields);
         let year = query.fields.get("year").and_then(Value::as_i64);
-        let url = query
-            .fields
-            .get("url")
-            .and_then(Value::as_str)
-            .map(normalize)
-            .unwrap_or_default();
+        let url = reference_url(&query.fields);
         let search_title = if authors.is_empty() && year.is_none() {
             ""
         } else {
@@ -85,11 +80,15 @@ impl Workspace {
                 }
             }
             let revision: i64 = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
+            // The metadata index folds case and stores the original URL, so it cannot reliably
+            // prefilter parsed URLs with equivalent hosts, ports or Unicode representations.
             let mut statement = db.prepare(
                 "WITH possible(id) AS (
                     SELECT record_id FROM reference_identifiers WHERE identifier IN (SELECT value FROM json_each(?1))
                     UNION SELECT record_id FROM search_index WHERE ?2<>'' AND instr(metadata,?2)>0
-                    UNION SELECT record_id FROM search_index WHERE ?3<>'' AND instr(metadata,?3)>0
+                    UNION SELECT id FROM records WHERE ?3 AND kind='reference' AND deleted_at IS NULL
+                        AND json_type(fields,'$.url')='text' AND (?4 IS NULL OR id>?4)
+                        AND (?5 IS NULL OR id<>?5)
                  )
                  SELECT ref.id,ref.fields FROM possible JOIN records ref ON ref.id=possible.id
                  WHERE ref.kind='reference' AND ref.deleted_at IS NULL AND (?4 IS NULL OR ref.id>?4)
@@ -99,7 +98,7 @@ impl Workspace {
                 true => Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引"),
                 false => error.into(),
             })?;
-            let rows = statement.query_map(params![serde_json::to_string(&identifiers)?,search_title,url,
+            let rows = statement.query_map(params![serde_json::to_string(&identifiers)?,search_title,url.is_some(),
                 query.cursor.map(|id|id.to_string()),query.exclude_id.map(|id|id.to_string())], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
             let mut items = Vec::new();
             let mut last = None;
@@ -109,7 +108,7 @@ impl Workspace {
                 let fields: Fields = serde_json::from_str(&raw)?;
                 let mut reasons = Vec::new();
                 if reference_keys(&fields).iter().any(|key| identifiers.contains(key)) { reasons.push("identifier"); }
-                if !url.is_empty() && fields.get("url").and_then(Value::as_str).is_some_and(|value| normalize(value)==url) {
+                if url.as_ref().is_some_and(|value| reference_url(&fields).as_ref()==Some(value)) {
                     reasons.push("url");
                 }
                 if fields.get("title").and_then(Value::as_str).is_some_and(|value| normalize(value)==title) {

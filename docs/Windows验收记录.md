@@ -121,6 +121,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | windows | 0.62.2 | MIT OR Apache-2.0 |
 | pulldown-cmark | 0.13.6 | MIT |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 |
+| url | 2.5.9 | MIT OR Apache-2.0 |
 | React，React DOM，Vite | 19.2.7，19.2.7，7.3.2 | MIT |
 | react-markdown，KaTeX | 10.1.0，0.16.45 | MIT |
 | rehype-highlight，lowlight | 7.0.2，3.3.0 | MIT |

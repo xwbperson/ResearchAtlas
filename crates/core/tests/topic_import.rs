@@ -1354,6 +1354,81 @@ fn paper_pdfs_require_identifying_metadata_and_verify_declared_sha256() {
 }
 
 #[test]
+fn paper_urls_normalize_authority_but_keep_case_sensitive_components() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "网址文献").unwrap();
+    let direction = add_direction(&workspace);
+    let first = temp.path().join("first.zip");
+    paper_zip(
+        &first,
+        "第一选题",
+        json!({"title":"第一来源","type":"article",
+        "url":"HTTPS://Example.COM:443/Paper?ID=A"}),
+        "paper.pdf",
+        b"%PDF-1.4\n% first\n%%EOF\n",
+        None,
+    );
+    apply(&workspace, request(&first, direction));
+    let reference = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let same = temp.path().join("same.zip");
+    paper_zip(
+        &same,
+        "第二选题",
+        json!({"title":"另一题名","type":"article",
+        "url":"https://example.com/Paper?ID=A"}),
+        "other.pdf",
+        b"%PDF-1.4\n% second\n%%EOF\n",
+        None,
+    );
+    let conflict = workspace
+        .preview_import(request(&same, direction))
+        .unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(
+        conflict.details["conflicts"][0]["candidates"][0]["id"],
+        json!(reference.id)
+    );
+
+    let different = temp.path().join("different.zip");
+    paper_zip(
+        &different,
+        "第三选题",
+        json!({"title":"不同路径","type":"article",
+        "url":"https://example.com/paper?ID=A"}),
+        "different.pdf",
+        b"%PDF-1.4\n% third\n%%EOF\n",
+        None,
+    );
+    apply(&workspace, request(&different, direction));
+    assert_eq!(workspace.info().unwrap().reference_count, 2);
+
+    let invalid = temp.path().join("invalid.zip");
+    paper_zip(
+        &invalid,
+        "无效网址",
+        json!({"title":"不完整地址","type":"article",
+        "url":"https://:443/path"}),
+        "invalid.pdf",
+        b"%PDF-1.4\n% fourth\n%%EOF\n",
+        None,
+    );
+    let error = workspace
+        .preview_import(request(&invalid, direction))
+        .unwrap_err();
+    assert!(matches!(
+        error.code,
+        "REFERENCE_METADATA_REQUIRED" | "INVALID_FIELD"
+    ));
+}
+
+#[test]
 fn direction_import_rejects_directory_records_and_json_cannot_read_neighboring_files() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "范围验收").unwrap();

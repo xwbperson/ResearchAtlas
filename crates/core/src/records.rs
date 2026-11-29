@@ -422,6 +422,34 @@ pub(crate) fn reference_keys(fields: &Fields) -> Vec<String> {
     identifiers
 }
 
+pub(crate) fn canonical_web_url(value: &str) -> Option<String> {
+    if value
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace() || character == '\\')
+    {
+        return None;
+    }
+    let (scheme, rest) = value.split_once("://")?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || rest.is_empty()
+        || rest.starts_with(['/', '?', '#'])
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(value).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(parsed.into())
+}
+
+pub(crate) fn reference_url(fields: &Fields) -> Option<String> {
+    fields
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(canonical_web_url)
+}
+
 pub(crate) fn matching_reference(
     connection: &Connection,
     fields: &Fields,

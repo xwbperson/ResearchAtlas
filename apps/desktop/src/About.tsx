@@ -4,7 +4,7 @@ import { Info } from "lucide-react";
 import type { ActiveWorkspace } from "./api";
 
 const LICENSES = [
-  ["Tauri、tauri-plugin-dialog、clap、windows、biblatex", "Apache-2.0 OR MIT"],
+  ["Tauri、tauri-plugin-dialog、clap、windows、biblatex、url", "Apache-2.0 OR MIT"],
   ["rusqlite、zip、pulldown-cmark、React、React DOM、Vite、react-markdown、KaTeX、rehype-highlight、lowlight", "MIT"],
   ["highlight.js", "BSD-3-Clause"],
   ["notify", "CC0-1.0"],

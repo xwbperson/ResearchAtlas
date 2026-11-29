@@ -250,13 +250,7 @@ fn valid_date(value: &str) -> bool {
 }
 
 fn valid_web_url(value: &str) -> bool {
-    value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-        .is_some_and(|host| !host.starts_with(['/', '\\', '?', '#']) && !host.is_empty())
-        && !value.chars().any(|character| {
-            character.is_control() || character.is_whitespace() || character == '\\'
-        })
+    crate::records::canonical_web_url(value).is_some()
 }
 
 fn one_of(value: &Value, allowed: &[&str]) -> bool {

@@ -1,5 +1,5 @@
 use super::{ExchangeRecord, Graph, ImportRequest, Operation};
-use crate::records::{normalize, reference_keys, required_string};
+use crate::records::{normalize, reference_keys, reference_url, required_string};
 use crate::{Error, Fields, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -122,14 +122,6 @@ fn authors(fields: &Fields) -> Vec<String> {
         .collect()
 }
 
-fn reference_url(fields: &Fields) -> Option<&str> {
-    let url = text(fields, "url");
-    url.strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .filter(|rest| !rest.is_empty() && !rest.chars().any(char::is_whitespace))
-        .map(|_| url)
-}
-
 fn has_metadata(fields: &Fields) -> bool {
     !reference_keys(fields).is_empty()
         || reference_url(fields).is_some()
@@ -241,7 +233,7 @@ impl LibraryIndex {
                 .or_default()
                 .insert(id);
             if let Some(url) = reference_url(&fields) {
-                index.by_url.entry(url.to_owned()).or_default().insert(id);
+                index.by_url.entry(url).or_default().insert(id);
             }
             index.fields.insert(id, fields);
         }
@@ -716,7 +708,7 @@ pub(super) fn plan(
             );
         }
         let mut candidates = exact.clone();
-        if let Some(url) = reference_url(source).and_then(|url| known.by_url.get(url)) {
+        if let Some(url) = reference_url(source).and_then(|url| known.by_url.get(&url)) {
             candidates.extend(url);
         }
         let source_authors = authors(source);
