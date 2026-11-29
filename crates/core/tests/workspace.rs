@@ -1165,6 +1165,28 @@ fn material_summary_keeps_per_owner_links_and_excludes_unrelated_or_archived_top
             |row| row["owner"]["id"] == json!(section.id) && row["to"]["id"] == json!(resource)
         )
     );
+    let direct_attachment =
+        summary(json!({"owner_id":direction,"to_types":["attachment"],"direct_only":true}));
+    assert_eq!(
+        direct_attachment["workspace_revision"],
+        start.workspace_revision
+    );
+    let direct_rows = direct_attachment["items"].as_array().unwrap();
+    assert_eq!(direct_rows.len(), 1);
+    assert_eq!(direct_rows[0]["link"]["id"], json!(direct.id));
+    assert_eq!(direct_rows[0]["availability"], "available");
+    let direct_reference =
+        summary(json!({"owner_id":topic,"to_types":["reference"],"direct_only":true}));
+    assert_eq!(direct_reference["items"].as_array().unwrap().len(), 1);
+    assert_eq!(direct_reference["items"][0]["to"]["id"], json!(reference));
+    let section_material =
+        summary(json!({"owner_id":section.id,"to_types":["resource"],"direct_only":true}));
+    assert_eq!(section_material["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        section_material["items"][0]["owner_path"],
+        json!([section.title()])
+    );
+    assert_eq!(section_material["items"][0]["to"]["id"], json!(resource));
     assert_eq!(ws.info().unwrap(), start);
 }
 

@@ -657,21 +657,43 @@ function attachmentName({link,to}:LinkRow) {
   return field(link,"display_name_override") || label(to);
 }
 
+function ReferenceGroup({group,onOpen}:{group:LinkRow[];onOpen:(row:LinkRow)=>void}) {
+  const [open,setOpen]=useState(false);
+  const [page,setPage]=useState(0);
+  const pages=Math.max(1,Math.ceil(group.length/25));
+  const index=Math.min(page,pages-1);
+  const reference=group[0]?.to;
+  if(!reference)return null;
+  return <details className="reference-group" onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>{label(reference)}<small className="muted">{group.length} 处关联</small></summary>
+    {open&&<>
+      {group.slice(index*25,(index+1)*25).map(row=><div className="record-row static" key={row.link.id}>
+        <button type="button" className="record-detail-button" onClick={()=>onOpen(row)}>{row.owner_path?.join(" / ")}</button>
+        {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
+        <Button onClick={()=>onOpen(row)}>查看文献证据</Button>
+      </div>)}
+      <Pagination page={index} pages={pages} label={`${label(reference)}关联分页`} onChange={setPage}/>
+    </>}
+  </details>;
+}
+
 export function Links({ token, owner, types, epoch, guard, includeArchived=false, onVisit, onChanged, onError }: {
   token: string; owner: Item; types: MaterialKind[]; epoch: number;
   guard: NavigationGuard; includeArchived?:boolean; onVisit?:(item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
 }) {
   const [summary,setSummary]=useState(false);
-  const [loaded,setLoaded]=useState<{summary:boolean;rows:LinkRow[]}|null>(null);
-  const [loadFailure,setLoadFailure]=useState("");
+  const [loaded,setLoaded]=useState<{key:string;rows:LinkRow[];complete:boolean}|null>(null);
+  const [loadError,setLoadError]=useState<{key:string;message:string}|null>(null);
   const [loadAttempt,setLoadAttempt]=useState(0);
-  const rows=loaded?.summary===summary ? loaded.rows : null;
+  const [resultPage,setResultPage]=useState(0);
   const [picking, setPicking] = useState(false);
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState("");
   const [activeItem,setActiveItem]=useState<LinkRow|null>(null);
   const [resourceForm,setResourceForm]=useState(false);
-  const [folders, setFolders] = useState<Item[]>([]);
+  const [folderData, setFolderData] = useState<{key:string;items:Item[]}|null>(null);
+  const [folderError,setFolderError]=useState<{key:string;message:string}|null>(null);
+  const [folderAttempt,setFolderAttempt]=useState(0);
   const [currentFolder, setCurrentFolder] = useState("");
   const [folderDialog,setFolderDialog]=useState<{folder:Item|null}|null>(null);
   const [attachmentQuery,setAttachmentQuery]=useState("");
@@ -684,8 +706,19 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const attachmentListClass=attachments&&attachmentLayout==="grid"?"record-list attachment-grid":"record-list";
   const supportsSummary=owner.kind==="topic"||owner.kind==="category"&&owner.fields.role==="direction";
   const groupKey = types.join(",");
+  const loadKey=JSON.stringify([token,owner.id,groupKey,includeArchived,summary,epoch,loadAttempt]);
+  const loadFailure=loadError?.key===loadKey?loadError.message:"";
+  const rows=loaded?.key===loadKey?loaded.rows:null;
+  const folderKey=JSON.stringify([token,owner.id]);
+  const folderRequestKey=JSON.stringify([folderKey,epoch,folderAttempt]);
+  const folderFailure=folderError?.key===folderRequestKey?folderError.message:"";
+  const folders=folderData?.key===folderKey?folderData.items:[];
+  const folderLoading=attachments&&!summary&&folderData?.key!==folderKey&&!folderFailure;
+  const loading=(!loadFailure&&(loaded?.key!==loadKey||!loaded.complete))||folderLoading;
   const folder = folders.find(item => item.id === currentFolder);
   const folderId = folder?.id ?? "";
+  const resultStart=useRef<HTMLDivElement>(null);
+  useEffect(()=>setResultPage(0),[token,owner.id,summary,attachmentQuery,materialType,attachmentOrder,folderId]);
   useAttachmentDropTarget(token,owner.id,folderId||null,attachments&&!summary,onError);
   useEffect(()=>{
     setCurrentFolder("");setAttachmentQuery("");setCheckedLinks([]);setBatchSave(null);
@@ -693,10 +726,12 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   useEffect(() => {
     if (!attachments) return;
     let active = true;
+    setFolderError(null);
     void request<Item[]>(token, "attachment folders", {owner_id: owner.id})
-      .then(items => { if (active) setFolders(items); }).catch(error => { if (active) onError(error); });
+      .then(items => { if (active) setFolderData({key:folderKey,items}); })
+      .catch(error => { if (active) setFolderError({key:folderRequestKey,message:errorText(error)}); });
     return () => { active = false; };
-  }, [attachments, epoch, onError, owner.id, token]);
+  }, [attachments, epoch, folderKey, folderRequestKey, owner.id, token]);
   useEffect(()=>{
     if(!attachments||summary)return;
     let active=true;
@@ -710,37 +745,35 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   },[attachments,onChanged,onError,owner.id,summary,token]);
   useEffect(() => {
     let active = true;
-    setLoadFailure("");
+    setLoadError(null);setLoaded({key:loadKey,rows:[],complete:false});
+    const all:LinkRow[]=[];
     async function load() {
-      const all:LinkRow[]=[];
       let cursor:string|null=null;
+      let revision:number|null=null;
+      let displayed=0;
       do {
-        if (summary) {
-          const result:Page<LinkRow>=await request(token,"relation materials",{
-            owner_id:owner.id,to_types:groupKey.split(","),include_archived:includeArchived,limit:100,cursor,
-          });
-          cursor=result.next_cursor;
-          all.push(...result.items);
-          continue;
-        }
-        const links:Page<Item>=await request(token,"relation list",{scope_id:owner.id,limit:100,cursor});
+        const result:Page<LinkRow>&{workspace_revision:number}=await request(token,"relation materials",{
+          owner_id:owner.id,to_types:groupKey.split(","),include_archived:includeArchived,
+          direct_only:!summary,limit:cursor?100:25,cursor,
+        });
         if (!active) return;
-        cursor=links.next_cursor;
-        const page=await Promise.all(links.items.filter(link=>groupKey.split(",").includes(field(link,"to_type")))
-          .map(async link=>{
-            const id=field(link,"to_id");
-            const to=await request<Item>(token,"record get",{id});
-            if (to.kind!=="attachment" || to.deleted_at!==null) return {link,to};
-            const detail=await request<{asset:{availability:string}}>(token,"attachment get",{id});
-            return {link,to,availability:detail.asset.availability};
-          }));
-        all.push(...page.filter(({to})=>to.deleted_at===null));
+        if(revision!==null&&result.workspace_revision!==revision){
+          all.length=0;
+          throw new Error("读取期间工作区发生变化，请重新读取关联资料。");
+        }
+        revision=result.workspace_revision;
+        cursor=result.next_cursor;
+        all.push(...(summary?result.items:result.items.map(row=>({...row,owner:undefined,owner_path:undefined}))));
+        if(displayed===0||!cursor||all.length-displayed>=200){
+          displayed=all.length;setLoaded({key:loadKey,rows:[...all],complete:!cursor});
+        }
       } while (active&&cursor);
-      if (active) setLoaded({summary,rows:all});
     }
-    void load().catch(error=>{if(active)setLoadFailure(errorText(error));});
+    void load().catch(error=>{if(active){
+      setLoaded({key:loadKey,rows:[...all],complete:false});setLoadError({key:loadKey,message:errorText(error)});
+    }});
     return () => { active = false; };
-  }, [epoch, groupKey, includeArchived, loadAttempt, owner.id, summary, token]);
+  }, [loadKey,groupKey,includeArchived,owner.id,summary,token]);
   async function pick() {
     try {
       if (!guard.current || await guard.current()) setPicking(true);
@@ -811,9 +844,28 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       group.push(row);materialGroups.set(key,group);
     }
   }
+  type MaterialResult = {kind:"folder";folder:Item}|{kind:"reference";id:string;group:LinkRow[]}
+    |{kind:"material";category:string;row:LinkRow};
+  const results:MaterialResult[]=[];
+  for(const item of subfolders)results.push({kind:"folder",folder:item});
+  for(const [id,group] of referenceGroups)results.push({kind:"reference",id,group});
+  for(const [category,group] of materialGroups)for(const row of group)results.push({kind:"material",category,row});
+  const resultPages=Math.max(1,Math.ceil(results.length/50));
+  const resultIndex=Math.min(resultPage,resultPages-1);
+  const pageResults=results.slice(resultIndex*50,(resultIndex+1)*50);
+  const shownFolders=pageResults.flatMap(result=>result.kind==="folder"?[result.folder]:[]);
+  const shownReferences=pageResults.flatMap(result=>result.kind==="reference"?[result]:[]);
+  const shownMaterials=new Map<string,LinkRow[]>();
+  for(const result of pageResults)if(result.kind==="material"){
+    const group=shownMaterials.get(result.category)??[];
+    group.push(result.row);shownMaterials.set(result.category,group);
+  }
+  function changeResultPage(page:number){
+    setResultPage(page);resultStart.current?.scrollIntoView({block:"start"});
+  }
   function changeScope(next:boolean) {
     if(next===summary)return;
-    setSummary(next);setNotice("");setLoadFailure("");setCheckedLinks([]);setActiveItem(null);
+    setSummary(next);setNotice("");setLoadError(null);setCheckedLinks([]);setActiveItem(null);
   }
   function openRow(row:LinkRow){setActiveItem(row);onVisit?.(row.to);}
   return <section>
@@ -835,8 +887,14 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       </div>}
     </div>
     {notice && <p className="muted" role="status">{notice}</p>}
-    {loadFailure&&<div className="attachment-controls"><p className="form-error" role="alert">{loadFailure}</p>
+    {loadFailure&&<div className="attachment-controls"><p className="form-error" role="alert">{loadFailure}
+      {rows?.length?` · 仅显示已读取的 ${rows.length.toLocaleString()} 条关联`:""}</p>
       <Button onClick={()=>setLoadAttempt(value=>value+1)}>重试读取</Button></div>}
+    {attachments&&!summary&&folderFailure&&<div className="attachment-controls">
+      <p className="form-error" role="alert">附件文件夹读取失败：{folderFailure}
+        {folderData?.key===folderKey?" · 当前显示上次读取的文件夹":""}</p>
+      <Button onClick={()=>setFolderAttempt(value=>value+1)}>重试读取文件夹</Button></div>}
+    {loading&&<p className="muted" role="status">正在读取关联资料 · 已载入 {(rows?.length??0).toLocaleString()} 条，搜索和数量会随加载更新。</p>}
     {!attachments&&<div className="attachment-controls">
       <input type="search" aria-label="搜索文献和科研资源" placeholder="搜索文献和科研资源" value={attachmentQuery}
         onChange={event=>setAttachmentQuery(event.target.value)}/>
@@ -869,28 +927,18 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       <button type="button" onClick={() => openFolder("")}>附件根目录</button>
       {path.map(item => <span key={item.id}><ChevronRight size={12}/><button type="button" onClick={() => openFolder(item.id)}>{label(item)}</button></span>)}
     </nav>}
-    {subfolders.length > 0 && <div className={attachmentListClass}>{subfolders.map(item => <div key={item.id} className="record-row static">
+    <div ref={resultStart}/>
+    {results.length>0&&<div className="attachment-controls"><span className="muted">{loading?"已加载并匹配":"匹配"} {results.length.toLocaleString()} 项</span>
+      <Pagination page={resultIndex} pages={resultPages} label="关联资料分页" onChange={changeResultPage}/></div>}
+    {shownFolders.length > 0 && <div className={attachmentListClass}>{shownFolders.map(item => <div key={item.id} className="record-row static">
       <Folder size={18}/><button type="button" className="record-detail-button" onClick={()=>openFolder(item.id)}>{label(item)}</button>
       <Button icon={Ellipsis} aria-label={`管理文件夹 ${label(item)}`} onClick={()=>setFolderDialog({folder:item})}/>
     </div>)}</div>}
-    {referenceGroups.size>0&&<section className="material-group">
+    {shownReferences.length>0&&<section className="material-group">
       <h3>参考文献</h3>
-      <div className="record-list">{[...referenceGroups].map(([id,group])=>{
-        const reference=group[0]?.to;
-        if(!reference)return null;
-        return <details className="reference-group" key={id}>
-          <summary>{label(reference)}<small className="muted">{group.length} 处关联</small></summary>
-          {group.map(row=><div className="record-row static" key={row.link.id}>
-            <button type="button" className="record-detail-button" onClick={()=>openRow(row)}>
-              {row.owner_path?.join(" / ")}
-            </button>
-            {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
-            <Button onClick={()=>openRow(row)}>查看文献证据</Button>
-          </div>)}
-        </details>;
-      })}</div>
+      <div className="record-list">{shownReferences.map(({id,group})=><ReferenceGroup key={id} group={group} onOpen={openRow}/>)}</div>
     </section>}
-    {[...materialGroups].map(([key,group])=><section key={key} className={key?"material-group":undefined}>
+    {[...shownMaterials].map(([key,group])=><section key={key} className={key?"material-group":undefined}>
       {key&&<h3>{key}</h3>}
       <div className={attachmentListClass}>{group.map(row => {
       const {link,to,availability,owner_path}=row;
@@ -912,8 +960,9 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       {availability === "available" && <Button icon={Download} onClick={() => void save(to)}>另存</Button>}
       </div>})}</div>
     </section>)}
-    {!visibleRows?.length&&subfolders.length===0&&!loadFailure&&<Empty icon={Icon}
-      title={rows ? (search||materialType?"未找到匹配的记录":"暂无关联记录") : "正在读取关联记录"}>
+    {resultPages>1&&<Pagination page={resultIndex} pages={resultPages} label="关联资料底部分页" onChange={changeResultPage}/>}
+    {!results.length&&!loading&&!loadFailure&&!(attachments&&!summary&&folderFailure)&&<Empty icon={Icon}
+      title={search||materialType?"未找到匹配的记录":"暂无关联记录"}>
       {attachments&&!summary&&!search&&"可将文件或文件夹拖到附件页。"}
     </Empty>}
     {picking && <MaterialPicker token={token} owner={owner} types={types} folderId={folderId}

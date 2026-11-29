@@ -79,6 +79,8 @@ pub(crate) struct MaterialLinksQuery {
     limit: Option<u32>,
     #[serde(default)]
     include_archived: bool,
+    #[serde(default)]
+    direct_only: bool,
 }
 
 #[derive(Serialize)]
@@ -94,6 +96,7 @@ struct MaterialLink {
 pub(crate) struct MaterialLinksPage {
     items: Vec<MaterialLink>,
     next_cursor: Option<Uuid>,
+    workspace_revision: i64,
 }
 
 impl Workspace {
@@ -227,22 +230,27 @@ impl Workspace {
         }
         self.read(|db, _| {
             let root = require_record(db, query.owner_id)?;
+            let workspace_revision = db.query_row(
+                "SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0),
+            )?;
             let direction = root.kind == Kind::Category && root.role() == "direction";
-            if !(root.kind == Kind::Topic || direction) || root.deleted_at.is_some() {
-                return Err(Error::new("INVALID_PARENT", "请选择活动方向或选题"));
+            if root.deleted_at.is_some() || !crate::domain::supports_attachments(root.kind)
+                || (!query.direct_only && !(root.kind == Kind::Topic || direction))
+            {
+                return Err(Error::new("INVALID_PARENT", "请选择支持资料关联的活动对象"));
             }
             let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
             let mut select = db.prepare_cached(
                 "WITH research(id) AS (
                     SELECT ?1
                     UNION ALL
-                    SELECT id FROM records WHERE kind='topic' AND scope_id=?1 AND deleted_at IS NULL
+                    SELECT id FROM records WHERE NOT ?8 AND kind='topic' AND scope_id=?1 AND deleted_at IS NULL
                     AND (?2 OR archived_at IS NULL)
                  ), owners(id) AS (
                     SELECT id FROM research
                     UNION ALL
                     SELECT section.id FROM records section JOIN research ON section.scope_id=research.id
-                    WHERE section.kind='section' AND section.deleted_at IS NULL AND (?2 OR section.archived_at IS NULL)
+                    WHERE NOT ?8 AND section.kind='section' AND section.deleted_at IS NULL AND (?2 OR section.archived_at IS NULL)
                  )
                  SELECT link.id, link.scope_id, target.id
                  FROM owners JOIN records link ON link.scope_id=owners.id AND link.kind='relation'
@@ -259,20 +267,20 @@ impl Workspace {
             let rows = select.query_map(
                 params![root.id.to_string(), query.include_archived, types.contains(&Kind::Attachment),
                     types.contains(&Kind::Reference), types.contains(&Kind::Resource),
-                    query.cursor.map(|id| id.to_string()).unwrap_or_default(), limit as i64 + 1],
+                    query.cursor.map(|id| id.to_string()).unwrap_or_default(), limit as i64 + 1,query.direct_only],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
             )?.collect::<std::result::Result<Vec<_>, _>>()?;
             let mut items = Vec::with_capacity(rows.len().min(limit));
             let mut assets = HashMap::<String, String>::new();
+            let mut cached = HashMap::from([(root.id.to_string(), root.clone())]);
             for (link, owner, target) in rows.iter().take(limit) {
-                let load = |id: &str| require_record(db, crate::diagnostics::parse_id(id)?);
-                let link = load(link)?;
-                let owner = load(owner)?;
-                let to = load(target)?;
+                let link = require_record(db, crate::diagnostics::parse_id(link)?)?;
+                let owner = cached_material_record(db, &mut cached, owner)?;
+                let to = cached_material_record(db, &mut cached, target)?;
                 let mut owner_path = vec![root.title().to_owned()];
-                if owner.kind == Kind::Section && owner.scope_id != Some(root.id) {
+                if owner.id != root.id && owner.kind == Kind::Section && owner.scope_id != Some(root.id) {
                     if let Some(parent) = owner.scope_id {
-                        owner_path.push(require_record(db, parent)?.title().to_owned());
+                        owner_path.push(cached_material_record(db, &mut cached, &parent.to_string())?.title().to_owned());
                     }
                 }
                 if owner.id != root.id {
@@ -293,7 +301,7 @@ impl Workspace {
                 items.push(MaterialLink {link, to, owner, owner_path, availability});
             }
             let next_cursor = if rows.len() > limit { items.last().map(|item| item.link.id) } else { None };
-            Ok(MaterialLinksPage {items, next_cursor})
+            Ok(MaterialLinksPage {items, next_cursor, workspace_revision})
         })
     }
 
@@ -351,6 +359,19 @@ impl Workspace {
             },
         )
     }
+}
+
+fn cached_material_record(
+    db: &Connection,
+    cache: &mut HashMap<String, Record>,
+    id: &str,
+) -> Result<Record> {
+    if let Some(record) = cache.get(id) {
+        return Ok(record.clone());
+    }
+    let record = require_record(db, crate::diagnostics::parse_id(id)?)?;
+    cache.insert(id.to_owned(), record.clone());
+    Ok(record)
 }
 
 pub(crate) fn tree_sort_order(record: &Record) -> i64 {
