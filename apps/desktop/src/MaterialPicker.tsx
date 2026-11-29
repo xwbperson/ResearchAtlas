@@ -4,6 +4,7 @@ import { errorCode, errorText, field, label, request, words, type BatchResult, t
 import { Button, Empty, Modal } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { ResourceForm, resourceType } from "./Materials";
+import { IdentifierFields, identifierValues, type IdentifierRow } from "./ReferenceIdentifiers";
 
 export type MaterialKind = "reference" | "resource" | "attachment";
 const materialNames: Record<MaterialKind, string> = {reference: "文献", resource: "科研资源", attachment: "附件"};
@@ -155,8 +156,7 @@ export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
   const [venue,setVenue]=useState("");
   const [publisher,setPublisher]=useState("");
   const [url,setUrl]=useState("");
-  const [identifierKind,setIdentifierKind]=useState("");
-  const [identifierValue,setIdentifierValue]=useState("");
+  const [identifiers,setIdentifiers]=useState<IdentifierRow[]>([]);
   const [review,setReview]=useState<ReferenceReview|null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
@@ -164,12 +164,11 @@ export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
 
   function invalidate() {setReview(null);setFailure("");}
   function inputFields():Record<string,unknown> {
-    if (!!identifierKind.trim() !== !!identifierValue.trim()) throw new Error("请同时填写其他标识的类型和值。");
     const number=year.trim()?Number(year):null;
     if(number!==null&&(!Number.isInteger(number)||number<1||number>9999)) throw new Error("发表年份应为 1 到 9999 的整数。");
     return {title:title.trim(),type,doi:doi.trim()||null,authors:authors.split(/\r?\n/).map(value=>value.trim()).filter(Boolean),
       year:number,venue:venue.trim()||null,publisher:publisher.trim()||null,url:url.trim()||null,
-      identifiers:identifierKind.trim()?{[identifierKind.trim()]:identifierValue.trim()}: {}};
+      identifiers:identifierValues(identifiers)};
   }
   async function apply(operations:Record<string,unknown>[],revision:number):Promise<BatchResult> {
     const operation=crypto.randomUUID();
@@ -262,8 +261,7 @@ export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
         <label>原始网页链接<input type="url" value={url} disabled={busy} placeholder="https://…" onChange={event=>{setUrl(event.target.value);invalidate();}}/></label>
         <div className="form-columns"><label>刊物或会议<input value={venue} disabled={busy} onChange={event=>{setVenue(event.target.value);invalidate();}}/></label>
           <label>出版机构<input value={publisher} disabled={busy} onChange={event=>{setPublisher(event.target.value);invalidate();}}/></label></div>
-        <div className="form-columns"><label>其他标识类型<input value={identifierKind} disabled={busy} placeholder="例如 arxiv 或 isbn" onChange={event=>{setIdentifierKind(event.target.value);invalidate();}}/></label>
-          <label>其他标识值<input value={identifierValue} disabled={busy} onChange={event=>{setIdentifierValue(event.target.value);invalidate();}}/></label></div>
+        <IdentifierFields rows={identifiers} disabled={busy} onChange={rows=>{setIdentifiers(rows);invalidate();}}/>
       </details>
       {review&&<section className="output-result" aria-label="可能重复的文献">
         <h3>发现可能重复的文献</h3><p className="muted">请选择复用已有文献或另建条目。复用会保留现有书目和阅读笔记。</p>

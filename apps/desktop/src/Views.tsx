@@ -17,6 +17,7 @@ import { ExchangeHistory } from "./ExchangeHistory";
 import { InterfaceSettings } from "./InterfacePreferences";
 import { About } from "./About";
 import { ReferenceForm } from "./MaterialPicker";
+import { IdentifierFields, identifiersChanged, identifierSummary, identifierValues, readIdentifiers } from "./ReferenceIdentifiers";
 import { ImportDialog } from "./ImportDialog";
 import { PROMPT_ROLES, PromptProperties, promptVariables } from "./PromptTools";
 import { DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceType,
@@ -248,6 +249,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
             <div><dt>作者</dt><dd>{words(active,"authors").join("、") || "未填写"}</dd></div>
             <div><dt>出版年份</dt><dd>{String(active.fields.year ?? "未填写")}</dd></div>
             <div><dt>DOI</dt><dd>{field(active, "doi", "未填写")}</dd></div>
+            <div><dt>其他标识</dt><dd>{identifierSummary(active.fields.identifiers) || "未填写"}</dd></div>
             <div><dt>类型</dt><dd>{referenceType(active)}</dd></div>
             <div><dt>刊物或会议</dt><dd>{field(active,"venue","未填写")}</dd></div>
             <div><dt>核验状态</dt><dd>{VERIFICATION_STATUS[field(active,"verification_status") as keyof typeof VERIFICATION_STATUS]??VERIFICATION_STATUS.unverified}</dd></div>
@@ -339,8 +341,10 @@ async function readPrompts(token:string,query:string,group:string,role:string,ar
 }
 
 function EditReference({token, item, onClose, onSave}: {token: string; item: Item; onClose: () => void; onSave: (record: Item) => void}) {
-  const [initialIdentifiers]=useState(()=>item.fields.identifiers?JSON.stringify(item.fields.identifiers,null,2):"");
-  const [identifiers,setIdentifiers]=useState(initialIdentifiers);
+  const [initialIdentifiers]=useState(()=>readIdentifiers(item.fields.identifiers));
+  const [identifiers,setIdentifiers]=useState(initialIdentifiers.rows);
+  const [initialLegacyIdentifiers]=useState(()=>initialIdentifiers.editable?"":JSON.stringify(item.fields.identifiers,null,2)??"");
+  const [legacyIdentifiers,setLegacyIdentifiers]=useState(initialLegacyIdentifiers);
   const [fields, setFields] = useState({title: label(item), type:field(item,"type","other"),
     authors: words(item, "authors").join("\n"), year: String(item.fields.year ?? ""), venue:field(item,"venue"),
     publisher:field(item,"publisher"), keywords:words(item,"keywords").join("\n"), tags:words(item,"tags").join("\n"),
@@ -357,14 +361,13 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
       const updated:Record<string,unknown>={...fields,title:fields.title.trim(),authors:lines(fields.authors),
         keywords:lines(fields.keywords),tags:lines(fields.tags),year:fields.year ? Number(fields.year) : null};
       for(const key of ["venue","publisher","doi","url","abstract","source_note"] as const)updated[key]=fields[key].trim()||null;
-      if(identifiers!==initialIdentifiers) {
-        let parsed:unknown=null;
-        try{parsed=identifiers.trim()?JSON.parse(identifiers):null;}
-        catch{throw new Error("其他标识应为 JSON 对象。");}
-        if(parsed!==null&&(typeof parsed!=="object"||Array.isArray(parsed)||
-          Object.entries(parsed).some(([key,value])=>!key.trim()||typeof value!=="string"||!value.trim()))) {
-          throw new Error("其他标识的类型和值都应填写为文本。");
-        }
+      if(initialIdentifiers.editable && identifiersChanged(identifiers,initialIdentifiers.rows))
+        updated.identifiers=identifierValues(identifiers);
+      if(!initialIdentifiers.editable && legacyIdentifiers!==initialLegacyIdentifiers) {
+        let parsed:unknown;
+        try{parsed=JSON.parse(legacyIdentifiers);}
+        catch{throw new Error("原有标识的 JSON 格式无效。");}
+        if(!parsed || typeof parsed!=="object")throw new Error("原有标识应为 JSON 对象或数组。");
         updated.identifiers=parsed;
       }
       const result = await request<BatchResult>(token,"reference update", {id:item.id,expect_revision:item.revision,fields:updated});
@@ -398,8 +401,13 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
         <label>标签（每行一个）<textarea rows={2} value={fields.tags} onChange={event=>change("tags",event.target.value)}/></label>
       </div>
       <label>来源说明及核验依据<textarea rows={3} value={fields.source_note} onChange={event=>change("source_note",event.target.value)}/></label>
-      <label>其他标识（JSON）<textarea rows={2} value={identifiers} onChange={event=>setIdentifiers(event.target.value)}
-        placeholder={'{"arxiv":"2301.00001"}'}/></label>
+      {initialIdentifiers.editable
+        ? <IdentifierFields rows={identifiers} onChange={setIdentifiers} disabled={busy}/>
+        : <><p className="inline-alert">现有其他标识的格式无法使用普通表单，保存其他属性时会保留原有内容。</p>
+          <details><summary>查看或编辑原有标识（JSON）</summary>
+            <label>标识数据<textarea rows={4} value={legacyIdentifiers} disabled={busy}
+              onChange={event=>setLegacyIdentifiers(event.target.value)}/></label>
+          </details></>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
         <Button variant="primary" type="submit" disabled={busy || !fields.title.trim()}>保存文献</Button></div>

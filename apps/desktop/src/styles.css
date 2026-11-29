@@ -476,6 +476,11 @@ kbd {
 .modal textarea { min-height: 60px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .form-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.identifier-editor { border: 0; padding: 0; margin: 12px 0; min-width: 0; }
+.identifier-editor legend { font-weight: 580; }
+.identifier-editor p { margin: 5px 0; }
+.identifier-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 9px; align-items: end; }
+.identifier-row > .button { margin-bottom: 8px; }
 .form-error { color: var(--warning); background: var(--warning-wash); border-radius: 6px; padding: 7px 9px; margin: 7px 0; }
 .toolbar { display: flex; align-items: center; gap: 8px; color: var(--accent); }
 .toolbar input { flex: 1; color: var(--ink); width: 100%; background: var(--paper); }
