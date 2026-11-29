@@ -7,7 +7,7 @@
 ## 给 AI 的任务说明
 
 1. 调研用户指定的方向。按示例中的 16 个普通板块组织资料，每板块写一篇可单独阅读的 Markdown。将示意内容换成实际调研文本。对材料不足的板块写明待核验问题和下一步检索计划。
-2. 将结论、证据和推测分别表述。引用文献时给出核实过的题名、作者、年份、DOI 或来源网址，并说明它支持哪项判断。文献页码、章节、检索截止日期等信息按实际情况填写。未知的可选资料可省略。
+2. 将结论、证据和推测分别表述。对正文实际引用且信息可核实的每篇文献，在 `records` 中建立一条 `reference`，并用 `reference_link` 关联到方向或引用它的板块；同一篇文献在本包内只建一条书目，可由多个关联共用。填写核实过的题名、作者、年份、DOI 或来源网址，并说明它支持哪项判断。DOI 不是必填；文献页码、章节、检索截止日期等按实际情况填写，未知信息不要猜测。无法核实具体文献时，标明待检索，不生成虚构书目。
 3. 返回**一个 UTF-8 JSON 文件** `方向调研结果.json`，顶层只包含 `manifest` 和 `records`。每份 Markdown 正文写在对应板块记录的 `body` 字符串，和 `fields` 同级。只有文本输出能力时，返回一个完整的 JSON 代码块。JSON 字符串中的换行写成 `\n`，引号写成 `\"`。
 4. 每次生成新 UUID 作为 `manifest.package_id`，填实际打包时间 ISO 8601。保留示例的 `format`、`schema_version`、`package_type` 和 `records_file`。此任务生成独立方向包。使用包内 `{"local":"record_key"}` 建立引用，由用户在导入时决定目录归属。省略本地 ID、任务 ID、工作区 ID、文件清单、现有对象基线和当前评分指针。
 5. 在 `records` 中保留一个 `kind: "category"`、`fields.role: "direction"` 的根对象。给每个非个人板块写一条 `kind: "section"`，以 `fields.owner: {"local":"direction"}` 指向根。所有记录用 `op: "create"`。保留示例的板块 `key`，每条记录使用唯一的 `record_key`。
@@ -33,7 +33,7 @@
 
 ## 完整单文件 JSON 示例
 
-下例包含一条方向记录和全部 16 个普通板块。交付时改掉示例方向、UUID 和时间，逐项换掉方括号中的写作说明。
+下例包含一条方向记录、全部 16 个普通板块及一条合成文献和关联。交付时改掉示例方向、UUID 和时间，逐项换掉方括号中的写作说明，并将示例书目及证据替换为实际核实的资料；没有可核实文献时，删除示例文献、关联和证据记录。
 
 ```json
 {
@@ -97,24 +97,48 @@
     {"record_key":"section_learning_path","kind":"section","op":"create","body":"## 学习路线\n\n[列前置知识、教材、标准、论文和实践的先后。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"learning_path","title":"学习路线","sort_order":12,"content_status":"draft"}},
     {"record_key":"section_publication_landscape","kind":"section","op":"create","body":"## 发表情况\n\n[列有来源的会议、期刊和常见贡献类型。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"publication_landscape","title":"发表情况","sort_order":13,"content_status":"draft"}},
     {"record_key":"section_outlook","kind":"section","op":"create","body":"## 发展前景\n\n[判断趋势、可能的延展方向和主要风险。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"outlook","title":"发展前景","sort_order":14,"content_status":"draft"}},
-    {"record_key":"section_synthesis","kind":"section","op":"create","body":"## 综合分析\n\n[总结优先研究的问题、理由与下一步。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"synthesis","title":"综合分析","sort_order":15,"content_status":"draft"}}
+    {"record_key":"section_synthesis","kind":"section","op":"create","body":"## 综合分析\n\n[总结优先研究的问题、理由与下一步。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"synthesis","title":"综合分析","sort_order":15,"content_status":"draft"}},
+    {
+      "record_key": "paper_example",
+      "kind": "reference",
+      "op": "create",
+      "fields": { "title": "多链路调度研究（合成示例）", "type": "article", "authors": ["示例作者"], "year": 2024 }
+    },
+    {
+      "record_key": "direction_paper_example",
+      "kind": "relation",
+      "op": "create",
+      "fields": { "relation_type": "reference_link", "from": {"local":"direction"}, "from_type": "category", "to": {"local":"paper_example"}, "to_type": "reference" }
+    },
+    {
+      "record_key": "frontier_paper_example",
+      "kind": "relation",
+      "op": "create",
+      "fields": { "relation_type": "reference_link", "from": {"local":"section_frontier"}, "from_type": "section", "to": {"local":"paper_example"}, "to_type": "reference" }
+    },
+    {
+      "record_key": "frontier_evidence_example",
+      "kind": "reference_evidence",
+      "op": "create",
+      "fields": { "relation": {"local":"frontier_paper_example"}, "purpose": "前沿背景", "note": "合成示例；请替换为真实文献支持的内容。" }
+    }
   ]
 }
 ```
 
-## 按需添加结构化材料
+## 文献与其他结构化材料
 
-如果用户要求一并导入选题或材料，将新增对象作为独立记录放进同一个 `records` 数组。对同一来源可由多条关联共用一条引用。根对象仍然只有方向。
+实际引用的文献及其关联应按上面的方式写入同一个 `records` 数组。如果用户还要求一并导入选题或其他材料，也将它们作为独立记录加入。同一来源由多条关联共用一条文献记录，根对象仍然只有方向。
 
 | 内容 | 记录格式与连接方式 |
 | --- | --- |
 | 候选选题 | `kind: "topic"`，`fields` 至少含 `title` 和 `direction: {"local":"direction"}`。可加 `summary`、`keywords`、`decision_status: "candidate"` |
-| 文献 | `kind: "reference"`，`fields` 至少含 `title` 和 `type`，类型用 `article`、`conference`、`preprint`、`book`、`standard`、`thesis`、`report` 或 `other`。可补 `authors` 字符串数组、`year` 整数、`venue`、`doi`、`url`、`abstract` |
+| 文献 | `kind: "reference"`，`fields` 至少含 `title` 和 `type`，类型用 `article`、`conference`、`preprint`、`book`、`standard`、`thesis`、`report` 或 `other`。可补 `authors` 字符串数组、`year` 整数、`venue`、`publisher`、`doi`、`identifiers`、`url`、`abstract`；`identifiers` 可用 `{"arxiv":"实际编号"}` 这样的对象，DOI 选填 |
 | 科研资源 | `kind: "resource"`，`fields` 至少含 `title` 和 `type`，类型用 `dataset`、`software`、`repository`、`course`、`website`、`benchmark`、`lab` 或 `other`。可补 `url`、`version`、`organization`、`license`、`summary` |
 | 把材料挂到方向 | `kind: "relation"`，`fields` 含 `relation_type: "reference_link"` 或 `"resource_link"`、`from: {"local":"direction"}`、`from_type: "category"`、`to: {"local":"材料的 record_key"}`、`to_type: "reference"` 或 `"resource"`。要关联到具体板块时，`from` 指向该板块记录，`from_type` 用 `section` |
 | 文献证据 | `kind: "reference_evidence"`，`fields` 含 `relation: {"local":"文献关联记录的 record_key"}` 和 `purpose`。可加 `locator: {"page":"3","section":"方法"}` 和 `note`。只填写实际核验过的位置 |
 
-每条可选记录也须给出唯一的 `record_key` 和 `op: "create"`。这些材料必须能从方向或其板块通过包内关系找到。直接写进 Markdown 的文献描述会作为正文保存。要让文献出现在文献库和关联面板，请同时提供结构化文献与关联记录。
+每条记录都须给出唯一的 `record_key` 和 `op: "create"`。文献及材料必须能从方向、选题或板块通过包内关系找到。直接写进 Markdown 的文献描述只作为正文保存；结构化文献进入工作区文献库，关联到方向的文献在方向的“科研资源 → 直接关联”中查看，关联到板块的文献可在板块材料及方向的汇总视图查看。
 
 ## 用户怎样手动导入
 
