@@ -61,6 +61,10 @@ pub enum ImportIntent {
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_package_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_reference_revision: Option<i64>,
     #[serde(default)]
     pub intent: Option<ImportIntent>,
     #[serde(default)]
@@ -209,9 +213,13 @@ impl Workspace {
         review: Option<(&str, &str)>,
         observer: Option<&ImportObserver<'_>>,
     ) -> Result<Value> {
+        verify_package_fingerprint(&package, &request)?;
         self.read(|db, manifest| {
             let intent = import_intent(&package, &request, manifest.workspace_id)?;
             let revision = revision(db)?;
+            if request.reviewed_reference_revision.is_some_and(|reviewed| reviewed != revision) {
+                return Err(Error::new("PLAN_STALE", "工作区已变化，请重新核对文献冲突"));
+            }
             let plan = plan_fingerprint(&package, &request, manifest.workspace_id, revision)?;
             if review.is_some_and(|(_,expected)|expected!=plan) {
                 return Err(Error::new("PLAN_STALE","导入依据已变化，请重新预览"));
@@ -233,6 +241,7 @@ impl Workspace {
                 review.map(|(key,_)|key), observer).map_err(|mut error| {
                     if matches!(error.code, "REFERENCE_REVIEW_REQUIRED" | "IMPORT_MAPPING_CONFLICT") && error.details.is_object() {
                         error.details["workspace_revision"] = json!(revision);
+                        error.details["package_fingerprint"] = json!(package.fingerprint);
                     }
                     error
                 })?;
@@ -290,6 +299,7 @@ impl Workspace {
         confirmed_plan: String,
         observer: Option<&ImportObserver<'_>>,
     ) -> Result<Value> {
+        verify_package_fingerprint(&package, &request)?;
         let request_hash = json!({"import": request, "plan": confirmed_plan, "package_fingerprint": package.fingerprint});
         self.write_transaction(operation, &request_hash, |db, files| {
             let identity: String = db.query_row(
@@ -300,7 +310,13 @@ impl Workspace {
             let identity = Uuid::parse_str(&identity)
                 .map_err(|_| Error::new("WORKSPACE_CORRUPT", "工作区身份无效"))?;
             let intent = import_intent(&package, &request, identity)?;
-            if plan_fingerprint(&package, &request, identity, revision(db)?)? != confirmed_plan {
+            let current_revision = revision(db)?;
+            if request
+                .reviewed_reference_revision
+                .is_some_and(|reviewed| reviewed != current_revision)
+                || plan_fingerprint(&package, &request, identity, current_revision)?
+                    != confirmed_plan
+            {
                 return Err(Error::new(
                     "PLAN_STALE",
                     "工作区、数据包或导入选项已变化，请重新预览",
@@ -325,6 +341,20 @@ impl Workspace {
             ))
         })
     }
+}
+
+fn verify_package_fingerprint(package: &Package, request: &ImportRequest) -> Result<()> {
+    if request
+        .expected_package_fingerprint
+        .as_deref()
+        .is_some_and(|expected| expected != package.fingerprint)
+    {
+        return Err(Error::new(
+            "SOURCE_CHANGED",
+            "数据包已变化，请重新读取并核对导入范围",
+        ));
+    }
+    Ok(())
 }
 
 fn revision(db: &Connection) -> Result<i64> {

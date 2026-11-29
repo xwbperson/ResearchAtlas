@@ -151,6 +151,110 @@ fn duplicate_papers_inside_topic_package_preserve_both_topic_links() {
 }
 
 #[test]
+fn import_review_checks_the_selected_package_and_workspace_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("工作区"), "导入基线").unwrap();
+    let direction = add_direction(&workspace);
+    let archive = temp.path().join("选题.zip");
+    let pdf = b"%PDF-1.4\n% synthetic\n%%EOF\n";
+    let first = json!({"title":"原文献","type":"article","doi":"10.1234/paper"});
+    let second = json!({"title":"不同题名","type":"article","doi":"10.1234/paper"});
+    duplicate_paper_package(&archive, first.clone(), second.clone(), pdf, pdf, "pdf");
+    let original = fs::read(&archive).unwrap();
+    let mut options = request(&archive, direction);
+    let inspected = workspace
+        .inspect_package(&archive, &options.limits)
+        .unwrap();
+    let fingerprint = inspected["fingerprint"].as_str().unwrap().to_owned();
+    options.expected_package_fingerprint = Some(fingerprint.clone());
+    let conflict = workspace.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(conflict.details["package_fingerprint"], fingerprint);
+    options.reviewed_reference_revision = conflict.details["workspace_revision"].as_i64();
+    options.reference_choices.insert(
+        "paper_b".into(),
+        ReferenceChoice::ReusePackage {
+            record_key: "paper_a".into(),
+            keep_incoming_pdfs: true,
+        },
+    );
+
+    let before = workspace.info().unwrap();
+    duplicate_paper_package(
+        &archive,
+        first,
+        json!({"title":"替换的文献","type":"article","doi":"10.1234/paper"}),
+        pdf,
+        pdf,
+        "pdf",
+    );
+    assert_eq!(
+        workspace.preview_import(options.clone()).unwrap_err().code,
+        "SOURCE_CHANGED"
+    );
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "import preview",
+            serde_json::to_value(&options).unwrap()
+        )
+        .unwrap_err()
+        .code,
+        "SOURCE_CHANGED"
+    );
+    assert_eq!(workspace.info().unwrap(), before);
+    fs::write(&archive, &original).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"create","kind":"resource","id":Uuid::new_v4(),
+                "fields":{"title":"同时进行的修改","type":"dataset"}
+            }]}),
+        )
+        .unwrap();
+    assert_eq!(
+        workspace.preview_import(options.clone()).unwrap_err().code,
+        "PLAN_STALE"
+    );
+    options.reference_choices.clear();
+    options.reviewed_reference_revision = None;
+    let conflict = workspace.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    options.reviewed_reference_revision = conflict.details["workspace_revision"].as_i64();
+    options.reference_choices.insert(
+        "paper_b".into(),
+        ReferenceChoice::ReusePackage {
+            record_key: "paper_a".into(),
+            keep_incoming_pdfs: true,
+        },
+    );
+    let preview = workspace.preview_import(options.clone()).unwrap();
+    let plan = preview["plan"].as_str().unwrap().to_owned();
+    let operation = Uuid::new_v4();
+    duplicate_paper_package(
+        &archive,
+        json!({"title":"变更一","type":"article","doi":"10.1234/paper"}),
+        second,
+        pdf,
+        pdf,
+        "pdf",
+    );
+    assert_eq!(
+        workspace
+            .apply_import(operation, options.clone(), plan.clone())
+            .unwrap_err()
+            .code,
+        "SOURCE_CHANGED"
+    );
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+    fs::write(&archive, &original).unwrap();
+    workspace.apply_import(operation, options, plan).unwrap();
+    assert_eq!(workspace.info().unwrap().topic_count, 2);
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+}
+
+#[test]
 fn duplicate_package_papers_allow_separate_or_selecting_attachment_versions() {
     let temp = tempfile::tempdir().unwrap();
     let first_pdf = b"%PDF-1.4\n% version A\n%%EOF\n";

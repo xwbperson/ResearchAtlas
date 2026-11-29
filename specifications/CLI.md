@@ -56,6 +56,8 @@ import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或�
 
 纯新增选题通过通用入口或 topics_only 导入时，选题关联的文献采用相同匹配规则。新增带 PDF 的书目需要题名和可核对的标识或出处，DOI 可省略。出现 REFERENCE_REVIEW_REQUIRED 时，依据 error.details.conflicts 按包内 record_key 在 reference_choices 中填写 reuse、separate 或 skip 选项，再用同样参数重新预览。复用选项需提供候选文献 id，并用 keep_incoming_pdfs 指定是否保留来源 PDF 版本。跳过文献须满足正文和评估的引用约束。
 
+为将交互选择绑定到实际查看的内容，可把 `import inspect` 返回的 `fingerprint` 填入后续预览和提交参数 `expected_package_fingerprint`。发生文献冲突时，错误详情也给出 `package_fingerprint` 和 `workspace_revision`；填写处理方式后，把该修订放入 `reviewed_reference_revision`，并在预览和提交时保留同一组参数。源包发生变化会返回 `SOURCE_CHANGED`，所核对的工作区发生变化会返回 `PLAN_STALE`，均需重新核对。上述两个基线字段对旧客户端为可选；无论是否提供，提交仍需通过最终计划指纹校验。桌面端会自动使用这两个基线。
+
 普通分类和选题方向未指定内容模板时默认使用目录结构模板。标准包若只包含这些节点的 create 记录，预览与提交只建立节点和归属。包内选题、板块和正文按记录导入。具体选题的默认空板块和刚应用模板的空板块没有正文文件。首次写正文时，在当前 expect_revision 外显式传入 expect_body_hash 为 null。
 
 导入选项文件包含包的 path 及所选范围。确认文件在同样的选项中增加预览返回的 plan。保留此次使用的 operation_id 以便在响应丢失时无重复重试。查看对象正文时使用返回的 revision 与 body_hash。批次冲突需要基于当前数据重新预览。

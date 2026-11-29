@@ -15,6 +15,7 @@ type PackageRecord = { key: string; id: string | null; kind: string; title: stri
   current_evaluation_state: "clear" | "selected" | "omitted" };
 type PackageDetails = {
   manifest: { title: string; package_type: string; source: {kind: string; task_id?: string}; roots: WireRoot[]; source_workspace_id: string | null };
+  fingerprint: string;
   records: PackageRecord[];
   only_create: boolean;
   supports_topic_import: boolean;
@@ -123,6 +124,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [personalConflict, setPersonalConflict] = useState<string | null>(null);
   const [referenceChoices, setReferenceChoices] = useState<Record<string, ReferenceChoice>>({});
   const [referenceConflicts, setReferenceConflicts] = useState<ReferenceConflict[]>([]);
+  const [referenceRevision, setReferenceRevision] = useState<number | null>(null);
   const [archivedReferenceLink,setArchivedReferenceLink]=useState<(ArchivedReferenceRecord&{key:string})|null>(null);
   const recordByKey = new Map(details?.records.map(record => [record.key, record]));
   const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
@@ -213,8 +215,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setDecisionSearch("");setDecisionPage(0);
       setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);setExternalQuery("");
       setExternalTerm(null);setExternalPages([null]);setExternalNext(null);setMappedLabels({});
-      setReferenceChoices({}); setReferenceConflicts([]);setArchivedReferenceLink(null);
+      setReferenceChoices({}); setReferenceConflicts([]);setReferenceRevision(null);setArchivedReferenceLink(null);
       const result = await withImportJob(job => importRequest<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits }, job));
+      if (typeof result.fingerprint !== "string" || !result.fingerprint) {
+        setFailure("无法确认数据包内容，请重新读取。"); return;
+      }
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
         setFailure("所选结果包与当前任务 ID 不匹配。"); return;
       }
@@ -237,6 +242,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
 
   async function runImport(write: boolean) {
     if (!source || !details || busy || submitting.current) return;
+    if (Object.keys(referenceChoices).length && referenceRevision === null) {
+      setReferenceChoices({}); setReferenceConflicts([]);
+      setFailure("文献核对依据已失效，请重新导入并核对候选。"); return;
+    }
     submitting.current = true;
     setBusy(write ? "正在校验并导入" : "正在核对数据差异");
     setFailure(""); setNotice("");setArchivedReferenceLink(null);
@@ -246,6 +255,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
         const options = {
           ticket: source.ticket,
+          expected_package_fingerprint: details.fingerprint,
+          reviewed_reference_revision: Object.keys(referenceChoices).length ? referenceRevision : null,
           intent: portable ? "portable-create" : null,
           topics_only: Boolean(topicTarget),
           target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null),
@@ -295,7 +306,13 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       });
     } catch (error) {
       if (errorCode(error) === "IMPORT_CANCELLED") setNotice("本次操作已取消，没有提交变更。");
-      else setFailure(errorText(error));
+      else if (errorCode(error) === "SOURCE_CHANGED") {
+        setDetails(null); setReferenceChoices({}); setReferenceConflicts([]); setReferenceRevision(null);
+        setFailure("数据包已变化，请重新读取并选择导入范围。");
+      } else if (["PLAN_STALE", "INVALID_IMPORT_OPTIONS"].includes(errorCode(error)) && Object.keys(referenceChoices).length) {
+        setReferenceChoices({}); setReferenceConflicts([]); setReferenceRevision(null);
+        setFailure("工作区状态或文献选择已变化，请重新导入并核对文献。");
+      } else setFailure(errorText(error));
       setReady(null);
       if (error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object") {
         const detail = error.details;
@@ -318,9 +335,19 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             "reason" in detail && ["in_trash","missing"].includes(String(detail.reason))) {
           setMissingMapped({key:String(detail.record_key),kind:String(detail.kind),
             referenceSkip:"reference_skip_supported" in detail && detail.reference_skip_supported === true});
+          if ("workspace_revision" in detail && typeof detail.workspace_revision === "number")
+            setReferenceRevision(detail.workspace_revision);
         }
         if (errorCode(error) === "REFERENCE_REVIEW_REQUIRED" && "conflicts" in detail && Array.isArray(detail.conflicts)) {
-          setReferenceConflicts(detail.conflicts as ReferenceConflict[]);
+          const conflicts = detail.conflicts as ReferenceConflict[];
+          setReferenceConflicts(conflicts);
+          if ("workspace_revision" in detail && typeof detail.workspace_revision === "number")
+            setReferenceRevision(detail.workspace_revision);
+          setReferenceChoices(current=>{
+            const next = {...current};
+            for (const conflict of conflicts) delete next[conflict.record_key];
+            return next;
+          });
         }
         if(errorCode(error)==="REFERENCE_LINK_ARCHIVED" && "id" in detail && "revision" in detail && "record_key" in detail &&
           typeof detail.id==="string" && typeof detail.revision==="number" && typeof detail.record_key==="string") {
@@ -367,11 +394,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         const committed=await request<unknown|null>(token,"batch status",{operation_id:operation}).catch(()=>null);
         if(!committed)throw error;
       }
-      setReferenceConflicts([]);setArchivedReferenceLink(null);setReady(null);onChanged();
+      setReferenceConflicts([]);setReferenceChoices({});setReferenceRevision(null);setArchivedReferenceLink(null);setReady(null);onChanged();
       setNotice("已作为独立操作取消归档。请再次点击导入或回写结果，重新核对数据。");
     } catch(error) {
       if(["REVISION_CONFLICT","RECORD_DELETED","RECORD_NOT_FOUND"].includes(errorCode(error))) {
-        setReferenceConflicts([]);setArchivedReferenceLink(null);setReady(null);
+        setReferenceConflicts([]);setReferenceChoices({});setReferenceRevision(null);setArchivedReferenceLink(null);setReady(null);
         setFailure("文献或附件的状态已变化，请重新点击导入或回写结果后处理。");
       } else setFailure(errorText(error));
     }
@@ -642,8 +669,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       </Button>}
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
       {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>撤销导入</Button>}
-      {details && !summary && !returning && !topicTarget && <Button onClick={() => void runImport(false)} disabled={!!busy}>查看差异</Button>}
-      {details && !summary && <Button icon={Check} variant="primary" onClick={() => void runImport(true)} disabled={!!busy}>
+      {details && !summary && !returning && !topicTarget && <Button onClick={() => void runImport(false)}
+        disabled={!!busy || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>查看差异</Button>}
+      {details && !summary && <Button icon={Check} variant="primary" onClick={() => void runImport(true)}
+        disabled={!!busy || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>
         {returning ? "回写结果" : "导入"}
       </Button>}
     </div>
