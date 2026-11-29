@@ -940,7 +940,11 @@ pub(crate) fn validate_task_effects(
             }
             return Err(scope_error(*id, "结果包含未授权的对象类型"));
         };
-        if action == "reuse" && *kind == Kind::Reference && !scope.read_only_refs.contains(id) {
+        if action == "reuse"
+            && *kind == Kind::Reference
+            && !scope.read_only_refs.contains(id)
+            && !newborn.contains_key(id)
+        {
             if !scope.allow_reference_reuse
                 || (!matched_references.contains(id)
                     && matching_reference(editor.db, fields)?.is_none_or(|target| target.id != *id))

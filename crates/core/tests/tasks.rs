@@ -334,6 +334,69 @@ fn request(value: Value) -> ImportRequest {
     serde_json::from_value(value).unwrap()
 }
 
+#[test]
+fn task_return_resolves_duplicate_references_without_attachments() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "任务去重").unwrap();
+    let target = Uuid::new_v4();
+    direction(&ws, target, "方向");
+    let task = ws
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({
+                "target_id":target,"include_references":true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let result = temp.path().join("任务结果");
+    task_result(
+        &result,
+        task.payload.workspace_id,
+        task.payload.task_id,
+        "direction",
+        json!([{"id":target}]),
+        json!([
+            {"record_key":"paper_a","kind":"reference","op":"create","fields":{
+                "title":"第一条书目","type":"article","doi":"10.0000/task"}},
+            {"record_key":"paper_b","kind":"reference","op":"create","fields":{
+                "title":"第二条书目","type":"article","doi":"10.0000/task"}},
+            {"record_key":"link_a","kind":"relation","op":"create","fields":{
+                "relation_type":"reference_link","from":{"id":target},"from_type":"category",
+                "to":{"local":"paper_a"},"to_type":"reference"}},
+            {"record_key":"link_b","kind":"relation","op":"create","fields":{
+                "relation_type":"reference_link","from":{"id":target},"from_type":"category",
+                "to":{"local":"paper_b"},"to_type":"reference"}}
+        ]),
+    );
+    let mut options = request(json!({"path":result}));
+    let conflict = ws.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    options.reference_choices.insert(
+        "paper_b".into(),
+        ReferenceChoice::ReusePackage {
+            record_key: "paper_a".into(),
+            keep_incoming_pdfs: true,
+        },
+    );
+    let plan = ws.preview_import(options.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        options,
+        plan["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    assert_eq!(ws.info().unwrap().reference_count, 1);
+    let references = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(references[0].fields["title"], "第一条书目");
+}
+
 fn task_paper_package(
     path: &Path,
     workspace: Uuid,
@@ -363,6 +426,78 @@ fn task_paper_package(
     );
     std::fs::create_dir(path.join("assets")).unwrap();
     std::fs::write(path.join("assets/paper.pdf"), pdf).unwrap();
+}
+
+#[test]
+fn task_return_can_reuse_a_new_package_reference_and_its_attachment() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "任务附件去重").unwrap();
+    let target = Uuid::new_v4();
+    direction(&ws, target, "方向");
+    let task = ws
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({
+                "target_id":target,"include_references":true,"include_reference_attachments":true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let path = temp.path().join("任务结果");
+    let bytes = b"%PDF-1.4\n% shared task paper\n%%EOF\n";
+    task_paper_package(
+        &path,
+        task.payload.workspace_id,
+        task.payload.task_id,
+        target,
+        "第一条书目",
+        bytes,
+    );
+    let records_path = path.join("records.json");
+    let mut records: Value =
+        serde_json::from_slice(&std::fs::read(&records_path).unwrap()).unwrap();
+    records["records"].as_array_mut().unwrap().extend([
+        json!({"record_key":"paper_b","kind":"reference","op":"create","fields":{
+            "title":"第二条书目","type":"article","authors":["Author"],"year":2024}}),
+        json!({"record_key":"cite_b","kind":"relation","op":"create","fields":{
+            "relation_type":"reference_link","from":{"id":target},"from_type":"category",
+            "to":{"local":"paper_b"},"to_type":"reference"}}),
+        json!({"record_key":"file_b","kind":"attachment","op":"create","fields":{
+            "display_name":"renamed.pdf","asset_file":"assets/renamed.pdf"}}),
+        json!({"record_key":"pdf_b","kind":"relation","op":"create","fields":{
+            "relation_type":"attachment_link","from":{"local":"paper_b"},"from_type":"reference",
+            "to":{"local":"file_b"},"to_type":"attachment"}}),
+    ]);
+    std::fs::write(&records_path, serde_json::to_vec_pretty(&records).unwrap()).unwrap();
+    std::fs::write(path.join("assets/renamed.pdf"), bytes).unwrap();
+    let mut options = request(json!({"path":path}));
+    let conflict = ws.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    options.reference_choices.insert(
+        "paper_b".into(),
+        ReferenceChoice::ReusePackage {
+            record_key: "paper".into(),
+            keep_incoming_pdfs: true,
+        },
+    );
+    let plan = ws.preview_import(options.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        options,
+        plan["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    assert_eq!(ws.info().unwrap().reference_count, 1);
+    assert_eq!(
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .len(),
+        1
+    );
 }
 
 #[test]

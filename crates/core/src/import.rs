@@ -771,7 +771,7 @@ fn execute_import(
     {
         return Err(Error::new(
             "INVALID_IMPORT_OPTIONS",
-            "文献及 PDF 冲突处理适用于新增选题的导入",
+            "文献及附件冲突处理适用于新增选题或调研任务回写",
         ));
     }
     for key in request.snapshot_fields.keys() {
@@ -849,14 +849,23 @@ fn execute_import(
         params![package.manifest.package_id.to_string(), package.fingerprint, operation.to_string()],
     )?;
     let (mut order, mut root_indices, mut roots) = graph.selected(request)?;
-    let read_only_reuse = task
-        .as_ref()
-        .is_some_and(|task| task.permits_reference_attachments());
+    let read_only_reuse = task.is_some();
+    if let Some(task) = &task
+        && !task.permits_reference_attachments()
+        && order
+            .iter()
+            .any(|&index| package.records[index].kind == "attachment")
+    {
+        return Err(crate::task::scope_error(
+            task.payload.target.id,
+            "原任务未授权导入文献附件",
+        ));
+    }
     let paper_order = if request.topics_only
-        || (read_only_reuse
+        || (task.is_some()
             && order
                 .iter()
-                .any(|&index| package.records[index].kind == "attachment"))
+                .any(|&index| package.records[index].kind == "reference"))
     {
         Some(order.clone())
     } else if package.only_create() {
@@ -1116,6 +1125,14 @@ fn execute_import(
             .references
             .values()
             .filter_map(|id| *id)
+            .chain(importer.papers.package_references.keys().filter_map(|key| {
+                importer
+                    .graph
+                    .keys
+                    .get(key.as_str())
+                    .and_then(|index| importer.mapping.get(index))
+                    .map(|mapping| mapping.id)
+            }))
             .collect();
         crate::task::validate_task_effects(
             &importer.editor,
@@ -1364,7 +1381,23 @@ impl Importer<'_, '_> {
             false
         };
         let read_body = || package.record_body(raw);
-        let candidate = if let Some(choice) = self.papers.references.get(&raw.record_key) {
+        let package_target = self
+            .papers
+            .package_references
+            .get(&raw.record_key)
+            .or_else(|| self.papers.package_attachments.get(&raw.record_key));
+        let candidate = if let Some(target) = package_target {
+            let position = self
+                .graph
+                .keys
+                .get(target.as_str())
+                .ok_or_else(|| format_error("文献或附件的包内复用目标不存在"))?;
+            let mapped = self
+                .mapping
+                .get(position)
+                .ok_or_else(|| format_error("文献或附件的包内复用目标尚未解析"))?;
+            Some(require_record(self.editor.db, mapped.id)?)
+        } else if let Some(choice) = self.papers.references.get(&raw.record_key) {
             if let Some(target) = choice {
                 Some(require_record(self.editor.db, *target)?)
             } else {

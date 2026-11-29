@@ -21,10 +21,12 @@ export interface ReferenceConflict {
   can_separate: boolean;
   read_only_reuse?: boolean;
   candidates: {id: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean}[];
+  package_candidates?: {record_key: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; read_only_reuse: boolean}[];
 }
 
 export type ReferenceChoice =
   | {action: "reuse"; id: string; keep_incoming_pdfs: boolean}
+  | {action: "reuse_package"; record_key: string; keep_incoming_pdfs: boolean}
   | {action: "separate"}
   | {action: "skip"};
 
@@ -54,25 +56,37 @@ export function ReferenceImportReview({conflicts, choices, onChange}: {
       const choice = choices[conflict.record_key];
       const value = choice?.action === "reuse"
         ? (choice.keep_incoming_pdfs ? "versions:" : "reuse:") + choice.id
+        : choice?.action === "reuse_package"
+        ? (choice.keep_incoming_pdfs ? "package_versions:" : "package_reuse:") + choice.record_key
         : choice?.action ?? "";
       return <div key={conflict.record_key}>
         <Publication title="来源文献" citation={conflict.source} pdfs={conflict.pdfs}/>
+        {(conflict.package_candidates?.length ?? 0) > 0 && <p className="muted">复用包内文献时使用候选文献的书目信息，所关联的选题仍会保留。</p>}
         {conflict.candidates.map((row, index) =>
           <Publication key={row.id} title={"本地候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs}/>)}
+        {(conflict.package_candidates ?? []).map((row, index) =>
+          <Publication key={row.record_key} title={"同一数据包中的候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs}/>)}
         <label>处理「{conflict.source.title}」<select value={value} onChange={event => {
           const selected = event.target.value;
           if (selected === "separate" || selected === "skip") onChange(conflict.record_key, {action:selected});
           else if (selected) {
             const [mode, id] = selected.split(":");
-            if (id) onChange(conflict.record_key, {action:"reuse", id, keep_incoming_pdfs:mode === "versions"});
+            if (id && mode?.startsWith("package_")) onChange(conflict.record_key, {action:"reuse_package", record_key:id, keep_incoming_pdfs:mode === "package_versions"});
+            else if (id) onChange(conflict.record_key, {action:"reuse", id, keep_incoming_pdfs:mode === "versions"});
           } else onChange(conflict.record_key);
         }}>
           <option value="">请选择</option>
           {conflict.candidates.map((row, index) => <optgroup key={row.id} label={"本地候选 " + (index + 1) + " · " + row.reference.title}>
             {conflict.read_only_reuse ? <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option> : row.pdf_differs ? <>
-              <option value={"reuse:" + row.id}>复用文献，保留本地 PDF</option>
-              <option value={"versions:" + row.id}>复用文献，保留两版 PDF</option>
+              <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option>
+              <option value={"versions:" + row.id}>复用文献，保留双方附件</option>
             </> : <option value={"versions:" + row.id}>复用文献及其附件</option>}
+          </optgroup>)}
+          {(conflict.package_candidates ?? []).map((row, index) => <optgroup key={row.record_key} label={"包内候选 " + (index + 1) + " · " + row.reference.title}>
+            {row.read_only_reuse ? <option value={"package_reuse:" + row.record_key}>复用文献，只保留已有附件</option> : row.pdf_differs ? <>
+              <option value={"package_reuse:" + row.record_key}>复用包内文献，只保留候选附件</option>
+              <option value={"package_versions:" + row.record_key}>复用包内文献，保留双方附件</option>
+            </> : <option value={"package_versions:" + row.record_key}>复用包内文献及其附件</option>}
           </optgroup>)}
           {conflict.can_separate && <option value="separate">另建文献条目</option>}
           <option value="skip">跳过这篇文献及其关联</option>

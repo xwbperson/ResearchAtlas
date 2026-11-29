@@ -1,4 +1,4 @@
-use super::{Graph, ImportRequest};
+use super::{ExchangeRecord, Graph, ImportRequest, Operation};
 use crate::records::{normalize, reference_keys, required_string};
 use crate::{Error, Fields, Result};
 use rusqlite::Connection;
@@ -10,7 +10,14 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReferenceChoice {
-    Reuse { id: Uuid, keep_incoming_pdfs: bool },
+    Reuse {
+        id: Uuid,
+        keep_incoming_pdfs: bool,
+    },
+    ReusePackage {
+        record_key: String,
+        keep_incoming_pdfs: bool,
+    },
     Separate,
     Skip,
 }
@@ -19,6 +26,9 @@ pub enum ReferenceChoice {
 pub(super) struct Plan {
     pub(super) references: BTreeMap<String, Option<Uuid>>,
     pub(super) attachments: BTreeMap<String, Uuid>,
+    pub(super) package_references: BTreeMap<String, String>,
+    pub(super) package_attachments: BTreeMap<String, String>,
+    package_keep_files: BTreeMap<String, bool>,
     pub(super) skipped: BTreeSet<String>,
 }
 
@@ -34,24 +44,60 @@ struct IncomingPdf {
     file: Pdf,
 }
 
+fn package_root<'a>(key: &'a str, aliases: &'a BTreeMap<String, String>) -> &'a str {
+    let mut current = key;
+    while let Some(next) = aliases.get(current) {
+        current = next;
+    }
+    current
+}
+
+fn incoming_hashes<'a>(files: Option<&'a Vec<IncomingPdf>>) -> BTreeSet<&'a str> {
+    files
+        .into_iter()
+        .flatten()
+        .map(|file| file.file.sha256.as_str())
+        .collect()
+}
+
+fn package_conflict(
+    row: &ExchangeRecord,
+    candidates: &BTreeSet<String>,
+    sources: &HashMap<&str, &ExchangeRecord>,
+    files: &HashMap<&str, Vec<IncomingPdf>>,
+    imported: &HashMap<String, String>,
+    request: &ImportRequest,
+    read_only_reuse: bool,
+) -> Value {
+    let key = row.record_key.as_str();
+    let hashes = incoming_hashes(files.get(key));
+    json!({
+        "record_key": key,
+        "source": paper_details(&row.fields),
+        "pdfs": files.get(key).into_iter().flatten().map(|f| &f.file).collect::<Vec<_>>(),
+        "can_separate": hashes.is_empty() || has_metadata(&row.fields),
+        "candidates": [],
+        "package_candidates": candidates.iter().map(|key| {
+            let source = sources[key.as_str()];
+            let is_existing = imported.contains_key(key)
+                || matches!(request.reference_choices.get(key), Some(ReferenceChoice::Reuse { .. }));
+            json!({
+                "record_key": key,
+                "reference": paper_details(&source.fields),
+                "pdfs": files.get(key.as_str()).into_iter().flatten().map(|f| &f.file).collect::<Vec<_>>(),
+                "pdf_differs": incoming_hashes(files.get(key.as_str())) != hashes,
+                "read_only_reuse": read_only_reuse && is_existing,
+            })
+        }).collect::<Vec<_>>(),
+    })
+}
+
 fn text<'a>(fields: &'a Fields, key: &str) -> &'a str {
     fields
         .get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default()
-}
-
-fn is_pdf(fields: &Fields) -> bool {
-    text(fields, "extension").eq_ignore_ascii_case("pdf")
-        || text(fields, "mime_type").eq_ignore_ascii_case("application/pdf")
-        || ["asset_file", "display_name", "original_name"]
-            .iter()
-            .any(|key| {
-                text(fields, key)
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
-            })
 }
 
 fn authors(fields: &Fields) -> Vec<String> {
@@ -149,7 +195,7 @@ struct LibraryIndex {
 }
 
 impl LibraryIndex {
-    fn load(db: &Connection, include_non_pdf: bool) -> Result<Self> {
+    fn load(db: &Connection) -> Result<Self> {
         let mut index = Self::default();
         let mut papers = db.prepare(
             "SELECT id, fields FROM records WHERE kind='reference' AND deleted_at IS NULL",
@@ -192,23 +238,21 @@ impl LibraryIndex {
         })? {
             let (paper, attachment, fields) = row?;
             let fields = serde_json::from_str::<Fields>(&fields)?;
-            if include_non_pdf || is_pdf(&fields) {
-                let id = crate::diagnostics::parse_id(&paper)?;
-                let file = Pdf {
-                    name: text(&fields, "display_name").to_owned(),
-                    sha256: required_string(&fields, "sha256")?.to_owned(),
-                };
-                index
-                    .by_hash
-                    .entry(file.sha256.clone())
-                    .or_default()
-                    .insert(id);
-                index
-                    .pdfs
-                    .entry(id)
-                    .or_default()
-                    .push((crate::diagnostics::parse_id(&attachment)?, file));
-            }
+            let id = crate::diagnostics::parse_id(&paper)?;
+            let file = Pdf {
+                name: text(&fields, "display_name").to_owned(),
+                sha256: required_string(&fields, "sha256")?.to_owned(),
+            };
+            index
+                .by_hash
+                .entry(file.sha256.clone())
+                .or_default()
+                .insert(id);
+            index
+                .pdfs
+                .entry(id)
+                .or_default()
+                .push((crate::diagnostics::parse_id(&attachment)?, file));
         }
         Ok(index)
     }
@@ -230,7 +274,7 @@ pub(super) fn plan(
     let incoming_refs: Vec<_> = order
         .iter()
         .map(|&index| &package.records[index])
-        .filter(|row| row.kind == "reference")
+        .filter(|row| row.kind == "reference" && row.op == Operation::Create)
         .collect();
     for key in request.reference_choices.keys() {
         if !incoming_refs.iter().any(|row| row.record_key == *key) {
@@ -244,7 +288,7 @@ pub(super) fn plan(
     if incoming_refs.is_empty() {
         return Ok(result);
     }
-    let known = LibraryIndex::load(db, read_only_reuse)?;
+    let known = LibraryIndex::load(db)?;
     let mut incoming_files: HashMap<&str, Vec<IncomingPdf>> = HashMap::new();
     for &position in order {
         let link = &package.records[position];
@@ -261,10 +305,7 @@ pub(super) fn plan(
         };
         let paper = &package.records[paper];
         let attachment = &package.records[attachment];
-        if paper.kind != "reference"
-            || attachment.kind != "attachment"
-            || (!read_only_reuse && !is_pdf(&attachment.fields))
-        {
+        if paper.kind != "reference" || attachment.kind != "attachment" {
             continue;
         }
         let fields = package.attachment_fields(attachment)?;
@@ -286,10 +327,131 @@ pub(super) fn plan(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let sources: HashMap<&str, &ExchangeRecord> = incoming_refs
+        .iter()
+        .map(|row| (row.record_key.as_str(), *row))
+        .collect();
+    let mut by_identifier: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut by_hash: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut package_conflicts = Vec::new();
+    for row in &incoming_refs {
+        if row.op != Operation::Create {
+            continue;
+        }
+        let key = row.record_key.as_str();
+        let choice = request.reference_choices.get(key);
+        if matches!(choice, Some(ReferenceChoice::Skip)) {
+            continue;
+        }
+        let identifiers = reference_keys(&row.fields)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let hashes = incoming_hashes(incoming_files.get(key));
+        let mut candidates = BTreeSet::new();
+        for identifier in &identifiers {
+            candidates.extend(by_identifier.get(identifier).into_iter().flatten().cloned());
+        }
+        for hash in &hashes {
+            candidates.extend(by_hash.get(*hash).into_iter().flatten().cloned());
+        }
+        let previous = already_imported.get(key);
+        if previous.is_none() && !candidates.is_empty() {
+            match choice {
+                Some(ReferenceChoice::ReusePackage {
+                    record_key,
+                    keep_incoming_pdfs,
+                }) => {
+                    let target = package_root(record_key, &result.package_references).to_owned();
+                    if !candidates.contains(&target) {
+                        return Err(Error::new(
+                            "INVALID_IMPORT_OPTIONS",
+                            "包内文献复用选项已失效，请重新选择",
+                        )
+                        .with_details(json!({"record_key":key})));
+                    }
+                    result.package_references.insert(key.into(), target);
+                    result
+                        .package_keep_files
+                        .insert(key.into(), *keep_incoming_pdfs);
+                }
+                Some(ReferenceChoice::Separate) => {
+                    if !hashes.is_empty() && !has_metadata(&row.fields) {
+                        return Err(Error::new(
+                            "REFERENCE_METADATA_REQUIRED",
+                            "另建带附件的文献需要题名及可核对的标识或出处",
+                        )
+                        .with_details(json!({"record_key":key})));
+                    }
+                    result.references.insert(key.into(), None);
+                }
+                Some(ReferenceChoice::Reuse { .. }) => {}
+                None if candidates.len() == 1 && row.id.is_none() => {
+                    let candidate = candidates.first().expect("one candidate");
+                    let source = sources[candidate.as_str()];
+                    if source.id.is_none()
+                        && source.fields == row.fields
+                        && incoming_hashes(incoming_files.get(candidate.as_str())) == hashes
+                    {
+                        result
+                            .package_references
+                            .insert(key.into(), candidate.clone());
+                        result.package_keep_files.insert(key.into(), true);
+                    } else {
+                        package_conflicts.push(package_conflict(
+                            row,
+                            &candidates,
+                            &sources,
+                            &incoming_files,
+                            &already_imported,
+                            request,
+                            read_only_reuse,
+                        ));
+                    }
+                }
+                None => package_conflicts.push(package_conflict(
+                    row,
+                    &candidates,
+                    &sources,
+                    &incoming_files,
+                    &already_imported,
+                    request,
+                    read_only_reuse,
+                )),
+                Some(ReferenceChoice::Skip) => unreachable!(),
+            }
+        } else if let Some(ReferenceChoice::ReusePackage { record_key, .. }) = choice {
+            let same_mapping = previous.is_some() && already_imported.get(record_key) == previous;
+            if !same_mapping {
+                return Err(Error::new(
+                    "IMPORT_MAPPING_CONFLICT",
+                    "文献已导入或包内复用目标不在当前范围，不能重新映射",
+                )
+                .with_details(json!({"record_key":key})));
+            }
+        }
+        let group = package_root(key, &result.package_references).to_owned();
+        for identifier in identifiers {
+            by_identifier
+                .entry(identifier)
+                .or_default()
+                .insert(group.clone());
+        }
+        for hash in hashes {
+            by_hash
+                .entry(hash.to_owned())
+                .or_default()
+                .insert(group.clone());
+        }
+    }
+    if !package_conflicts.is_empty() {
+        return Err(
+            Error::new("REFERENCE_REVIEW_REQUIRED", "请选择包内重复文献的处理方式")
+                .with_details(json!({"conflicts":package_conflicts})),
+        );
+    }
     let mut conflicts = Vec::new();
     let mut skipped_papers = BTreeSet::new();
-    let mut incoming_identifiers = HashMap::new();
-    for row in incoming_refs {
+    for row in incoming_refs.iter().copied() {
         let source = &row.fields;
         let key = row.record_key.as_str();
         let previous = already_imported
@@ -320,27 +482,35 @@ pub(super) fn plan(
         if renamed && !identifiable {
             return Err(Error::new(
                 "REFERENCE_METADATA_REQUIRED",
-                "带 PDF 的文献需要题名及可核对的标识或出处。没有 DOI 时可填写其他标识、原始链接，或作者与年份、刊物。",
+                "带附件的文献需要题名及可核对的标识或出处。没有 DOI 时可填写其他标识、原始链接，或作者与年份、刊物。",
             ).with_details(json!({"record_key":key,"title":title})));
         }
         let separate = ReferenceChoice::Separate;
-        let choice = request
+        let selected = request
             .reference_choices
             .get(key)
             .or_else(|| renamed.then_some(&separate));
+        let previous_package_choice = match (previous, selected) {
+            (
+                Some(id),
+                Some(ReferenceChoice::ReusePackage {
+                    keep_incoming_pdfs, ..
+                }),
+            ) => Some(ReferenceChoice::Reuse {
+                id,
+                keep_incoming_pdfs: *keep_incoming_pdfs,
+            }),
+            _ => None,
+        };
+        let choice = previous_package_choice.as_ref().or(selected);
         if matches!(choice, Some(ReferenceChoice::Skip)) {
             skipped_papers.insert(row.record_key.clone());
             result.skipped.insert(row.record_key.clone());
             continue;
         }
-        for identifier in reference_keys(source).into_iter().collect::<BTreeSet<_>>() {
-            if let Some(other) = incoming_identifiers.insert(identifier, key) {
-                return Err(Error::new(
-                    "REFERENCE_PACKAGE_CONFLICT",
-                    "包内多条文献使用相同标识，请保留一个文献记录键供各选题引用",
-                )
-                .with_details(json!({"record_key":key,"other_record_key":other})));
-            }
+        if result.package_references.contains_key(key) || result.references.get(key) == Some(&None)
+        {
+            continue;
         }
         if let Some(previous) = previous {
             if matches!(choice, Some(ReferenceChoice::Reuse { id, .. }) if *id != previous) {
@@ -422,7 +592,7 @@ pub(super) fn plan(
             None if automatically_reuse.is_some() => (automatically_reuse, true),
             None if candidates.is_empty() && identifiable => continue,
             None if candidates.is_empty() => return Err(Error::new("REFERENCE_METADATA_REQUIRED",
-                "带 PDF 的文献需要题名及可核对的标识或出处。没有 DOI 时可填写其他标识、原始链接，或作者与年份、刊物。")
+                "带附件的文献需要题名及可核对的标识或出处。没有 DOI 时可填写其他标识、原始链接，或作者与年份、刊物。")
                 .with_details(json!({"record_key":key,"title":title}))),
             None => {
                 conflicts.push(json!({
@@ -458,9 +628,126 @@ pub(super) fn plan(
     if !conflicts.is_empty() {
         return Err(Error::new(
             "REFERENCE_REVIEW_REQUIRED",
-            "请选择文献匹配方式和 PDF 版本后重试",
+            "请选择文献匹配方式和附件版本后重试",
         )
         .with_details(json!({"conflicts":conflicts})));
+    }
+    let mut groups: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut accepted: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for row in incoming_refs.iter().copied() {
+        let key = row.record_key.as_str();
+        if matches!(
+            request.reference_choices.get(key),
+            Some(ReferenceChoice::Skip)
+        ) {
+            continue;
+        }
+        let root = package_root(key, &result.package_references).to_owned();
+        let existing = already_imported
+            .get(&root)
+            .map(|id| crate::diagnostics::parse_id(id))
+            .transpose()?
+            .or_else(|| result.references.get(&root).copied().flatten());
+        let group = existing.map_or_else(|| format!("package:{root}"), |id| format!("local:{id}"));
+        let is_alias = result.package_references.contains_key(key);
+        let keep = result.package_keep_files.get(key).copied().unwrap_or(true);
+        for file in incoming_files.get(key).into_iter().flatten() {
+            if result.skipped.contains(&file.relation) {
+                continue;
+            }
+            let local_match = existing.and_then(|id| {
+                known
+                    .file_list(id)
+                    .iter()
+                    .find(|(_, local)| local.sha256 == file.file.sha256)
+                    .map(|(id, _)| *id)
+            });
+            let known_hash = local_match.is_some()
+                || accepted
+                    .get(&group)
+                    .is_some_and(|hashes| hashes.contains(&file.file.sha256));
+            if is_alias && read_only_reuse && keep && existing.is_some() && local_match.is_none() {
+                let candidates = BTreeSet::from([root.clone()]);
+                let mut conflict = package_conflict(
+                    row,
+                    &candidates,
+                    &sources,
+                    &incoming_files,
+                    &already_imported,
+                    request,
+                    true,
+                );
+                conflict["package_candidates"][0]["read_only_reuse"] = json!(true);
+                return Err(Error::new(
+                    "REFERENCE_REVIEW_REQUIRED",
+                    "复用已有文献时请选择保留已有附件或另建文献",
+                )
+                .with_details(json!({"conflicts":[conflict]})));
+            }
+            if is_alias && !keep && !known_hash {
+                result.skipped.insert(file.relation.clone());
+                continue;
+            }
+            if let Some(id) = local_match {
+                result
+                    .attachments
+                    .entry(file.attachment.clone())
+                    .or_insert(id);
+            }
+            accepted
+                .entry(group.clone())
+                .or_default()
+                .insert(file.file.sha256.clone());
+            groups
+                .entry((group.clone(), file.file.sha256.clone()))
+                .or_default()
+                .insert(file.attachment.clone());
+        }
+    }
+    let rank: HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(rank, &index)| (package.records[index].record_key.as_str(), rank))
+        .collect();
+    for ((_, hash), attachments) in groups {
+        let mut ordered: Vec<_> = attachments.into_iter().collect();
+        ordered.sort_by_key(|key| rank.get(key.as_str()).copied().unwrap_or(usize::MAX));
+        let mut local = None;
+        for key in &ordered {
+            let mapped = already_imported
+                .get(key)
+                .map(|id| crate::diagnostics::parse_id(id))
+                .transpose()?
+                .or_else(|| result.attachments.get(key).copied());
+            if let Some(id) = mapped {
+                let record = crate::records::require_record(db, id)?;
+                if record.kind != crate::Kind::Attachment
+                    || record.deleted_at.is_some()
+                    || text(&record.fields, "sha256") != hash
+                {
+                    return Err(Error::new(
+                        "IMPORT_MAPPING_CONFLICT",
+                        "已有附件映射与包内文件不一致",
+                    )
+                    .with_details(json!({"record_key":key})));
+                }
+                local.get_or_insert(id);
+            }
+        }
+        let first = ordered.first().cloned();
+        for key in &ordered {
+            if already_imported.contains_key(key) {
+                continue;
+            }
+            if let Some(id) = local {
+                result.package_attachments.remove(key);
+                result.attachments.entry(key.clone()).or_insert(id);
+            } else if !result.attachments.contains_key(key) && Some(key) != first.as_ref() {
+                result
+                    .package_attachments
+                    .insert(key.clone(), first.clone().expect("nonempty group"));
+            }
+        }
     }
     if !skipped_papers.is_empty() {
         for &position in all_order {

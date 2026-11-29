@@ -43,6 +43,240 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
         .unwrap()
 }
 
+fn duplicate_paper_package(
+    path: &Path,
+    first: Value,
+    second: Value,
+    first_pdf: &[u8],
+    second_pdf: &[u8],
+    extension: &str,
+) {
+    let path_a = format!("assets/a.{extension}");
+    let path_b = format!("assets/b.{extension}");
+    let package = json!({
+        "manifest": {"format":"research-topic-package", "schema_version":"1.0",
+            "package_id":Uuid::new_v4(), "package_type":"selection", "title":"多选题文献",
+            "created_at":"2026-11-29T00:00:00Z", "source":{"kind":"ai"},
+            "roots":[{"local":"topic_a"},{"local":"topic_b"}], "records_file":"records.json"},
+        "records": [
+            {"record_key":"topic_a","kind":"topic","op":"create","fields":{"title":"选题 A"}},
+            {"record_key":"topic_b","kind":"topic","op":"create","fields":{"title":"选题 B"}},
+            {"record_key":"paper_a","kind":"reference","op":"create","fields":first},
+            {"record_key":"paper_b","kind":"reference","op":"create","fields":second},
+            {"record_key":"file_b","kind":"attachment","op":"create","fields":{"display_name":format!("改名.{extension}"),"asset_file":path_b}},
+            {"record_key":"file_a","kind":"attachment","op":"create","fields":{"display_name":format!("原文.{extension}"),"asset_file":path_a}},
+            {"record_key":"cite_a","kind":"relation","op":"create","fields":{"relation_type":"reference_link","from":{"local":"topic_a"},"from_type":"topic","to":{"local":"paper_a"},"to_type":"reference"}},
+            {"record_key":"cite_b","kind":"relation","op":"create","fields":{"relation_type":"reference_link","from":{"local":"topic_b"},"from_type":"topic","to":{"local":"paper_b"},"to_type":"reference"}},
+            {"record_key":"pdf_a","kind":"relation","op":"create","fields":{"relation_type":"attachment_link","from":{"local":"paper_a"},"from_type":"reference","to":{"local":"file_a"},"to_type":"attachment"}},
+            {"record_key":"pdf_b","kind":"relation","op":"create","fields":{"relation_type":"attachment_link","from":{"local":"paper_b"},"from_type":"reference","to":{"local":"file_b"},"to_type":"attachment"}}
+        ]
+    });
+    let mut zip = ZipWriter::new(fs::File::create(path).unwrap());
+    zip.start_file("package.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&serde_json::to_vec(&package).unwrap())
+        .unwrap();
+    for (name, bytes) in [(&path_a, first_pdf), (&path_b, second_pdf)] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn duplicate_papers_inside_topic_package_preserve_both_topic_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let pdf = b"%PDF-1.4\n% same bytes under different names\n%%EOF\n";
+    let first = json!({"title":"原始题名","type":"article","doi":"10.0000/same"});
+    let second = json!({"title":"不同题名","type":"article","doi":"10.0000/same"});
+    let archive = temp.path().join("多选题.zip");
+    duplicate_paper_package(&archive, first.clone(), second, pdf, pdf, "pdf");
+    let ws = Workspace::create(temp.path().join("科研"), "包内去重").unwrap();
+    let target = add_direction(&ws);
+    let mut options = request(&archive, target);
+    let conflict = ws.preview_import(options.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(conflict.details["conflicts"][0]["record_key"], "paper_b");
+    assert_eq!(
+        conflict.details["conflicts"][0]["package_candidates"][0]["record_key"],
+        "paper_a"
+    );
+    options.reference_choices.insert(
+        "paper_b".into(),
+        ReferenceChoice::ReusePackage {
+            record_key: "paper_a".into(),
+            keep_incoming_pdfs: true,
+        },
+    );
+    apply(&ws, options.clone());
+    assert_eq!(ws.info().unwrap().topic_count, 2);
+    assert_eq!(ws.info().unwrap().reference_count, 1);
+    let reference = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(reference.fields["title"], first["title"]);
+    let links: Vec<_> = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|link| link.fields["relation_type"] == "reference_link")
+        .collect();
+    assert_eq!(links.len(), 2);
+    assert!(
+        links
+            .iter()
+            .all(|link| link.fields["to_id"] == json!(reference.id))
+    );
+    assert_eq!(
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .len(),
+        1
+    );
+    apply(&ws, options);
+    assert_eq!(ws.info().unwrap().reference_count, 1);
+}
+
+#[test]
+fn duplicate_package_papers_allow_separate_or_selecting_attachment_versions() {
+    let temp = tempfile::tempdir().unwrap();
+    let first_pdf = b"%PDF-1.4\n% version A\n%%EOF\n";
+    let second_pdf = b"%PDF-1.4\n% version B\n%%EOF\n";
+    let first = json!({"title":"同一论文","type":"article","doi":"10.0000/same"});
+    let second = json!({"title":"同一论文（修订版）","type":"article","doi":"10.0000/same"});
+    let archive = temp.path().join("两种版本.zip");
+    duplicate_paper_package(&archive, first, second, first_pdf, second_pdf, "pdf");
+    for (name, choice, expected_references, expected_files) in [
+        (
+            "仅保留候选附件",
+            ReferenceChoice::ReusePackage {
+                record_key: "paper_a".into(),
+                keep_incoming_pdfs: false,
+            },
+            1,
+            1,
+        ),
+        (
+            "保留两个附件",
+            ReferenceChoice::ReusePackage {
+                record_key: "paper_a".into(),
+                keep_incoming_pdfs: true,
+            },
+            1,
+            2,
+        ),
+        ("独立文献", ReferenceChoice::Separate, 2, 2),
+    ] {
+        let ws = Workspace::create(temp.path().join(name), name).unwrap();
+        let target = add_direction(&ws);
+        let mut options = request(&archive, target);
+        assert_eq!(
+            ws.preview_import(options.clone()).unwrap_err().code,
+            "REFERENCE_REVIEW_REQUIRED"
+        );
+        options.reference_choices.insert("paper_b".into(), choice);
+        apply(&ws, options);
+        assert_eq!(ws.info().unwrap().reference_count, expected_references);
+        assert_eq!(
+            ws.list_records(RecordQuery {
+                kind: Some(Kind::Attachment),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .len(),
+            expected_files
+        );
+        assert_eq!(ws.info().unwrap().topic_count, 2);
+    }
+}
+
+#[test]
+fn identical_package_papers_are_reused_even_if_the_attachment_order_is_reversed() {
+    let temp = tempfile::tempdir().unwrap();
+    let pdf = b"%PDF-1.4\n% unchanged paper\n%%EOF\n";
+    let fields = json!({"title":"同一条书目","type":"article","doi":"10.0000/same"});
+    let archive = temp.path().join("自动复用.zip");
+    duplicate_paper_package(&archive, fields.clone(), fields, pdf, pdf, "pdf");
+    let ws = Workspace::create(temp.path().join("科研"), "自动复用").unwrap();
+    let target = add_direction(&ws);
+    apply(&ws, request(&archive, target));
+    assert_eq!(ws.info().unwrap().reference_count, 1);
+    assert_eq!(
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .len(),
+        1
+    );
+    let links = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(
+        links
+            .iter()
+            .filter(|link| link.fields["relation_type"] == "reference_link")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn matching_non_pdf_attachments_also_trigger_package_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = b"the same reference attachment with two names";
+    let first = json!({"title":"资料一","type":"report","authors":["Author"],"year":2024});
+    let second = json!({"title":"资料二","type":"report","authors":["Author"],"year":2024});
+    let archive = temp.path().join("相同附件.zip");
+    duplicate_paper_package(&archive, first, second, bytes, bytes, "txt");
+    let ws = Workspace::create(temp.path().join("科研"), "附件去重").unwrap();
+    let target = add_direction(&ws);
+    let mut options = request(&archive, target);
+    assert_eq!(
+        ws.preview_import(options.clone()).unwrap_err().code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    options.reference_choices.insert(
+        "paper_b".into(),
+        ReferenceChoice::ReusePackage {
+            record_key: "paper_a".into(),
+            keep_incoming_pdfs: true,
+        },
+    );
+    apply(&ws, options);
+    assert_eq!(ws.info().unwrap().reference_count, 1);
+    assert_eq!(
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .len(),
+        1
+    );
+}
+
 #[test]
 fn observed_import_reports_progress_and_cancels_before_committing() {
     let temp = tempfile::tempdir().unwrap();
