@@ -23,7 +23,7 @@ function sameDraft(left: Draft | null, right: Draft | null) {
     left.base_revision === right.base_revision && left.base_hash === right.base_hash && left.saved_at === right.saved_at);
 }
 
-export function MarkdownView({ text, token, onChanged }: { text: string; token: string; onChanged:()=>void }) {
+export function MarkdownView({ text, token, guard, onChanged }: { text: string; token: string; guard?:NavigationGuard; onChanged:()=>void }) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   const [headings, setHeadings] = useState<Array<{id: string; anchor: string; title: string; level: number}>>([]);
@@ -91,7 +91,7 @@ export function MarkdownView({ text, token, onChanged }: { text: string; token: 
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     {link?.kind==="attachment"&&<AttachmentPreview token={token} item={link} onClose={()=>setLink(null)}
       onChanged={()=>{setAttachmentRefresh(value=>value+1);onChanged();}}/>}
-    {link?.kind==="reference"&&<ReferenceView token={token} item={link} onClose={()=>setLink(null)}/>}
+    {link?.kind==="reference"&&<ReferenceView token={token} item={link} guard={guard} onClose={()=>setLink(null)} onChanged={onChanged}/>}
   </article>;
 }
 
@@ -483,7 +483,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
           setDraftStored(false);
           if (!conflict) setFailure("");
         }} />}
-      {currentMode !== "edit" && <MarkdownView text={shown} token={token} onChanged={onSaved} />}
+      {currentMode !== "edit" && <MarkdownView text={shown} token={token} guard={guard} onChanged={onSaved} />}
     </div>
     <footer className="editor-footer">
       <Status state={failure ? "warning" : dirty ? "pending" : ""}>

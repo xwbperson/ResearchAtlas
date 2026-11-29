@@ -625,7 +625,9 @@ kbd {
 .record-detail-button { min-width:0;flex:1;text-align:left;border:0;background:transparent;
   color:var(--accent);padding:6px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .record-detail-button:hover { text-decoration:underline; }
-.evidence-list { margin-top:13px; }
+.reference-attachments, .evidence-list { margin-top:13px; }
+.reference-link-note { margin-top:12px; }
+.reference-link-note p, .reference-note-conflict { white-space:pre-wrap; overflow-wrap:anywhere; }
 .repair-paths { max-height: 36vh; overflow: auto; }
 .output-result { padding: 8px 10px; margin-top: 10px; background: var(--background); border: 1px solid var(--line);
   border-radius: 6px; overflow-wrap: anywhere; line-height: 1.5; }

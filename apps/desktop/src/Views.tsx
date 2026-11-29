@@ -259,7 +259,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
               <button key={tab} type="button" aria-pressed={referenceTab===tab}
                 onClick={()=>void afterDraft(()=>setReferenceTab(tab))}>{title}</button>)}
           </div>
-          {referenceTab==="connections"?<ReferenceConnections key={active.id} token={token} reference={active} epoch={epoch}
+          {referenceTab==="connections"?<ReferenceConnections key={active.id} token={token} reference={active} epoch={epoch} guard={guard}
             onOpen={onOpenItem} onChanged={onChanged}/>:referenceTab==="attachments"? <Links key={active.id} token={token} owner={active} types={["attachment"]} epoch={epoch} guard={guard}
             onChanged={onChanged} onError={onError} onVisit={onVisit}/>
             : <Sections key={active.id} token={token} owner={active} chosen={selected === active.id ? sectionId : null} chosenVersion={sectionVisit} epoch={epoch} guard={guard} includeArchived={includeArchived}

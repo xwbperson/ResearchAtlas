@@ -979,7 +979,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       folders={summary?undefined:folders} folderOwner={activeItem.owner?.id} ownerPath={activeItem.owner_path}
       onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
     {activeItem?.to.kind==="reference"&&<ReferenceView token={token} item={activeItem.to} link={activeItem.link}
-      ownerPath={activeItem.owner_path} onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
+      ownerPath={activeItem.owner_path} guard={guard} onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
     {activeItem?.to.kind==="resource"&&<ResourceForm token={token} item={activeItem.to} link={activeItem.link}
       ownerPath={activeItem.owner_path??[label(owner)]} guard={guard} onClose={()=>setActiveItem(null)} onChanged={onChanged}>
       <Links token={token} owner={activeItem.to} types={["attachment"]} epoch={epoch}

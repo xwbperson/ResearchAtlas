@@ -1,12 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
-import { ArrowUpRight, Download, FileText, FileUp, FolderOpen, History, Link2Off, Paperclip, Pencil, Plus, Save } from "lucide-react";
-import { errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, words, type BatchResult, type Item, type List } from "./api";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Download, FileText, FileUp, FolderOpen, History, Link2, Link2Off, Paperclip, Pencil, Plus, Save } from "lucide-react";
+import { chooseAttachments, errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, words, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, AttachmentUsageDialog, AttachmentVersionDialog, useAttachmentDropTarget } from "./AttachmentTools";
 import { RecordHistory, type BatchPreview } from "./RecordManagement";
 
 const Editor=lazy(()=>import("./Editor").then(module=>({default:module.Editor})));
+const MaterialPicker=lazy(()=>import("./MaterialPicker").then(module=>({default:module.MaterialPicker})));
 export const RESOURCE_TYPES=[
   ["dataset","数据集"],["repository","开源仓库"],["software","软件工具"],["course","课程"],
   ["website","网站"],["benchmark","基准"],["lab","研究团队"],["other","其他"],
@@ -187,24 +188,168 @@ function PdfReader({token,id}: {token:string; id:string}) {
   </section>;
 }
 
-export function ReferenceView({token,item,link,ownerPath,onClose,onChanged}:{
-  token:string;item:Item;link?:Item;ownerPath?:string[];onClose:()=>void;onChanged?:()=>void;
+export function ReferenceView({token,item,link,ownerPath,guard,onClose,onChanged}:{
+  token:string;item:Item;link?:Item;ownerPath?:string[];guard?:NavigationGuard;onClose:()=>void;onChanged?:()=>void;
 }){
   const [failure,setFailure]=useState("");
   const [unlink,setUnlink]=useState(false);
-  return <Modal title={label(item)} wide onClose={onClose}>
+  const [fileBusy,setFileBusy]=useState(false);
+  const [linkNote,setLinkNote]=useState(link?field(link,"note"):"");
+  const [editingNote,setEditingNote]=useState(false);
+  const close=()=>{if(!fileBusy)onClose();};
+  const authors=words(item,"authors").join("、");
+  const identifiers=item.fields.identifiers;
+  const otherIds=identifiers&&typeof identifiers==="object"&&!Array.isArray(identifiers)
+    ? Object.entries(identifiers).flatMap(([key,value])=>typeof value==="string"&&value.trim()?[`${key}: ${value}`]:[]).join(" · ") : "";
+  const details=[
+    ["作者",authors],["年份",item.fields.year==null?"":String(item.fields.year)],
+    ["刊物或会议",field(item,"venue")],["出版机构",field(item,"publisher")],
+    ["DOI",field(item,"doi")],["其他标识",otherIds],["类型",field(item,"type")],
+  ].filter(([,value])=>value);
+  return <Modal title={label(item)} wide onClose={close}>
     {ownerPath&&<p className="muted">所属对象 · {ownerPath.join(" / ")}</p>}
-    <p className="muted">{field(item,"doi")? "DOI "+field(item,"doi") : field(item,"type")}</p>
+    {details.length>0&&<dl className="metadata-grid">{details.map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}
     {field(item,"abstract")&&<p className="quiet-note">{field(item,"abstract")}</p>}
     {field(item,"url")&&<Button icon={ArrowUpRight} onClick={()=>void openResearchLink(field(item,"url")).catch(error=>setFailure(errorText(error)))}>打开来源网页</Button>}
+    {link&&<div className="reference-link-note">
+      <p>本处文献说明：{linkNote||"未填写"}</p>
+      <Button icon={Pencil} disabled={fileBusy} onClick={()=>setEditingNote(true)}>编辑本处说明</Button>
+    </div>}
+    <ReferenceFiles key={item.id} token={token} reference={item} guard={guard} onBusy={setFileBusy} onChanged={onChanged}/>
     {link&&<EvidenceRows token={token} ownerLink={link.id} onChanged={onChanged}/>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
-    <div className="modal-actions"><Button onClick={onClose}>关闭</Button>
-      {link&&<Button icon={Link2Off} onClick={()=>setUnlink(true)}>解除此处关联</Button>}
+    <div className="modal-actions"><Button onClick={close} disabled={fileBusy}>关闭</Button>
+      {link&&<Button icon={Link2Off} disabled={fileBusy} onClick={()=>setUnlink(true)}>解除此处关联</Button>}
     </div>
     {unlink&&link&&<UnlinkDialog token={token} link={link} ownerPath={ownerPath}
       onClose={()=>setUnlink(false)} onChanged={()=>{onChanged?.();onClose();}}/>}
+    {editingNote&&link&&<ReferenceLinkNote token={token} link={link} initial={linkNote} onClose={()=>setEditingNote(false)}
+      onSaved={value=>{setLinkNote(value);setEditingNote(false);onChanged?.();}}/>}
   </Modal>;
+}
+
+function ReferenceLinkNote({token,link,initial,onClose,onSaved}:{
+  token:string;link:Item;initial:string;onClose:()=>void;onSaved:(value:string)=>void;
+}) {
+  const [value,setValue]=useState(initial);
+  const [baseline,setBaseline]=useState(initial);
+  const [conflict,setConflict]=useState<string|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState("");
+  const submitting=useRef(false);
+  async function save(){
+    if(submitting.current||conflict!==null)return;
+    submitting.current=true;setBusy(true);setFailure("");
+    try {
+      const current=await request<Item>(token,"record get",{id:link.id});
+      if(current.deleted_at || field(current,"from_id")!==field(link,"from_id") ||
+        field(current,"to_id")!==field(link,"to_id") || field(current,"relation_type")!=="reference_link") {
+        throw new Error("文献关联已改变，请重新打开后编辑。");
+      }
+      const next=value.trim();
+      const existing=field(current,"note");
+      if(existing!==baseline && existing!==next) {
+        setConflict(existing);
+        setFailure("此处说明已被其他操作修改，请选择如何处理。");
+        return;
+      }
+      if(existing!==next)await request(token,"relation update",{
+        id:current.id,expect_revision:current.revision,fields:{note:next||null},
+      });
+      onSaved(next);
+    } catch(error) {setFailure(errorText(error));}
+    finally {submitting.current=false;setBusy(false);}
+  }
+  return <Modal title="编辑此处文献说明" onClose={()=>{if(!busy)onClose();}}>
+    <p className="muted">只修改当前对象与文献之间的说明。</p>
+    <form onSubmit={event=>{event.preventDefault();void save();}}>
+      <label>说明<textarea value={value} disabled={busy} rows={4} onChange={event=>setValue(event.target.value)} autoFocus/></label>
+      {failure&&<p role="alert" className="form-error">{failure}</p>}
+      {conflict!==null&&<div className="output-result">
+        <strong>工作区中的最新说明</strong><p className="reference-note-conflict">{conflict||"（空）"}</p>
+        <div className="inline-actions">
+          <Button disabled={busy} onClick={()=>{setValue(conflict);setBaseline(conflict);setConflict(null);setFailure("");}}>采用最新说明</Button>
+          <Button disabled={busy} onClick={()=>{setBaseline(conflict);setConflict(null);setFailure("");}}>保留我的输入</Button>
+        </div>
+      </div>}
+      <div className="modal-actions"><Button disabled={busy} onClick={onClose}>取消</Button>
+        <Button type="submit" variant="primary" disabled={busy||conflict!==null}>保存说明</Button></div>
+    </form>
+  </Modal>;
+}
+
+interface ReferenceFile {link:Item;to:Item;availability:string|null}
+
+function ReferenceFiles({token,reference,guard,onBusy,onChanged}:{
+  token:string;reference:Item;guard?:NavigationGuard;onBusy:(busy:boolean)=>void;onChanged?:()=>void;
+}) {
+  const [page,setPage]=useState<List<ReferenceFile>|null>(null);
+  const [pages,setPages]=useState<(string|null)[]>([null]);
+  const [active,setActive]=useState<ReferenceFile|null>(null);
+  const [picking,setPicking]=useState(false);
+  const [attempt,setAttempt]=useState(0);
+  const [working,setWorking]=useState(false);
+  const [loadFailure,setLoadFailure]=useState("");
+  const [actionFailure,setActionFailure]=useState("");
+  const [includeArchived,setIncludeArchived]=useState(false);
+  const [notice,setNotice]=useState("");
+  const choosing=useRef(false);
+  const fallbackGuard=useRef<(() => Promise<boolean>) | null>(null);
+  const cursor=pages.at(-1)??null;
+  useEffect(()=>{
+    let live=true;
+    setPage(null);setLoadFailure("");
+    void request<List<ReferenceFile>>(token,"relation materials",{
+      owner_id:reference.id,to_types:["attachment"],direct_only:true,include_archived:includeArchived,cursor,limit:30,
+    }).then(result=>{if(live)setPage(result);})
+      .catch(error=>{if(live)setLoadFailure(errorText(error));});
+    return()=>{live=false;};
+  },[token,reference.id,cursor,attempt,includeArchived]);
+
+  function refresh() {
+    setPages([null]);setAttempt(value=>value+1);onChanged?.();
+  }
+  async function add() {
+    if(choosing.current)return;
+    choosing.current=true;setWorking(true);onBusy(true);setActionFailure("");setNotice("");
+    try {
+      const result=await chooseAttachments(token,reference.id,false);
+      if(result){setNotice(`已添加 ${result.data.results.length} 个文献附件`);refresh();}
+    } catch(error) {setActionFailure(errorText(error));}
+    finally {choosing.current=false;setWorking(false);onBusy(false);}
+  }
+  return <section className="reference-attachments" aria-label="文献附件">
+    <div className="section-title"><h3>文献附件</h3><div className="page-actions">
+      <Button icon={Link2} disabled={working} onClick={()=>setPicking(true)}>关联已有附件</Button>
+      <Button icon={Plus} disabled={working} onClick={()=>void add()}>添加文件</Button>
+    </div></div>
+    <p className="muted">这里的文件属于这条文献，可在引用该文献的其他选题中使用。</p>
+    <label className="check-field"><input type="checkbox" checked={includeArchived} disabled={working} onChange={event=>{
+      setPage(null);setPages([null]);setIncludeArchived(event.target.checked);
+    }}/>包含归档附件</label>
+    {notice&&<p role="status" className="muted">{notice}</p>}
+    {actionFailure&&<p role="alert" className="form-error">{actionFailure}</p>}
+    {!page&&!loadFailure&&<p role="status" className="muted">正在读取文献附件</p>}
+    {loadFailure&&<div className="inline-alert" role="alert"><p>{loadFailure}</p><Button disabled={working} onClick={()=>setAttempt(value=>value+1)}>重新读取</Button></div>}
+    {page?.items.length===0&&<p className="muted">{cursor?"此页没有附件":"该文献暂无附件"}</p>}
+    {page?.items.map(row=><div className="record-row static" key={row.link.id}>
+      <Paperclip size={17}/><button type="button" className="record-detail-button" disabled={working} onClick={()=>setActive(row)}>
+        {field(row.link,"display_name_override")||label(row.to)}
+      </button>
+      {(row.link.archived_at||row.to.archived_at)&&<small>已归档</small>}
+      {row.availability&&row.availability!=="available"&&<small>{row.availability==="pending"?"待补齐":"故障"}</small>}
+    </div>)}
+    {page&&(pages.length>1||page.next_cursor)&&<div className="evaluation-controls">
+      <Button disabled={working||pages.length===1} onClick={()=>{setPage(null);setPages(pages.slice(0,-1));}}>上一页</Button>
+      <Button disabled={working||!page.next_cursor} onClick={()=>{setPage(null);setPages([...pages,page.next_cursor]);}}>下一页</Button>
+    </div>}
+    {active&&<AttachmentPreview token={token} item={active.to} link={active.link} folderOwner={reference.id}
+      ownerPath={[label(reference)]} onClose={()=>setActive(null)} onChanged={refresh}/>}
+    {picking&&<Suspense fallback={<p role="status" className="muted">正在加载附件选择器</p>}>
+      <MaterialPicker token={token} owner={reference} types={["attachment"]} guard={guard??fallbackGuard}
+        onClose={()=>setPicking(false)} onSaved={()=>{setNotice("已关联已有附件");refresh();}}/>
+    </Suspense>}
+  </section>;
 }
 
 const LOCATORS = [["page","页码"],["section","章节"],["figure","图"],["table","表"],["paragraph","段落"],["anchor","网页锚点"]] as const;

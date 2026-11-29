@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, Link2 } from "lucide-react";
 import { errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Pagination } from "./components";
 import { ReferenceView } from "./Materials";
+import type { NavigationGuard } from "./Editor";
 import { treePathLabels } from "./treePaths";
 
 export const REFERENCE_TYPES = {
@@ -131,8 +132,8 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
 
 interface Connection {link:Item;owner:Item;path:string[];archived_path:boolean;evidence_count:number}
 
-export function ReferenceConnections({token,reference,epoch,onOpen,onChanged}: {
-  token:string;reference:Item;epoch:number;onOpen:(owner:Item,revealArchived?:boolean)=>void;onChanged:()=>void;
+export function ReferenceConnections({token,reference,epoch,guard,onOpen,onChanged}: {
+  token:string;reference:Item;epoch:number;guard:NavigationGuard;onOpen:(owner:Item,revealArchived?:boolean)=>void;onChanged:()=>void;
 }) {
   const [page,setPage]=useState<List<Connection>|null>(null);
   const [pages,setPages]=useState<(string|null)[]>([null]);
@@ -163,7 +164,7 @@ export function ReferenceConnections({token,reference,epoch,onOpen,onChanged}: {
       <Button disabled={!page.next_cursor} onClick={()=>setPages([...pages,page.next_cursor])}>下一页</Button>
     </div>}
     {active&&<ReferenceView token={token} item={reference} link={active.link} ownerPath={active.path}
-      onClose={()=>setActive(null)} onChanged={onChanged}/>}
+      guard={guard} onClose={()=>setActive(null)} onChanged={onChanged}/>}
   </section>;
 }
 
