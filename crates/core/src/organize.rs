@@ -14,15 +14,26 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 pub(crate) fn unclassified_destination(editor: &mut Editor<'_>, kind: Kind) -> Result<Uuid> {
+    unclassified_destination_with_ids(editor, kind, Uuid::new_v4(), Uuid::new_v4())
+}
+
+pub(crate) fn unclassified_destination_with_ids(
+    editor: &mut Editor<'_>,
+    kind: Kind,
+    root_id: Uuid,
+    direction_id: Uuid,
+) -> Result<Uuid> {
     if !matches!(kind, Kind::Category | Kind::Topic) {
         return Err(Error::new(
             "INVALID_TARGET",
             "未分类只接收分类、方向或具体选题",
         ));
     }
-    let root = staging_category(editor, "未分类", "branch", None)?;
+    let root = staging_category(editor, "未分类", "branch", None, root_id)?;
     match kind {
-        Kind::Topic => staging_category(editor, "待归类选题", "direction", Some(root)),
+        Kind::Topic => {
+            staging_category(editor, "待归类选题", "direction", Some(root), direction_id)
+        }
         _ => Ok(root),
     }
 }
@@ -73,6 +84,7 @@ fn staging_category(
     title: &str,
     role: &str,
     parent_id: Option<Uuid>,
+    id: Uuid,
 ) -> Result<Uuid> {
     if let Some(mut existing) = find_staging_category(editor.db, title, role, parent_id)? {
         if existing.archived_at.is_some() {
@@ -84,7 +96,7 @@ fn staging_category(
     Ok(editor
         .create(NewRecord {
             kind: Kind::Category,
-            id: Uuid::new_v4(),
+            id,
             fields: into_fields(json!({"title":title,"role":role,"parent_id":parent_id}))?,
             body: None,
             instantiate: false,

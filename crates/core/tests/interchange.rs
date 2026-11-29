@@ -22,6 +22,45 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
 }
 
 #[test]
+fn directory_package_can_be_mounted_under_existing_unclassified_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "未分类目录").unwrap();
+    let root = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":root,"kind":"category","fields":{"title":"未分类","role":"branch"}}
+    ]})).unwrap();
+    let request = ImportRequest {
+        path: fixture("最小方向包示例"),
+        unclassified_kind: Some(Kind::Category),
+        ..Default::default()
+    };
+    let result = apply(&workspace, request);
+    assert_eq!(result["data"]["target_parent_id"], json!(root));
+    let rows = result["data"]["report"]["records"].as_array().unwrap();
+    let direction = rows
+        .iter()
+        .find(|row| row["record_key"] == "dir_main")
+        .unwrap()["target"]["id"]
+        .as_str()
+        .unwrap();
+    let topic = rows
+        .iter()
+        .find(|row| row["record_key"] == "topic_a")
+        .unwrap()["target"]["id"]
+        .as_str()
+        .unwrap();
+    let direction = Uuid::parse_str(direction).unwrap();
+    assert_eq!(workspace.record(direction).unwrap().scope_id, Some(root));
+    assert_eq!(
+        workspace
+            .record(Uuid::parse_str(topic).unwrap())
+            .unwrap()
+            .scope_id,
+        Some(direction)
+    );
+}
+
+#[test]
 fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "交换预览").unwrap();

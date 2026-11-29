@@ -52,7 +52,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, section
   const [pendingMove,setPendingMove]=useState<{items:Item[];destination?:TreeDestination}|null>(null);
   const [pendingRename,setPendingRename]=useState<Item|null>(null);
   const [pendingManagement,setPendingManagement]=useState<Item|null>(null);
-  const [importTarget, setImportTarget] = useState<Item | null>(null);
+  const [importTarget, setImportTarget] = useState<Item | typeof UNCLASSIFIED_PARENT | null>(null);
   const [exportRoots, setExportRoots] = useState<Item[] | null>(null);
   const [childViews] = useState(() => new Map<string, ChildListMemory>());
   const {width,separator}=useTreeWidth(workspaceId);
@@ -73,6 +73,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, section
       onManage={item=>void afterDraft(()=>setPendingManagement(item))}
       onImport={openImport} onExport={openExport}
       onCreateUnclassified={()=>void afterDraft(()=>setCreate({kind:"topic",unclassified:true}))}
+      onImportUnclassified={()=>void afterDraft(()=>setImportTarget(UNCLASSIFIED_PARENT))}
       onCreate={() => setCreate("general")} />
     <div className="tree-separator" role="separator" aria-label="分类树宽度" aria-orientation="vertical" tabIndex={0}
       aria-valuemin={170} aria-valuemax={470} aria-valuenow={width??(window.innerWidth<=1150?193:240)}
@@ -100,7 +101,8 @@ export function Library({ token, workspaceId, tree, selected, sectionId, section
     {pendingRename&&<TreeRenameDialog token={token} item={pendingRename} onClose={()=>setPendingRename(null)} onChanged={onChanged}/>}
     {pendingManagement&&<RecordManagement token={token} item={pendingManagement} tree={tree}
       onClose={()=>setPendingManagement(null)} onChanged={onChanged}/>}
-    {importTarget && <ImportDialog token={token} tree={tree} context={importTarget}
+    {importTarget && <ImportDialog token={token} tree={tree} context={typeof importTarget==="string"?undefined:importTarget}
+      unclassifiedContext={importTarget===UNCLASSIFIED_PARENT}
       onClose={()=>setImportTarget(null)} onChanged={onChanged} onOpen={onSelect}/>}
     {exportRoots && <ExportDialog token={token} workspaceId={workspaceId} tree={tree}
       item={exportItem?{id:exportItem.id,name:label(exportItem),kind:exportItem.kind,scopeId:exportItem.scope_id}:undefined}

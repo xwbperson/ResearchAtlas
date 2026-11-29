@@ -43,6 +43,179 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
         .unwrap()
 }
 
+#[test]
+fn unclassified_topic_import_previews_and_commits_the_same_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "未分类导入").unwrap();
+    let path = temp.path().join("topic.json");
+    fs::write(&path, serde_json::to_vec(&example()).unwrap()).unwrap();
+    let request = ImportRequest {
+        path,
+        unclassified_kind: Some(Kind::Topic),
+        ..Default::default()
+    };
+    let preview = workspace.preview_import(request.clone()).unwrap();
+    assert_eq!(workspace.info().unwrap().workspace_revision, 0);
+    assert!(
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Category),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let preview_changes = preview["report"]["additional_changes"].as_array().unwrap();
+    let id_for = |title: &str| -> Uuid {
+        Uuid::parse_str(
+            preview_changes
+                .iter()
+                .find(|row| row["title"] == title)
+                .unwrap()["id"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let root = id_for("未分类");
+    let direction = id_for("待归类选题");
+    let plan = preview["plan"].as_str().unwrap().to_owned();
+    let operation = Uuid::new_v4();
+    let result = workspace
+        .apply_import(operation, request.clone(), plan.clone())
+        .unwrap();
+    assert_eq!(result["data"]["target_parent_id"], json!(direction));
+    assert_eq!(workspace.record(direction).unwrap().scope_id, Some(root));
+    let topic = result["data"]["report"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["record_key"] == "topic")
+        .unwrap()["target"]["id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        workspace
+            .record(Uuid::parse_str(topic).unwrap())
+            .unwrap()
+            .scope_id,
+        Some(direction)
+    );
+    assert_eq!(
+        workspace.apply_import(operation, request, plan).unwrap(),
+        result
+    );
+}
+
+#[test]
+fn unclassified_import_rejects_wrong_roots_and_stale_plans_without_creating_a_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "未分类冲突").unwrap();
+    let path = temp.path().join("topic.json");
+    fs::write(&path, serde_json::to_vec(&example()).unwrap()).unwrap();
+    let request = ImportRequest {
+        path,
+        unclassified_kind: Some(Kind::Topic),
+        ..Default::default()
+    };
+    let wrong_kind = ImportRequest {
+        unclassified_kind: Some(Kind::Category),
+        ..request.clone()
+    };
+    assert_eq!(
+        workspace.preview_import(wrong_kind).unwrap_err().code,
+        "INVALID_TARGET"
+    );
+    assert_eq!(workspace.info().unwrap().workspace_revision, 0);
+    let preview = workspace.preview_import(request.clone()).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"create","kind":"category","fields":{"title":"其他分类","role":"branch"}}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(
+        workspace
+            .apply_import(
+                Uuid::new_v4(),
+                request,
+                preview["plan"].as_str().unwrap().into()
+            )
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    let categories = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(categories.len(), 1);
+    assert_eq!(categories[0].title(), "其他分类");
+}
+
+#[test]
+fn unclassified_import_maps_an_external_direction_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "未分类映射").unwrap();
+    let external = Uuid::new_v4();
+    let mut package = example();
+    package["manifest"]["package_type"] = json!("direction");
+    package["manifest"]["roots"] = json!([{"id":external}]);
+    package["records"][0]["fields"]["direction"] = json!({"id":external});
+    let path = temp.path().join("external.json");
+    fs::write(&path, serde_json::to_vec(&package).unwrap()).unwrap();
+    let unclassified = ImportRequest {
+        path: path.clone(),
+        unclassified_kind: Some(Kind::Topic),
+        ..Default::default()
+    };
+    let result = apply(&workspace, unclassified.clone());
+    let direction = Uuid::parse_str(result["data"]["target_parent_id"].as_str().unwrap()).unwrap();
+    assert_eq!(workspace.record(direction).unwrap().title(), "待归类选题");
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
+
+    let other = add_direction(&workspace);
+    let mut remount = ImportRequest {
+        path: path.clone(),
+        ..Default::default()
+    };
+    remount.external_map.insert(external, other);
+    assert_eq!(
+        workspace.preview_import(remount).unwrap_err().code,
+        "IMPORT_MAPPING_CONFLICT"
+    );
+
+    let another = Workspace::create(temp.path().join("another"), "原有位置").unwrap();
+    let existing = add_direction(&another);
+    let mut first = ImportRequest {
+        path,
+        ..Default::default()
+    };
+    first.external_map.insert(external, existing);
+    apply(&another, first);
+    let revision = another.info().unwrap().workspace_revision;
+    assert_eq!(
+        another.preview_import(unclassified).unwrap_err().code,
+        "IMPORT_MAPPING_CONFLICT"
+    );
+    assert_eq!(another.info().unwrap().workspace_revision, revision);
+    let categories = another
+        .list_records(RecordQuery {
+            kind: Some(Kind::Category),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(categories.len(), 1);
+    assert_eq!(categories[0].id, existing);
+}
+
 fn duplicate_paper_package(
     path: &Path,
     first: Value,

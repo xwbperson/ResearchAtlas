@@ -54,6 +54,8 @@ import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或�
 
 在已有方向下从 JSON 或 ZIP 导入纯新增选题时，JSON 参数可传 topics_only: true 和目标方向 UUID target_parent_id。如需选择部分选题或通用包中的部分方向，可在 selected_roots 数组填写包内 record_key。预览和确认提交使用同一组参数。
 
+纯新增包也可使用 `unclassified_kind: "category"` 将分类或方向根节点放入“未分类”，或使用 `unclassified_kind: "topic"` 将选题根节点放入“待归类选题”。该选项不能与 `target_parent_id` 或 `mount_at_root` 同时使用，也不能用于更新、快照或原任务回写。所需暂存节点与导入内容同事务创建；预览不写入工作区，失败时整体回滚。多根记录须属于所指定的同一种结构类型。重复导入时，若包外根对象的新映射与已导入对象实际所在位置不符，将返回 `IMPORT_MAPPING_CONFLICT`，不会静默改挂或伪称已导入到新位置。
+
 纯新增选题通过通用入口或 topics_only 导入时，选题关联的文献采用相同匹配规则。新增带 PDF 的书目需要题名和可核对的标识或出处，DOI 可省略。出现 REFERENCE_REVIEW_REQUIRED 时，依据 error.details.conflicts 按包内 record_key 在 reference_choices 中填写 reuse、separate 或 skip 选项，再用同样参数重新预览。复用选项需提供候选文献 id，并用 keep_incoming_pdfs 指定是否保留来源 PDF 版本。跳过文献须满足正文和评估的引用约束。
 
 文献冲突中的本地候选和包内候选提供 `differences` 字段名列表，包括双方均填写但不一致的类型、来源网址、摘要及其他书目信息。长摘要通过 `abstract_excerpt` 返回前 1200 字，`abstract_truncated` 标明截断。网址按标准解析结果比较，摘要忽略空白排版差异并区分大小写；`other` 类型及未填写的字段不单独构成冲突。复用不合并来源新增或不同的书目字段。

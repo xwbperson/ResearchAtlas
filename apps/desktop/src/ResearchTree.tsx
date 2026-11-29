@@ -68,9 +68,9 @@ type DropPlacement = "inside" | "before" | "after";
 type ActiveDrop = {id:string; placement:DropPlacement};
 type Menu = {id:string; x:number; y:number; origin:HTMLButtonElement};
 
-export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCreateUnclassified,archived,onArchiveToggle,onMove,onRename,onManage,onImport,onExport}: {
+export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCreateUnclassified,onImportUnclassified,archived,onArchiveToggle,onMove,onRename,onManage,onImport,onExport}: {
   workspaceId:string;tree:TreeEntry[];selected:string|null;onSelect:(item:Item)=>void;onCreate:()=>void;
-  onCreateUnclassified:()=>void;
+  onCreateUnclassified:()=>void;onImportUnclassified:()=>void;
   archived:boolean;onArchiveToggle:()=>void;onMove:(items:Item[],destination?:TreeDestination)=>void;
   onRename:(item:Item)=>void;onManage:(item:Item)=>void;
   onImport:(item:Item)=>void;onExport:(items:Item[])=>void;
@@ -176,8 +176,8 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
     onSelect(record);
   }
 
-  function openMenu(record:Item, origin:HTMLButtonElement, x:number, y:number) {
-    setMenu({id:record.id,origin,x,y});
+  function openMenu(record:Item|string, origin:HTMLButtonElement, x:number, y:number) {
+    setMenu({id:typeof record === "string" ? record : record.id,origin,x,y});
   }
 
   function keyed(event:KeyboardEvent<HTMLButtonElement>, record:Item) {
@@ -256,7 +256,14 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
           event.preventDefault();onMove(source,{parent_id:UNCLASSIFIED_PARENT});
         }}>
         <button type="button" className="tree-node tree-empty-unclassified" aria-expanded={showEmptyUnclassified}
-          onClick={()=>setShowEmptyUnclassified(open=>!open)}>
+          onClick={()=>setShowEmptyUnclassified(open=>!open)}
+          onContextMenu={event=>{event.preventDefault();openMenu(UNCLASSIFIED_PARENT,event.currentTarget,event.clientX,event.clientY);}}
+          onKeyDown={event=>{
+            if(event.key==="ContextMenu"||(event.shiftKey&&event.key==="F10")){
+              event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();
+              openMenu(UNCLASSIFIED_PARENT,event.currentTarget,rect.left,rect.bottom);
+            }
+          }}>
           {showEmptyUnclassified?<ChevronDown size={14}/>:<ChevronRight size={14}/>}<Inbox size={16}/><span>未分类</span>
         </button>
       </div>}
@@ -322,12 +329,15 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
         {normalized?"没有其他匹配节点":"暂无其他分类"}
       </div>}
     </div>
-    {menu&&menuItem&&<div className="tree-context" ref={menuRef} role="group" aria-label={`${label(menuItem)} 操作`}>
+    {menu&&(menuItem||menu.id===UNCLASSIFIED_PARENT&&!unclassified)&&<div className="tree-context" ref={menuRef}
+      role="group" aria-label={`${menuItem?label(menuItem):"未分类"} 操作`}>
+      {menuItem ? <>
       <Button variant="ghost" onClick={()=>{setMenu(null);onRename(menuItem);}}>重命名</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onMove(checked.has(menuItem.id)?checkedRows:[menuItem]);}}>移动</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onManage(menuItem);}}>管理节点</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onImport(menuItem);}}>导入</Button>
       <Button variant="ghost" onClick={()=>{setMenu(null);onExport(checked.has(menuItem.id)?checkedRows:[menuItem]);}}>导出</Button>
+      </> : <Button variant="ghost" onClick={()=>{setMenu(null);onImportUnclassified();}}>导入</Button>}
     </div>}
   </aside>;
 }

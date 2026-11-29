@@ -6,6 +6,7 @@ import { Button, Modal, Pagination, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
 import { ReferenceImportReview, type ArchivedReferenceRecord, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
+import { isUnclassifiedRoot, UNCLASSIFIED_PARENT } from "./TreeOperations";
 import { treePathLabels } from "./treePaths";
 
 type Source = { ticket: string; name: string };
@@ -66,8 +67,8 @@ function selectablePaths(records: PackageRecord[]) {
   });
 }
 
-export function ImportDialog({token, tree, expectedTaskId, context, onClose, onChanged, onOpen}: {
-  token: string; tree: TreeEntry[]; expectedTaskId?: string; context?: Item;
+export function ImportDialog({token, tree, expectedTaskId, context, unclassifiedContext = false, onClose, onChanged, onOpen}: {
+  token: string; tree: TreeEntry[]; expectedTaskId?: string; context?: Item; unclassifiedContext?: boolean;
   onClose: () => void; onChanged: () => void;
   onOpen?: (item:Item)=>void;
 }) {
@@ -131,31 +132,42 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const recordByKey = new Map(details?.records.map(record => [record.key, record]));
   const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
   const topicTarget = context?.kind === "category" && context.fields.role === "direction" ? context : null;
+  const unclassifiedEntry = unclassifiedContext || Boolean(context && isUnclassifiedRoot(context));
   const internalIds = new Set(details?.records.map(record => record.id));
   const effectiveRoots: WireRoot[] | undefined = selectedRoots.length ? selectedRoots.map(local => ({local})) : details?.manifest.roots;
   const externalRoots = effectiveRoots?.flatMap(root => "id" in root && !internalIds.has(root.id) ? [root.id] : []) ?? [];
   const type = details?.manifest.package_type;
   const sourceTask = Boolean(details?.manifest.source.task_id);
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
+  const returning = sourceTask && !portable;
   const parentRole = details && mountRole(details, effectiveRoots);
   const topicScope = parentRole === "direction";
   const candidates = tree.filter(({record}) => record.kind === "category" && record.fields.role === parentRole);
   const paths = useMemo(() => treePathLabels(tree), [tree]);
-  const defaultParent = candidates.find(({record}) => record.id === context?.id)?.record.id ?? "";
+  const canUseUnclassified = Boolean(details?.only_create && parentRole && !topicTarget && !returning);
+  const contextParent = details?.only_create && context?.kind === "topic" && topicScope
+    ? context.scope_id : context?.id;
+  const defaultParent = canUseUnclassified && unclassifiedEntry
+    ? UNCLASSIFIED_PARENT : candidates.find(({record}) => record.id === contextParent)?.record.id ?? "";
   const canMountAtRoot = parentRole === "branch" && !externalRoots.length;
   const parent = chosenParent !== null && (chosenParent === "" ||
-    (chosenParent === "root" && canMountAtRoot) || candidates.some(({record}) => record.id === chosenParent))
+    (chosenParent === "root" && canMountAtRoot) || (chosenParent === UNCLASSIFIED_PARENT && canUseUnclassified)
+    || candidates.some(({record}) => record.id === chosenParent))
     ? chosenParent : defaultParent;
   const mountAtRoot = parent === "root";
+  const mountUnclassified = parent === UNCLASSIFIED_PARENT;
+  const unclassifiedBlocked = unclassifiedEntry && Boolean(details) && (returning || parentRole === null);
   const parentTerm = parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
   const matchingParents = candidates.filter(({record}) => record.id === parent ||
     (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(parentTerm));
   const hasParentMatch = !parentTerm || candidates.some(({record}) =>
     (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(parentTerm));
-  const returning = sourceTask && !portable;
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
   const scopePaths = useMemo(() => details ? selectablePaths(details.records) : [], [details]);
-  const eligibleScopePaths = scopePaths.filter(({record}) => topicTarget ? record.kind === "topic" : record.role === "direction");
+  const selectTopics = Boolean(topicTarget) || type === "selection" && topicScope;
+  const selectMixed = type === "selection" && parentRole === null;
+  const eligibleScopePaths = scopePaths.filter(({record}) => selectMixed ||
+    (selectTopics ? record.kind === "topic" : record.role === "direction"));
   const scopeTerm = scopeQuery.trim().normalize("NFKC").toLocaleLowerCase();
   const scopeMatches = eligibleScopePaths.filter(({path}) => path.normalize("NFKC").toLocaleLowerCase().includes(scopeTerm));
   const scopeLastPage = Math.max(0, Math.ceil(scopeMatches.length / 40) - 1);
@@ -240,6 +252,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       if (topicTarget && !result.supports_topic_import) {
         setFailure("此入口接收以具体选题为根的新增包。请用右上角「导入」处理目录、方向或快照。"); return;
       }
+      if (unclassifiedEntry && !result.only_create) {
+        setFailure("未分类入口只接收纯新增的分类、方向或选题；更新、快照请从右上角「导入」处理。"); return;
+      }
       setDetails(result);
       if (result.manifest.source.task_id) {
         try { setTask(await request<ResearchTask>(token, "task get", {id: result.manifest.source.task_id})); }
@@ -255,7 +270,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   }
 
   async function runImport(write: boolean) {
-    if (!source || !details || busy || submitting.current) return;
+    if (!source || !details || busy || submitting.current || unclassifiedBlocked) return;
     if (write && renamesNeedReview && !returning) {
       setFailure("请先重新查看差异，确认已填写的另建名称。"); return;
     }
@@ -272,7 +287,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     try {
       await withImportJob(async job => {
         const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
-        if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
+        if (mountUnclassified) for (const root of externalRoots) delete links[root];
+        else if (!returning && parent && !mountAtRoot) for (const root of externalRoots) if (!links[root]) links[root] = parent;
         const options = {
           ticket: source.ticket,
           expected_package_fingerprint: details.fingerprint,
@@ -281,7 +297,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             ? snapshotRevision : null,
           intent: portable ? "portable-create" : null,
           topics_only: Boolean(topicTarget),
-          target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || externalRoots.length > 0 ? null : parent || null),
+          target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || mountUnclassified || externalRoots.length > 0 ? null : parent || null),
+          unclassified_kind: !returning && mountUnclassified ? (topicScope ? "topic" : "category") : null,
           mount_at_root: !returning && mountAtRoot,
           external_map: links,
           selected_roots: selectedRoots.length ? selectedRoots : null,
@@ -490,7 +507,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const allowedParent = !topicTarget && parentRole !== null && !returning;
   return <Modal title={topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
     {topicTarget ? <p className="quiet-note path-hint">目标方向 · {paths.get(topicTarget.id) ?? label(topicTarget)}</p>
-      : context?.kind === "topic" ? <p className="quiet-note">当前选题 · {label(context)}。更新目标按包内记录匹配。</p>
+      : unclassifiedContext && !details ? <p className="quiet-note">默认位置 · 未分类</p>
+      : context?.kind === "topic" ? <p className="quiet-note">当前选题 · {paths.get(context.id) ?? label(context)}。新增选题默认挂到其主方向，更新目标按包内记录匹配。</p>
       : context && !details && <p className="quiet-note">{context.kind === "category" ? "默认上级分类" : "当前板块"} · {label(context)}</p>}
     <div className="import-files">
       <Button icon={FileArchive} onClick={() => void choose(false)} disabled={!!busy}>选择 JSON 或 ZIP</Button>
@@ -510,6 +528,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             setPortable(event.target.checked); clearSnapshotReview(); setReferenceChoices({}); setReferenceConflicts([]);
           }}/> 作为普通新增包导入</label>
         )}
+        {unclassifiedBlocked && <p className="inline-alert">{returning
+          ? "原任务回写使用任务目标。要导入未分类，请选择「作为普通新增包导入」。"
+          : "请选择同类型的方向或选题作为导入范围；其他数据请从右上角导入。"}</p>}
         {returning && <div className="output-result">
           <strong>原任务 {details.manifest.source.task_id}</strong>
           <p>来源工作区 {details.manifest.source_workspace_id ?? "未声明"}</p>
@@ -528,9 +549,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         }}>
           <option value="">{topicScope ? "依据包内容或显式映射" : "保留包内层级，根记录可直接挂在工作区"}</option>
           {canMountAtRoot&&<option value="root">把选中根记录挂到工作区根目录</option>}
+          {canUseUnclassified&&<option value={UNCLASSIFIED_PARENT}>未分类</option>}
           {matchingParents.map(({record}) => <option key={record.id} value={record.id}>{paths.get(record.id) ?? label(record)}</option>)}
         </select></label>}
-        {allowedParent && parent && parent !== "root" && <p className="quiet-note path-hint">所选位置 · {paths.get(parent) ?? parent}</p>}
+        {allowedParent && parent && parent !== "root" && <p className="quiet-note path-hint">所选位置 · {mountUnclassified?"未分类":paths.get(parent) ?? parent}</p>}
         {missing && !returning && <div className="output-result">
           <h4>映射包外引用</h4><p className="muted">来源 ID {missing}</p>
           <label>查找本地对象<input type="search" value={externalQuery} onChange={event=>{
@@ -561,8 +583,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
           }}/></label>
         </div>}
         {(topicTarget || type === "field" || type === "selection") && eligibleScopePaths.length > 0 &&
-          <details><summary>{topicTarget ? "选择部分选题" : "选择部分方向"}{selectedRoots.length ? " · 已选 " + selectedRoots.length + " 项" : ""}</summary>
-          <label>{topicTarget ? "搜索选题" : "搜索方向或分类路径"}<input type="search" value={scopeQuery} onChange={event => {
+          <details><summary>{selectMixed ? "选择部分方向或选题" : selectTopics ? "选择部分选题" : "选择部分方向"}{selectedRoots.length ? " · 已选 " + selectedRoots.length + " 项" : ""}</summary>
+          <label>{selectMixed ? "搜索方向或选题" : selectTopics ? "搜索选题" : "搜索方向或分类路径"}<input type="search" value={scopeQuery} onChange={event => {
             setScopeQuery(event.target.value); setScopePage(0);
           }}/></label>
           <p className="muted">{selectedRoots.length ? "将导入已选的 " + selectedRoots.length + " 项及其依赖。" : "未勾选时按包内原范围导入。"}</p>
@@ -716,9 +738,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
       {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>撤销导入</Button>}
       {details && !summary && !returning && !topicTarget && <Button onClick={() => void runImport(false)}
-        disabled={!!busy || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>查看差异</Button>}
+        disabled={!!busy || unclassifiedBlocked || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>查看差异</Button>}
       {details && !summary && <Button icon={Check} variant="primary" onClick={() => void runImport(true)}
-        disabled={!!busy || (!returning && renamesNeedReview) || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>
+        disabled={!!busy || unclassifiedBlocked || (!returning && renamesNeedReview) || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>
         {returning ? "回写结果" : "导入"}
       </Button>}
     </div>

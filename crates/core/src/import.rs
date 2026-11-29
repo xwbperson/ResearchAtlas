@@ -71,6 +71,8 @@ pub struct ImportRequest {
     pub intent: Option<ImportIntent>,
     #[serde(default)]
     pub target_parent_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclassified_kind: Option<Kind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub topics_only: bool,
     #[serde(default)]
@@ -322,6 +324,10 @@ impl Workspace {
             let (report, changed) = execute_import(
                 self, db, files, operation, &graph, &request, intent, identity, None, observer,
             )?;
+            let target_parent_id = match request.unclassified_kind {
+                Some(kind) => crate::organize::existing_unclassified_destination(db, kind)?,
+                None => request.target_parent_id,
+            };
             // After this checkpoint the journal may publish files and commit the database.
             progress(observer, "committing", 0, 0)?;
             Ok((
@@ -330,7 +336,8 @@ impl Workspace {
                     "package_id": package.manifest.package_id,
                     "package_title": package.manifest.title,
                     "source_name": request.path.file_name().and_then(|name| name.to_str()),
-                    "target_parent_id": request.target_parent_id,
+                    "target_parent_id": target_parent_id,
+                    "unclassified_kind": request.unclassified_kind,
                     "mounted_at_root": request.mount_at_root,
                     "report": report,
                 }),
@@ -790,6 +797,7 @@ struct Importer<'a, 'b> {
     instantiate: Vec<Uuid>,
     current: Vec<(Uuid, Option<WireRef>)>,
     root_indices: HashSet<usize>,
+    external_roots: HashSet<Uuid>,
     inferred: Vec<(Uuid, Kind, Uuid)>,
     review_key: Option<String>,
     review_topic_papers: HashSet<usize>,
@@ -809,6 +817,79 @@ fn execute_import(
     observer: Option<&ImportObserver<'_>>,
 ) -> Result<(ImportReport, bool)> {
     let package = graph.package;
+    let mut editor = Editor::new(
+        workspace,
+        db,
+        files,
+        operation,
+        if package.manifest.source.kind == "ai" || intent == ImportIntent::TaskReturn {
+            "ai"
+        } else {
+            "import"
+        },
+    );
+    let unclassified_kind = request.unclassified_kind;
+    let resolved_request = if let Some(kind) = unclassified_kind {
+        if !matches!(kind, Kind::Category | Kind::Topic)
+            || intent != ImportIntent::PortableCreate
+            || request.target_parent_id.is_some()
+            || request.mount_at_root
+            || (request.topics_only && kind != Kind::Topic)
+        {
+            return Err(Error::new(
+                "INVALID_IMPORT_OPTIONS",
+                "未分类仅接收纯新增分类、方向或选题，不能同时指定其他挂载位置",
+            ));
+        }
+        // A preview and its eventual commit must describe the same new destination IDs.
+        // The plan is tied to this workspace revision and package, so any intervening
+        // change invalidates the preview before the IDs can be reused.
+        let revision_bytes = revision(db)?.to_le_bytes();
+        let root_id = derived_uuid(&[
+            b"unclassified-import-root",
+            workspace_id.as_bytes(),
+            package.manifest.package_id.as_bytes(),
+            &revision_bytes,
+        ]);
+        let direction_id = derived_uuid(&[
+            b"unclassified-import-direction",
+            workspace_id.as_bytes(),
+            package.manifest.package_id.as_bytes(),
+            &revision_bytes,
+        ]);
+        let target = crate::organize::unclassified_destination_with_ids(
+            &mut editor,
+            kind,
+            root_id,
+            direction_id,
+        )?;
+        let mut resolved = request.clone();
+        resolved.unclassified_kind = None;
+        resolved.target_parent_id = Some(target);
+        if request.selected_roots.is_none() {
+            for root in &package.manifest.roots {
+                if let WireRef::Id { id } = root
+                    && graph.internal(root, None)?.is_none()
+                {
+                    if resolved
+                        .external_map
+                        .get(id)
+                        .is_some_and(|mapped| *mapped != target)
+                    {
+                        return Err(Error::new(
+                            "INVALID_IMPORT_OPTIONS",
+                            "未分类目标与包外根对象的映射冲突",
+                        ));
+                    }
+                    resolved.external_map.insert(*id, target);
+                }
+            }
+        }
+        Some(resolved)
+    } else {
+        None
+    };
+    let request = resolved_request.as_ref().unwrap_or(request);
     if request.topics_only {
         verify_topic_import(db, graph, request, intent)?;
     } else if !package.only_create()
@@ -895,6 +976,9 @@ fn execute_import(
         params![package.manifest.package_id.to_string(), package.fingerprint, operation.to_string()],
     )?;
     let (mut order, mut root_indices, mut roots) = graph.selected(request)?;
+    if let Some(kind) = unclassified_kind {
+        validate_unclassified_roots(graph, &order, &roots, kind)?;
+    }
     let read_only_reuse = task.is_some();
     if let Some(task) = &task
         && !task.permits_reference_attachments()
@@ -1034,6 +1118,14 @@ fn execute_import(
         &effective_request
     };
     let selected: HashSet<_> = order.iter().copied().collect();
+    let mut external_roots = HashSet::new();
+    for root in &roots {
+        if let WireRef::Id { id } = root
+            && graph.internal(root, None)?.is_none()
+        {
+            external_roots.insert(*id);
+        }
+    }
     if let Some(task) = &task {
         if request.selected_roots.is_none() {
             if let Some((_, unexpected)) =
@@ -1050,17 +1142,7 @@ fn execute_import(
     }
     let modified_mappings = modified_import_mappings(db, package.manifest.package_id)?;
     let mut importer = Importer {
-        editor: Editor::new(
-            workspace,
-            db,
-            files,
-            operation,
-            if package.manifest.source.kind == "ai" || intent == ImportIntent::TaskReturn {
-                "ai"
-            } else {
-                "import"
-            },
-        ),
+        editor,
         graph,
         request,
         intent,
@@ -1080,6 +1162,7 @@ fn execute_import(
         instantiate: Vec::new(),
         current: Vec::new(),
         root_indices,
+        external_roots,
         inferred: Vec::new(),
         review_key: review_key.map(str::to_owned),
         review_topic_papers,
@@ -1241,6 +1324,65 @@ fn execute_import(
         )?;
     }
     Ok((importer.report, changed))
+}
+
+fn validate_unclassified_roots(
+    graph: &Graph<'_>,
+    order: &[usize],
+    roots: &[WireRef],
+    kind: Kind,
+) -> Result<()> {
+    let expected = if kind == Kind::Topic {
+        "topic"
+    } else {
+        "category"
+    };
+    let selected: HashSet<_> = order.iter().copied().collect();
+    let mut by_owner: HashMap<WireRef, (usize, bool)> = HashMap::new();
+    for &index in order {
+        let row = &graph.package.records[index];
+        if matches!(row.kind.as_str(), "category" | "topic")
+            && let Some(owner) = owner_ref(row)?
+        {
+            let counts = by_owner.entry(graph.key_for(&owner)?).or_default();
+            if row.kind == expected {
+                counts.0 += 1;
+            } else {
+                counts.1 = true;
+            }
+        }
+    }
+    let mut found = false;
+    for root in roots {
+        if let Some(index) = graph.internal(root, None)? {
+            if !selected.contains(&index) {
+                continue;
+            }
+            if graph.package.records[index].kind != expected {
+                return Err(Error::new(
+                    "INVALID_TARGET",
+                    "未分类不能同时接收不同类型的根对象",
+                ));
+            }
+            found = true;
+        } else {
+            let (count, wrong_kind) = by_owner
+                .get(&graph.key_for(root)?)
+                .copied()
+                .unwrap_or_default();
+            if count == 0 || wrong_kind {
+                return Err(Error::new(
+                    "INVALID_TARGET",
+                    "未分类目标需要分类、方向或具体选题根对象",
+                ));
+            }
+            found = true;
+        }
+    }
+    if !found {
+        return Err(Error::new("INVALID_TARGET", "没有选中可放入未分类的对象"));
+    }
+    Ok(())
 }
 
 fn verify_topic_import(
@@ -2147,6 +2289,25 @@ impl Importer<'_, '_> {
                     "已经导入的对象与新的挂载位置不同",
                 )
                 .with_details(json!({"record_key": raw.record_key, "target_id": id})));
+            }
+        }
+        let source_parent = match raw.kind.as_str() {
+            "category" => raw.reference("parent")?,
+            "topic" => raw.reference("direction")?,
+            _ => None,
+        };
+        if let Some(WireRef::Id { id: source_id }) = source_parent
+            && self.external_roots.contains(&source_id)
+        {
+            let target = self.resolve(&WireRef::Id { id: source_id }, None)?.id;
+            if item.scope_id != Some(target) {
+                return Err(Error::new(
+                    "IMPORT_MAPPING_CONFLICT",
+                    "已经导入的对象与包外根对象的新映射位置不同",
+                )
+                .with_details(
+                    json!({"record_key":raw.record_key,"target_id":id,"requested_parent":target}),
+                ));
             }
         }
         Ok(())
