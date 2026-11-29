@@ -18,6 +18,11 @@ export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
 
 const LOGICAL_URL=/^(attachment|ref):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
+function sameDraft(left: Draft | null, right: Draft | null) {
+  return left === right || Boolean(left && right && left.id === right.id && left.body === right.body &&
+    left.base_revision === right.base_revision && left.base_hash === right.base_hash && left.saved_at === right.saved_at);
+}
+
 export function MarkdownView({ text, token, onChanged }: { text: string; token: string; onChanged:()=>void }) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
@@ -105,6 +110,7 @@ export function Editor({ token, item, guard, onSaved }: {
   const [draftStored, setDraftStored] = useState(false);
   const [conflict, setConflict] = useState<Markdown | null>(null);
   const [saving, setSaving] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const [properties, setProperties] = useState(false);
   const [history, setHistory] = useState(false);
   const [fileBusy, setFileBusy] = useState(false);
@@ -113,6 +119,9 @@ export function Editor({ token, item, guard, onSaved }: {
   const latestText = useRef("");
   const rescuedText = useRef<string | null>(null);
   const savedPromise = useRef<Promise<boolean> | null>(null);
+  const knownDraft = useRef<Draft | null>(null);
+  const draftWrites = useRef(new Set<Promise<Draft>>());
+  const discardingRef = useRef(false);
   const generation = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
@@ -130,6 +139,15 @@ export function Editor({ token, item, guard, onSaved }: {
     setText(value);
   }, []);
 
+  const storeDraft = useCallback((draft: Draft) => {
+    const writing = request<Draft>(token, "section draft-save", { ...draft });
+    draftWrites.current.add(writing);
+    void writing.then(saved => { knownDraft.current = saved; }, () => {}).finally(() => {
+      draftWrites.current.delete(writing);
+    });
+    return writing;
+  }, [token]);
+
   const load = useCallback(async () => {
     const run = ++generation.current;
     setFailure("");
@@ -137,6 +155,7 @@ export function Editor({ token, item, guard, onSaved }: {
     const data = await request<Markdown>(token, group + " get", { id });
     const draft = await request<Draft | null>(token, "section draft-load", { id });
     if (run !== generation.current || !active.current) return;
+    knownDraft.current = draft;
     setLoaded(data);
     setDraftText(draft?.body ?? data.body ?? "");
     setDraftStored(Boolean(draft));
@@ -157,6 +176,7 @@ export function Editor({ token, item, guard, onSaved }: {
   }, [load]);
 
   const save = useCallback((explicit = false): Promise<boolean> => {
+    if (discardingRef.current) return Promise.resolve(false);
     if (!loaded || !canEdit) return Promise.resolve(!dirty);
     if (savedPromise.current) return savedPromise.current;
     if (!dirty) return Promise.resolve(true);
@@ -169,6 +189,8 @@ export function Editor({ token, item, guard, onSaved }: {
     setSaving(true);
     const run = (async () => {
       try {
+        await Promise.allSettled([...draftWrites.current]);
+        const savedDraft = knownDraft.current;
         const result = await request<BatchResult>(token, group + " set-content", {
           id,
           expect_revision: loaded.record.revision,
@@ -185,7 +207,17 @@ export function Editor({ token, item, guard, onSaved }: {
           setDraftStored(false);
           onSaved();
         }
-        await request(token, "section draft-clear", { id, body }).catch(() => {});
+        if (savedDraft) {
+          try {
+            const cleared = await request<boolean>(token, "section draft-clear", { id, expected_draft: savedDraft });
+            if (cleared && knownDraft.current === savedDraft) knownDraft.current = null;
+            if (!cleared && await request<Draft | null>(token, "section draft-load", { id }) && active.current) {
+              setNote("正文已保存；另有草稿未自动清除，请重新打开后处理");
+            }
+          } catch {
+            if (active.current) setNote("正文已保存，但旧草稿未能清除，请重新打开后处理");
+          }
+        }
         return latestText.current === body;
       } catch (error) {
         if (!active.current) return false;
@@ -193,7 +225,7 @@ export function Editor({ token, item, guard, onSaved }: {
         const draftBody = latestText.current;
         let persisted = false;
         try {
-          await request<Draft>(token, "section draft-save", {
+          await storeDraft({
             id, body: draftBody, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
           });
           persisted = true;
@@ -217,7 +249,7 @@ export function Editor({ token, item, guard, onSaved }: {
     })();
     savedPromise.current = run;
     return run;
-  }, [canEdit, conflict, dirty, group, id, loaded, onSaved, token]);
+  }, [canEdit, conflict, dirty, group, id, loaded, onSaved, storeDraft, token]);
 
   useEffect(() => {
     if (!preferences.autoSave || !dirty || failure || !canEdit) return;
@@ -227,6 +259,8 @@ export function Editor({ token, item, guard, onSaved }: {
 
   useEffect(() => {
     const prevent = async () => {
+      if (discardingRef.current) return false;
+      if (savedPromise.current) return savedPromise.current;
       if (!dirty || rescuedText.current === latestText.current) return true;
       if (await save(true)) return true;
       input.current?.focus();
@@ -246,10 +280,10 @@ export function Editor({ token, item, guard, onSaved }: {
       }
     }
     function checkDisk() {
-      if (saving || !loaded) return;
+      if (saving || discardingRef.current || !loaded) return;
       const run = ++check;
       void request<Markdown>(token, group + " get", { id }).then(current => {
-        if (!subscribed || check!==run || !active.current || savedPromise.current ||
+        if (!subscribed || check!==run || !active.current || savedPromise.current || discardingRef.current ||
           current.record.revision<loaded.record.revision) return;
         if (current.actual_hash===loaded.actual_hash && current.state===loaded.state) {
           if (current.record.revision>loaded.record.revision) setLoaded(current);
@@ -259,14 +293,14 @@ export function Editor({ token, item, guard, onSaved }: {
           const draftBody = latestText.current;
           setConflict(current);
           setFailure("编辑期间检测到磁盘正文变化。");
-          void request<Draft>(token,"section draft-save",{
+          void storeDraft({
             id,body:draftBody,base_revision:loaded.record.revision,base_hash:loaded.record.body_hash,
-          }).then(()=>{if(active.current){
+          }).then(()=>{if(active.current && !discardingRef.current){
             const stored = latestText.current === draftBody;
             setDraftStored(stored);
             setNote(stored ? "草稿已保存在工作区" : "仅在内存，尚未持久化");
           }})
-            .catch(()=>{if(active.current)setNote("仅在内存，尚未持久化");});
+            .catch(()=>{if(active.current && !discardingRef.current)setNote("仅在内存，尚未持久化");});
           return;
         }
         setLoaded(current);
@@ -287,7 +321,7 @@ export function Editor({ token, item, guard, onSaved }: {
       window.removeEventListener("keydown", saveShortcut);
       window.removeEventListener("focus", checkDisk);
     };
-  }, [conflict, group, id, item.revision, loaded, save, saving, setDraftText, token]);
+  }, [conflict, group, id, item.revision, loaded, save, saving, setDraftText, storeDraft, token]);
 
   async function rescue(copy: boolean) {
     const body = latestText.current;
@@ -303,13 +337,44 @@ export function Editor({ token, item, guard, onSaved }: {
   }
 
   async function discardChanges() {
+    if (discardingRef.current || savedPromise.current || fileBusy) return;
     if (!window.confirm("放弃当前草稿并重新读取磁盘正文？")) return;
+    const discardedBody = latestText.current;
+    discardingRef.current = true;
+    setDiscarding(true);
+    setFindOpen(false);
     try {
-      await request(token, "section draft-clear", { id, body: latestText.current });
+      await Promise.allSettled([...draftWrites.current]);
+      const draft = await request<Draft | null>(token, "section draft-load", { id });
+      if (!sameDraft(draft, knownDraft.current)) throw new Error("工作区草稿已被其他操作更改，当前编辑内容已保留，请重新打开后处理。");
+      const disk = await request<Markdown>(token, group + " get", { id });
+      if (disk.body === null) throw new Error("磁盘正文不可读取，当前草稿已保留。");
+      if (draft) {
+        const cleared = await request<boolean>(token, "section draft-clear", { id, expected_draft: draft });
+        if (!cleared) throw new Error("工作区草稿刚刚发生变化，当前编辑内容已保留，请重新打开后处理。");
+        knownDraft.current = null;
+      }
+      if (active.current) {
+        setDraftStored(false);
+        setNote("编辑内容仍在内存，可以复制或另存草稿");
+      }
+      const data = await request<Markdown>(token, group + " get", { id });
+      if (data.body === null) throw new Error("磁盘正文不可读取，当前编辑内容已保留。");
+      const newerDraft = await request<Draft | null>(token, "section draft-load", { id });
+      if (newerDraft) throw new Error("工作区出现了新草稿，当前编辑内容已保留，请重新打开后处理。");
+      if (!active.current) return;
+      if (latestText.current !== discardedBody) throw new Error("编辑内容已改变，新内容已保留。");
+      setLoaded(data);
+      setDraftText(data.body ?? "");
+      setDraftStored(false);
       setConflict(null);
-      await load();
+      setFailure("");
+      setNote("已放弃草稿并读取磁盘正文");
     } catch (error) {
-      setFailure(errorText(error));
+      if (active.current) setFailure(errorText(error));
+    } finally {
+      discardingRef.current = false;
+      if (active.current) setDiscarding(false);
     }
   }
 
@@ -335,7 +400,7 @@ export function Editor({ token, item, guard, onSaved }: {
   }
 
   function openFindReplace() {
-    if (!canEdit) return;
+    if (!canEdit || discardingRef.current) return;
     if (currentMode === "read") setMode("edit");
     setFindOpen(true);
     searchField.current?.focus();
@@ -347,7 +412,7 @@ export function Editor({ token, item, guard, onSaved }: {
   }
 
   function findShortcut(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || discardingRef.current) return;
     if (event.key === "Escape" && findOpen) {
       event.preventDefault();
       closeFindReplace();
@@ -373,35 +438,35 @@ export function Editor({ token, item, guard, onSaved }: {
       </div>
       <div className="segmented" aria-label="正文视图">
         {([["read", "阅读", FileText], ["edit", "编辑", FilePenLine], ["split", "分栏", Columns2]] as const)
-          .map(([value, title, Icon]) => <button type="button" key={value} aria-pressed={currentMode === value} disabled={!canEdit && value !== "read"}
+          .map(([value, title, Icon]) => <button type="button" key={value} aria-pressed={currentMode === value} disabled={discarding || (!canEdit && value !== "read")}
             onClick={() => {if (value === "read") setFindOpen(false); setMode(value);}} title={title}><Icon size={15}/>{title}</button>)}
       </div>
     </div>
     {(group !== "prompt" || canEdit) && <div className="editor-tools">
       {group === "section" && <>
-        <Button icon={Settings2} disabled={!canEdit || saving} onClick={() => { void (async () => {
+        <Button icon={Settings2} disabled={!canEdit || saving || discarding} onClick={() => { void (async () => {
           if (!dirty || await save(true)) setProperties(true);
         })(); }}>板块属性</Button>
-        <Button icon={FileUp} disabled={!canEdit || fileBusy || saving} onClick={() => void importBody()}>导入 Markdown</Button>
-        <Button icon={FileDown} disabled={!bodyAvailable || fileBusy || saving} onClick={() => void exportBody()}>导出板块</Button>
+        <Button icon={FileUp} disabled={!canEdit || fileBusy || saving || discarding} onClick={() => void importBody()}>导入 Markdown</Button>
+        <Button icon={FileDown} disabled={!bodyAvailable || fileBusy || saving || discarding} onClick={() => void exportBody()}>导出板块</Button>
       </>}
-      {group !== "prompt" && <Button icon={History} disabled={saving || fileBusy} onClick={() => { void (async () => {
+      {group !== "prompt" && <Button icon={History} disabled={saving || fileBusy || discarding} onClick={() => { void (async () => {
         if (!dirty || await save(true)) setHistory(true);
       })(); }}>历史记录</Button>}
-      {canEdit && <Button icon={Search} aria-expanded={findOpen} onClick={openFindReplace}>查找替换</Button>}
+      {canEdit && <Button icon={Search} disabled={discarding} aria-expanded={findOpen} onClick={openFindReplace}>查找替换</Button>}
     </div>}
     {failure && <div className="inline-alert" role="alert">
       <div><strong>{failure}</strong>{note && <p>{note}</p>}</div>
       {dirty && <div className="inline-actions">
-        <Button icon={Clipboard} onClick={() => void rescue(true)}>复制全文</Button>
-        <Button icon={FileDown} onClick={() => void rescue(false)}>另存草稿</Button>
-        <Button icon={Undo2} onClick={() => void discardChanges()}>放弃草稿</Button>
+        <Button icon={Clipboard} disabled={discarding} onClick={() => void rescue(true)}>复制全文</Button>
+        <Button icon={FileDown} disabled={discarding} onClick={() => void rescue(false)}>另存草稿</Button>
+        <Button icon={Undo2} disabled={discarding || saving || fileBusy} onClick={() => void discardChanges()}>放弃草稿</Button>
       </div>}
     </div>}
     {conflict && <section className="version-conflict">
       <h3>磁盘版本</h3>
       <pre>{conflict.body ?? "磁盘正文不可读取"}</pre>
-      <Button disabled={conflict.state !== "available"} onClick={() => {
+      <Button disabled={discarding || conflict.state !== "available"} onClick={() => {
         setLoaded(conflict); setConflict(null); setFailure("");
         setNote("已采用磁盘基线，当前编辑区仍保留草稿");
       }}>保留编辑区内容并采用磁盘基线</Button>
@@ -411,7 +476,7 @@ export function Editor({ token, item, guard, onSaved }: {
     </div>}
     {findOpen && currentMode !== "read" && <MarkdownFindReplace text={text} editor={input} searchField={searchField} onClose={closeFindReplace}/>}
     <div className={"writing-area view-" + currentMode}>
-      {currentMode !== "read" && <textarea ref={input} className="markdown-input" aria-label="Markdown 正文" value={text}
+      {currentMode !== "read" && <textarea ref={input} className="markdown-input" aria-label="Markdown 正文" value={text} disabled={discarding}
         spellCheck={false} wrap={preferences.wrapMarkdown ? "soft" : "off"} onChange={event => {
           setDraftText(event.target.value);
           setDraftStored(false);
@@ -421,10 +486,10 @@ export function Editor({ token, item, guard, onSaved }: {
     </div>
     <footer className="editor-footer">
       <Status state={failure ? "warning" : dirty ? "pending" : ""}>
-        {saving ? "正在保存" : failure ? (draftStored ? "草稿已落盘" : note || "保存失败") : dirty ? "有未保存的改动" : note || "已读取正文"}
+        {discarding ? "正在放弃草稿" : saving ? "正在保存" : failure ? (draftStored ? "草稿已落盘" : note || "保存失败") : dirty ? "有未保存的改动" : note || "已读取正文"}
       </Status>
       <span className="muted">{text.length.toLocaleString()} 字符</span>
-      <Button icon={Save} variant="primary" disabled={!dirty || !canEdit || saving}
+      <Button icon={Save} variant="primary" disabled={!dirty || !canEdit || saving || discarding}
         onClick={() => void save(true)}>保存</Button>
     </footer>
     {properties && <SectionProperties token={token} record={loaded.record} onClose={() => setProperties(false)}

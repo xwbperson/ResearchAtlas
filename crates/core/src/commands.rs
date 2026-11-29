@@ -101,6 +101,13 @@ fn dispatch_inner(
         ("section", "draft-save") => Ok(json!(workspace.save_draft(decode(payload)?)?)),
         ("section", "draft-clear") => {
             let id = id(&payload, "id")?;
+            if let Some(expected) = payload.get("expected_draft") {
+                let expected: crate::Draft = decode(expected.clone())?;
+                if expected.id != id {
+                    return Err(Error::new("INVALID_INPUT", "草稿身份与对象不符"));
+                }
+                return Ok(json!(workspace.clear_draft_if_matches(&expected)?));
+            }
             let body = payload
                 .get("body")
                 .and_then(Value::as_str)

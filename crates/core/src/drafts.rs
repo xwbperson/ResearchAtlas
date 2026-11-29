@@ -82,6 +82,15 @@ impl Workspace {
         Ok(matches)
     }
 
+    pub fn clear_draft_if_matches(&self, expected: &Draft) -> Result<bool> {
+        let _lock = self.lock(true)?;
+        let matches = self.draft_unlocked(expected.id)?.as_ref() == Some(expected);
+        if matches {
+            fs::remove_file(self.draft_path(expected.id)?)?;
+        }
+        Ok(matches)
+    }
+
     fn draft_path(&self, id: Uuid) -> Result<PathBuf> {
         self.resolve(&format!(".workspace/drafts/{id}.json"))
     }

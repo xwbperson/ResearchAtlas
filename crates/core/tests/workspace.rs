@@ -4,6 +4,88 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn draft_clear_compares_the_complete_observed_version() {
+    use research_core::{Draft, Kind, RecordQuery, dispatch};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "草稿保护").unwrap();
+    let branch = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let topic = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"create", "id":branch, "kind":"category", "fields":{"title":"分类", "role":"branch"}},
+        {"action":"create", "id":direction, "kind":"category", "fields":{"title":"方向", "role":"direction", "parent_id":branch}},
+        {"action":"create", "id":topic, "kind":"topic", "fields":{"title":"选题", "direction_id":direction}}
+    ]})).unwrap();
+    let section = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let first = workspace
+        .save_draft(Draft {
+            id: section.id,
+            body: "之前保存的草稿".into(),
+            base_revision: section.revision,
+            base_hash: section.body_hash.clone(),
+            saved_at: String::new(),
+        })
+        .unwrap();
+
+    // The editor may now contain newer text; clearing the observed draft does not
+    // depend on that newer text being equal to the old on-disk draft.
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "section draft-clear",
+            json!({
+                "id": section.id, "expected_draft": first
+            })
+        )
+        .unwrap(),
+        json!(true)
+    );
+    assert_eq!(workspace.draft(section.id).unwrap(), None);
+
+    let observed = workspace.save_draft(first.clone()).unwrap();
+    let mut replacement = observed.clone();
+    replacement.base_revision += 1;
+    let replacement = workspace.save_draft(replacement).unwrap();
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "section draft-clear",
+            json!({
+                "id": section.id, "expected_draft": observed
+            })
+        )
+        .unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        workspace.draft(section.id).unwrap(),
+        Some(replacement.clone())
+    );
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "section draft-clear",
+            json!({
+                "id": Uuid::new_v4(), "expected_draft": replacement
+            })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_INPUT"
+    );
+    assert_eq!(workspace.draft(section.id).unwrap(), Some(replacement));
+}
+
+#[test]
 fn research_overview_counts_active_scope_and_reads_only_selected_scores_and_real_sections() {
     use research_core::{Kind, RecordQuery, dispatch};
     let temporary = tempfile::tempdir().unwrap();
