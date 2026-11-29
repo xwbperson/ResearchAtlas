@@ -268,6 +268,7 @@ fn dispatch_inner(
             workspace.read(|db, _| Ok(json!(crate::records::matching_reference(db, fields)?)))
         }
         ("reference", "catalogue") => workspace.reference_catalogue(decode(payload)?),
+        ("reference", "candidates") => workspace.reference_candidates(decode(payload)?),
         ("reference", "connections") => workspace.reference_connections(decode(payload)?),
         ("reference", "bibliography-preview" | "bibliography-import" | "bibliography-export") => {
             let path = payload

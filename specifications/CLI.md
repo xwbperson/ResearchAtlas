@@ -11,7 +11,7 @@
 | 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create |
 | 正文 | section list、section get、section set-content |
 | 搜索 | search query |
-| 文献和科研资源 | reference add、reference catalogue、reference connections、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
+| 文献和科研资源 | reference add、reference catalogue、reference candidates、reference connections、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
 | 评分 | evaluation add、evaluation history、evaluation detail、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
 | 调研提示词和任务 | prompt render、task preview、task create、task export、task list |
@@ -24,6 +24,8 @@
 `workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。方向概览还返回各直属选题的当前评分、维度原始值和各自直接关联的文献数量。默认排除归档子项。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 
 `category tree` 按层级顺序返回记录，父节点紧接其完整子树，同级按排序值和规范化名称排列。可用 JSON 中的 `root` 和 `depth` 限制范围，`include_archived: true` 纳入归档节点。
+
+`reference candidates` 接收 `fields`（至少包含题名，可包含 DOI、`identifiers`、URL、作者及年份），按标准标识、来源链接或题名与作者/年份查找可能重复的文献。响应提供匹配原因、候选记录、可选 `owner_id` 下已有的关联、`workspace_revision` 和分页 `next_cursor`；归档记录也会列出。候选仅供人工判断，不会自动修改书目。后续写入可用 `batch apply` 和该工作区修订共同检查并发变化。
 
 `relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。
 

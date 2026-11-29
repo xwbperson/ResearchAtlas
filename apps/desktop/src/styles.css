@@ -606,6 +606,9 @@ kbd {
 .material-picker-option input { width:auto; flex:none; }
 .material-picker-option > span { min-width:0; flex:1; overflow-wrap:anywhere; }
 .material-picker-option small { display:block; color:var(--muted); }
+.reference-candidates { max-height:min(38vh,340px); overflow:auto; }
+.reference-candidate span { white-space:normal; overflow-wrap:anywhere; }
+.reference-candidate small { display:block; color:var(--muted); }
 .maintenance-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .diagnostic-results { margin-top: 14px; }
 .diagnostic-row { display: flex; align-items: center; justify-content: space-between; gap: 8px;

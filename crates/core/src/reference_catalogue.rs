@@ -1,9 +1,10 @@
 use crate::queries::path_titles_with_archive;
-use crate::records::{normalize, require_record};
-use crate::{Error, Kind, Record, Result, Workspace};
-use rusqlite::params;
+use crate::records::{normalize, reference_keys, require_record, required_string};
+use crate::{Error, Fields, Kind, Record, Result, Workspace};
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 #[derive(Default, Deserialize)]
@@ -29,7 +30,102 @@ pub(crate) struct ConnectionsQuery {
     limit: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CandidateQuery {
+    fields: Fields,
+    owner_id: Option<Uuid>,
+    cursor: Option<Uuid>,
+    limit: Option<u32>,
+}
+
+fn normalized_authors(fields: &Fields) -> Vec<String> {
+    fields
+        .get("authors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(normalize)
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 impl Workspace {
+    pub(crate) fn reference_candidates(&self, query: CandidateQuery) -> Result<Value> {
+        crate::domain::validate_fields(Kind::Reference, &query.fields)?;
+        let title = normalize(required_string(&query.fields, "title")?);
+        let identifiers: BTreeSet<_> = reference_keys(&query.fields).into_iter().collect();
+        let authors = normalized_authors(&query.fields);
+        let year = query.fields.get("year").and_then(Value::as_i64);
+        let url = query
+            .fields
+            .get("url")
+            .and_then(Value::as_str)
+            .map(normalize)
+            .unwrap_or_default();
+        let search_title = if authors.is_empty() && year.is_none() {
+            ""
+        } else {
+            &title
+        };
+        let limit = query.limit.unwrap_or(25).clamp(1, 100) as usize;
+        self.read(|db, _| {
+            if let Some(owner_id) = query.owner_id {
+                let owner = require_record(db, owner_id)?;
+                if owner.deleted_at.is_some() || !matches!(owner.kind, Kind::Category | Kind::Topic | Kind::Section) {
+                    return Err(Error::new("INVALID_PARENT", "请选择可关联文献的活动对象"));
+                }
+            }
+            let revision: i64 = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
+            let mut statement = db.prepare(
+                "WITH possible(id) AS (
+                    SELECT record_id FROM reference_identifiers WHERE identifier IN (SELECT value FROM json_each(?1))
+                    UNION SELECT record_id FROM search_index WHERE ?2<>'' AND instr(metadata,?2)>0
+                    UNION SELECT record_id FROM search_index WHERE ?3<>'' AND instr(metadata,?3)>0
+                 )
+                 SELECT ref.id,ref.fields FROM possible JOIN records ref ON ref.id=possible.id
+                 WHERE ref.kind='reference' AND ref.deleted_at IS NULL AND (?4 IS NULL OR ref.id>?4)
+                 ORDER BY ref.id"
+            ).map_err(|error| match error.to_string().contains("no such table: search_index") {
+                true => Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引"),
+                false => error.into(),
+            })?;
+            let rows = statement.query_map(params![serde_json::to_string(&identifiers)?,search_title,url,
+                query.cursor.map(|id|id.to_string())], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
+            let mut items = Vec::new();
+            let mut last = None;
+            let mut has_more = false;
+            for row in rows {
+                let (id, raw) = row?;
+                let fields: Fields = serde_json::from_str(&raw)?;
+                let mut reasons = Vec::new();
+                if reference_keys(&fields).iter().any(|key| identifiers.contains(key)) { reasons.push("identifier"); }
+                if !url.is_empty() && fields.get("url").and_then(Value::as_str).is_some_and(|value| normalize(value)==url) {
+                    reasons.push("url");
+                }
+                if fields.get("title").and_then(Value::as_str).is_some_and(|value| normalize(value)==title) {
+                    if !authors.is_empty() && normalized_authors(&fields)==authors { reasons.push("title_author"); }
+                    if year.is_some() && fields.get("year").and_then(Value::as_i64)==year { reasons.push("title_year"); }
+                }
+                if reasons.is_empty() { continue; }
+                if items.len()==limit { has_more=true; break; }
+                let record = read_record(db, &id)?;
+                let link = if let Some(owner) = query.owner_id {
+                    let linked: Option<String> = db.query_row(
+                        "SELECT id FROM records WHERE kind='relation' AND deleted_at IS NULL AND scope_id=?1
+                         AND json_extract(fields,'$.relation_type')='reference_link' AND json_extract(fields,'$.to_id')=?2 LIMIT 1",
+                        params![owner.to_string(),id], |row|row.get(0),
+                    ).optional()?;
+                    linked.map(|id| read_record(db,&id)).transpose()?
+                } else { None };
+                last=Some(record.id);
+                items.push(json!({"record":record,"reasons":reasons,"link":link}));
+            }
+            Ok(json!({"items":items,"next_cursor":if has_more {last} else {None},"workspace_revision":revision}))
+        })
+    }
+
     pub(crate) fn reference_catalogue(&self, query: CatalogueQuery) -> Result<Value> {
         self.read(|db, _| {
             let text = normalize(&query.query);

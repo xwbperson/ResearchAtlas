@@ -4,6 +4,95 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn reference_candidates_include_identifier_and_title_matches_without_silent_duplicates() {
+    use research_core::dispatch;
+    use serde_json::Value;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "新建文献查重").unwrap();
+    let [direction, first, second, weak, unrelated, relation] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"create", "id":direction, "kind":"category", "fields":{"title":"方向", "role":"direction"}},
+        {"action":"create", "id":first, "kind":"reference", "fields":{"title":"共享论文", "type":"article", "doi":"10.1234/example", "authors":["研究者 A"], "year":2025}},
+        {"action":"create", "id":second, "kind":"reference", "fields":{"title":"另一版本", "type":"preprint", "doi":"doi:10.1234/example"}},
+        {"action":"create", "id":weak, "kind":"reference", "fields":{"title":"共享论文", "type":"article", "authors":["研究者 A"], "year":2025}},
+        {"action":"create", "id":unrelated, "kind":"reference", "fields":{"title":"共享论文", "type":"article", "authors":["其他作者"], "year":2023}},
+        {"action":"create", "id":relation, "kind":"relation", "fields":{"from_id":direction, "from_type":"category", "to_id":first, "to_type":"reference", "relation_type":"reference_link"}}
+    ]})).unwrap();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"archive", "id":second, "expect_revision":workspace.record(second).unwrap().revision, "archived":true},
+        {"action":"archive", "id":relation, "expect_revision":workspace.record(relation).unwrap().revision, "archived":true}
+    ]})).unwrap();
+
+    let fields = json!({"title":"共享论文", "type":"article", "doi":"https://doi.org/10.1234/EXAMPLE", "authors":["研究者 A"], "year":2025});
+    let mut cursor = Value::Null;
+    let mut rows = Vec::new();
+    let mut revision = None;
+    loop {
+        let page = dispatch(
+            &workspace,
+            "reference candidates",
+            json!({"fields":fields,"owner_id":direction,"cursor":cursor,"limit":1}),
+        )
+        .unwrap();
+        let current = page["workspace_revision"].as_i64().unwrap();
+        assert!(revision.is_none_or(|value| value == current));
+        revision = Some(current);
+        rows.extend(page["items"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(rows.len(), 3);
+    let find = |id| {
+        rows.iter()
+            .find(|row| row["record"]["id"] == json!(id))
+            .unwrap()
+    };
+    assert!(
+        find(first)["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("identifier"))
+    );
+    assert_eq!(find(first)["link"]["id"], json!(relation));
+    assert!(!find(first)["link"]["archived_at"].is_null());
+    assert!(!find(second)["record"]["archived_at"].is_null());
+    assert!(
+        find(weak)["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("title_author"))
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row["record"]["id"] == json!(unrelated))
+    );
+
+    workspace.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"reference","fields":{"title":"并发文献","type":"article"}}
+    ]})).unwrap();
+    let stale_id = Uuid::new_v4();
+    let stale = json!({"expect_workspace_revision":revision,"operations":[
+        {"action":"create","id":stale_id,"kind":"reference","fields":fields}
+    ]});
+    assert_eq!(
+        workspace
+            .apply_batch(Uuid::new_v4(), stale)
+            .unwrap_err()
+            .code,
+        "PLAN_STALE"
+    );
+    assert_eq!(
+        workspace.record(stale_id).unwrap_err().code,
+        "RECORD_NOT_FOUND"
+    );
+}
+
+#[test]
 fn reference_connections_report_archived_paths_and_archived_sections_remain_selectable() {
     use research_core::{Kind, RecordQuery, dispatch};
 

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookOpen, Link2, Plus } from "lucide-react";
-import { errorText, field, label, request, words, type BatchResult, type Item, type List, type SearchHit } from "./api";
+import { errorCode, errorText, field, label, request, words, type BatchResult, type Info, type Item, type List, type SearchHit } from "./api";
 import { Button, Empty, Modal } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { ResourceForm, resourceType } from "./Materials";
@@ -89,7 +89,7 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
     } finally { setBusy(false); }
   }
 
-  if (creating && kind === "reference") return <ReferenceForm token={token} owner={owner} linked={linked}
+  if (creating && kind === "reference") return <ReferenceForm token={token} owner={owner}
     guard={guard} onClose={()=>setCreating(false)} onCreated={()=>{onSaved();onClose();}}/>;
   if (creating && kind === "resource") return <ResourceForm token={token} owner={owner} guard={guard}
     onClose={()=>setCreating(false)} onChanged={()=>{onSaved();onClose();}}/>;
@@ -138,63 +138,150 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
   </Modal>;
 }
 
-export function ReferenceForm({token,owner,linked,guard,onClose,onCreated}: {
-  token: string; owner?: Item; linked?: Set<string> | null; guard?: NavigationGuard;
+type ReferenceCandidate={record:Item;reasons:string[];link:Item|null};
+type ReferenceCandidatePage=List<ReferenceCandidate>&{workspace_revision:number};
+type ReferenceReview={fields:Record<string,unknown>;items:ReferenceCandidate[];next:string|null;revision:number};
+const candidateReasons:Record<string,string>={identifier:"相同 DOI 或其他标识",url:"相同来源链接",title_author:"题名和作者相同",title_year:"题名和年份相同"};
+
+export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
+  token: string; owner?: Item; guard?: NavigationGuard;
   onClose: () => void; onCreated: (record: Item) => void;
 }) {
   const [title, setTitle] = useState("");
   const [doi, setDoi] = useState("");
   const [type, setType] = useState("article");
-  const [duplicate, setDuplicate] = useState<Item | null>(null);
+  const [authors,setAuthors]=useState("");
+  const [year,setYear]=useState("");
+  const [venue,setVenue]=useState("");
+  const [publisher,setPublisher]=useState("");
+  const [url,setUrl]=useState("");
+  const [identifierKind,setIdentifierKind]=useState("");
+  const [identifierValue,setIdentifierValue]=useState("");
+  const [review,setReview]=useState<ReferenceReview|null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const submitting=useRef(false);
 
-  async function save(reuse?: Item) {
-    if (busy || (!reuse && !title.trim())) return;
-    setBusy(true); setFailure("");
+  function invalidate() {setReview(null);setFailure("");}
+  function inputFields():Record<string,unknown> {
+    if (!!identifierKind.trim() !== !!identifierValue.trim()) throw new Error("请同时填写其他标识的类型和值。");
+    const number=year.trim()?Number(year):null;
+    if(number!==null&&(!Number.isInteger(number)||number<1||number>9999)) throw new Error("发表年份应为 1 到 9999 的整数。");
+    return {title:title.trim(),type,doi:doi.trim()||null,authors:authors.split(/\r?\n/).map(value=>value.trim()).filter(Boolean),
+      year:number,venue:venue.trim()||null,publisher:publisher.trim()||null,url:url.trim()||null,
+      identifiers:identifierKind.trim()?{[identifierKind.trim()]:identifierValue.trim()}: {}};
+  }
+  async function apply(operations:Record<string,unknown>[],revision:number):Promise<BatchResult> {
+    const operation=crypto.randomUUID();
     try {
-      if (guard?.current && !await guard.current()) return;
-      if (reuse) {
-        if (owner && !linked?.has(reuse.id)) await request(token, "reference link", {owner_id: owner.id, id: reuse.id});
-        onCreated(reuse);
-        return;
+      return await request<BatchResult>(token,"batch apply",{operation_id:operation,expect_workspace_revision:revision,operations});
+    } catch(error) {
+      const committed=await request<BatchResult|null>(token,"batch status",{operation_id:operation}).catch(()=>null);
+      if(!committed)throw error;
+      return committed;
+    }
+  }
+  function fail(error:unknown) {
+    if(errorCode(error)==="PLAN_STALE") {setReview(null);setFailure("工作区已变化，请重新核对候选文献。");}
+    else setFailure(errorText(error));
+  }
+  async function create(fields:Record<string,unknown>,revision:number) {
+    const id=crypto.randomUUID();
+    const operations:Record<string,unknown>[]=[{action:"create",kind:"reference",id,fields}];
+    if(owner)operations.push({action:"create",kind:"relation",fields:{
+      relation_type:"reference_link",from_id:owner.id,from_type:owner.kind,to_id:id,to_type:"reference",
+    }});
+    const result=await apply(operations,revision);
+    const created=result.data.results.find(record=>record.id===id);
+    if(!created)throw new Error("创建结果缺少文献");
+    onCreated(created);
+  }
+  async function begin() {
+    if(submitting.current||review||!title.trim())return;
+    submitting.current=true;setBusy(true);setFailure("");
+    try {
+      const fields=inputFields();
+      if(guard?.current&&!await guard.current())return;
+      const page=await request<ReferenceCandidatePage>(token,"reference candidates",{fields,owner_id:owner?.id??null,limit:20});
+      if(page.items.length)setReview({fields,items:page.items,next:page.next_cursor,revision:page.workspace_revision});
+      else await create(fields,page.workspace_revision);
+    } catch(error) {fail(error);}
+    finally {submitting.current=false;setBusy(false);}
+  }
+  async function more() {
+    if(submitting.current||!review?.next)return;
+    submitting.current=true;setBusy(true);setFailure("");
+    try {
+      const page=await request<ReferenceCandidatePage>(token,"reference candidates",{
+        fields:review.fields,owner_id:owner?.id??null,cursor:review.next,limit:20,
+      });
+      if(page.workspace_revision!==review.revision){setReview(null);throw new Error("工作区已变化，请重新核对候选文献。");}
+      setReview({...review,items:[...review.items,...page.items],next:page.next_cursor});
+    } catch(error) {fail(error);}
+    finally {submitting.current=false;setBusy(false);}
+  }
+  async function choose(candidate?:ReferenceCandidate) {
+    if(submitting.current||!review)return;
+    submitting.current=true;setBusy(true);setFailure("");
+    try {
+      if(!candidate) {await create(review.fields,review.revision);return;}
+      const operations:Record<string,unknown>[]=[];
+      if(candidate.record.archived_at)operations.push({action:"archive",id:candidate.record.id,expect_revision:candidate.record.revision,archived:false});
+      if(candidate.link?.archived_at)operations.push({action:"archive",id:candidate.link.id,expect_revision:candidate.link.revision,archived:false});
+      else if(owner&&!candidate.link)operations.push({action:"create",kind:"relation",fields:{
+        relation_type:"reference_link",from_id:owner.id,from_type:owner.kind,to_id:candidate.record.id,to_type:"reference",
+      }});
+      if(operations.length)await apply(operations,review.revision);
+      else {
+        const info=await request<Info>(token,"workspace info");
+        if(info.workspace_revision!==review.revision){setReview(null);throw new Error("工作区已变化，请重新核对候选文献。");}
       }
-      const fields = {title: title.trim(), doi: doi.trim() || null, type};
-      const existing = fields.doi ? await request<Item | null>(token, "reference duplicate", {fields}) : null;
-      if (existing) { setDuplicate(existing); return; }
-      const id = crypto.randomUUID();
-      const result = owner
-        ? await request<BatchResult>(token, "batch apply", {operations: [
-            {action: "create", kind: "reference", id, fields},
-            {action: "create", kind: "relation", fields: {
-              relation_type: "reference_link", from_id: owner.id, from_type: owner.kind, to_id: id, to_type: "reference",
-            }},
-          ]})
-        : await request<BatchResult>(token, "reference create", {fields});
-      const created = result.data.results.find(record=>record.kind==="reference");
-      if (!created) throw new Error("创建结果缺少文献");
-      onCreated(created);
-    } catch (error) { setFailure(errorText(error)); }
-    finally { setBusy(false); }
+      const current=await request<Item>(token,"record get",{id:candidate.record.id});
+      if(current.deleted_at)throw new Error("所选文献已移入回收站，请重新核对。");
+      onCreated(current);
+    } catch(error) {fail(error);}
+    finally {submitting.current=false;setBusy(false);}
   }
 
-  return <Modal title={owner?"新建关联文献":"新建参考文献"} onClose={()=>{if(!busy)onClose();}}>
-    <form onSubmit={event=>{event.preventDefault();void save();}}>
+  return <Modal title={owner?"新建关联文献":"新建参考文献"} wide onClose={()=>{if(!busy)onClose();}}>
+    <form onSubmit={event=>{event.preventDefault();void begin();}}>
       {owner&&<p className="muted">关联到 {label(owner)}</p>}
-      <label>标题<input required autoFocus value={title} disabled={busy} onChange={event=>setTitle(event.target.value)}/></label>
-      <label>类型<select value={type} disabled={busy} onChange={event=>setType(event.target.value)}>
+      <label>标题<input required autoFocus value={title} disabled={busy} onChange={event=>{setTitle(event.target.value);invalidate();}}/></label>
+      <label>类型<select value={type} disabled={busy} onChange={event=>{setType(event.target.value);invalidate();}}>
         <option value="article">期刊论文</option><option value="conference">会议论文</option>
         <option value="preprint">预印本</option><option value="book">书籍</option>
         <option value="standard">标准</option><option value="thesis">学位论文</option>
         <option value="report">报告</option><option value="other">其他</option>
       </select></label>
-      <label>DOI<input value={doi} disabled={busy} onChange={event=>{setDuplicate(null);setDoi(event.target.value);}}/></label>
-      {duplicate&&<div className="output-result"><p>工作区已有同 DOI 文献。</p>
-        <Button disabled={busy} onClick={()=>void save(duplicate)}>{linked?.has(duplicate.id)?"已关联 · ":"复用 "}{label(duplicate)}</Button>
-      </div>}
+      <label>作者（每行一位）<textarea rows={2} value={authors} disabled={busy} onChange={event=>{setAuthors(event.target.value);invalidate();}}/></label>
+      <div className="form-columns">
+        <label>发表年份<input type="number" min={1} max={9999} step={1} value={year} disabled={busy} onChange={event=>{setYear(event.target.value);invalidate();}}/></label>
+        <label>DOI（选填）<input value={doi} disabled={busy} onChange={event=>{setDoi(event.target.value);invalidate();}}/></label>
+      </div>
+      <details><summary>其他标识与出处</summary>
+        <label>原始网页链接<input type="url" value={url} disabled={busy} placeholder="https://…" onChange={event=>{setUrl(event.target.value);invalidate();}}/></label>
+        <div className="form-columns"><label>刊物或会议<input value={venue} disabled={busy} onChange={event=>{setVenue(event.target.value);invalidate();}}/></label>
+          <label>出版机构<input value={publisher} disabled={busy} onChange={event=>{setPublisher(event.target.value);invalidate();}}/></label></div>
+        <div className="form-columns"><label>其他标识类型<input value={identifierKind} disabled={busy} placeholder="例如 arxiv 或 isbn" onChange={event=>{setIdentifierKind(event.target.value);invalidate();}}/></label>
+          <label>其他标识值<input value={identifierValue} disabled={busy} onChange={event=>{setIdentifierValue(event.target.value);invalidate();}}/></label></div>
+      </details>
+      {review&&<section className="output-result" aria-label="可能重复的文献">
+        <h3>发现可能重复的文献</h3><p className="muted">请选择复用已有文献或另建条目。复用会保留现有书目和阅读笔记。</p>
+        <div className="reference-candidates">{review.items.map(candidate=><div className="record-row static reference-candidate" key={candidate.record.id}>
+          <span><strong>{label(candidate.record)}</strong><small>{[words(candidate.record,"authors").join("、"),candidate.record.fields.year,
+            field(candidate.record,"venue"),field(candidate.record,"publisher"),field(candidate.record,"doi"),
+            ...candidate.reasons.map(reason=>candidateReasons[reason]??reason)].filter(Boolean).join(" · ")}</small>
+            {field(candidate.record,"url")&&<small>{field(candidate.record,"url")}</small>}
+            <small>记录 ID · {candidate.record.id}</small>
+            {(candidate.record.archived_at||candidate.link?.archived_at)&&<small>已归档，复用时会恢复</small>}</span>
+          <Button disabled={busy} onClick={()=>void choose(candidate)}>{candidate.record.archived_at||candidate.link?.archived_at?"恢复并复用":candidate.link?"已关联 · 选用":"复用"}</Button>
+        </div>)}</div>
+        {review.next&&<Button disabled={busy} onClick={()=>void more()}>加载更多候选</Button>}
+        <Button disabled={busy} onClick={()=>void choose()}>另建文献条目</Button>
+      </section>}
       {failure&&<p className="form-error" role="alert">{failure}</p>}
       <div className="modal-actions"><Button disabled={busy} onClick={onClose}>取消</Button>
-        <Button type="submit" variant="primary" disabled={busy || !title.trim() || !!duplicate}>{owner?"创建并关联":"创建"}</Button></div>
+        <Button type="submit" variant="primary" disabled={busy || !title.trim() || !!review}>{owner?"创建并关联":"创建"}</Button></div>
     </form>
   </Modal>;
 }

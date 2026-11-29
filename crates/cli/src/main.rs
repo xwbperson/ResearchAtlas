@@ -73,6 +73,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         &[
             "list",
             "catalogue",
+            "candidates",
             "connections",
             "get",
             "add",
