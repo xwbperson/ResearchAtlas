@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowDownToLine, Clipboard, FileArchive, History, Sparkles } from "lucide-react";
 import { errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
   type TaskPayload, type TaskPreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ImportDialog } from "./ImportDialog";
 import { promptDefaults, promptVariables, type PromptContextChoices } from "./PromptTools";
+import { treePathLabels } from "./treePaths";
 
 async function readAll(token:string, command:string, fields:Record<string,unknown>={}) {
   const items:Item[]=[];
@@ -26,6 +27,7 @@ export function PromptPreview({token, target, prompt, onClose}: {
   const [context,setContext]=useState(()=>promptDefaults(prompt));
   const [available,setAvailable]=useState<{sections:Item[];topics:boolean;score:boolean;content:boolean}|null>(null);
   const [tree,setTree]=useState<TreeEntry[]>([]);
+  const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const [subjectId,setSubjectId]=useState("");
   const [readingContext,setReadingContext]=useState(false);
   const [included,setIncluded]=useState<string[]>([]);
@@ -111,8 +113,8 @@ export function PromptPreview({token, target, prompt, onClose}: {
       setSubjectId(event.target.value);setContext(previous=>({...previous,sections:[]}));resetPreview();
     }}>
       <option value="">工作区或手动填写对象</option>
-      {tree.filter(({record})=>words(prompt,"applicable_to").includes(field(record,"role",record.kind))).map(({record,depth})=>
-        <option key={record.id} value={record.id}>{"　".repeat(Math.min(depth,6))}{label(record)}</option>)}
+      {tree.filter(({record})=>words(prompt,"applicable_to").includes(field(record,"role",record.kind))).map(({record})=>
+        <option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
     </select></label>}
     <div className="form-columns">{definitions.map(variable => <label key={variable.key}>
       {variable.label ?? variable.key}{variable.required ? "（必填）" : ""}

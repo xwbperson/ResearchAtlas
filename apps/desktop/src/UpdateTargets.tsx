@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { errorText, itemType, label, request, type Item, type List, type SearchHit, type TreeEntry } from "./api";
 import { Button } from "./components";
+import { treePathLabels } from "./treePaths";
 
 const UPDATE_KINDS = [["section","调研板块"],["resource","科研资源说明"],["prompt","自定义提示词"]] as const;
 const EXPORT_KINDS = [["category","分类或方向"],["topic","选题"],["section","调研板块"],
@@ -19,6 +20,7 @@ export function UpdateTargets({token,tree,initialOwner,initialKind,selected,incl
   const [pages,setPages]=useState<(string|null)[]>([null]);
   const [page,setPage]=useState<List<Item>|null>(null);
   const [known,setKnown]=useState<Record<string,Item|null>>(()=>Object.fromEntries(tree.map(({record})=>[record.id,record])));
+  const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const [failure,setFailure]=useState("");
   const [loading,setLoading]=useState(false);
   const [retry,setRetry]=useState(0);
@@ -70,8 +72,8 @@ export function UpdateTargets({token,tree,initialOwner,initialKind,selected,incl
       {kind==="section"&&<label>板块所属对象<select value={owner} onChange={event=>{setOwner(event.target.value);changePage([null]);}}>
         <option value="">全部所属对象</option>
         {owner&&!tree.some(({record})=>record.id===owner)&&<option value={owner}>{known[owner]?label(known[owner]):owner}</option>}
-        {tree.map(({record,depth})=><option key={record.id} value={record.id}>
-          {"　".repeat(Math.min(depth,6))}{label(record)}
+        {tree.map(({record})=><option key={record.id} value={record.id}>
+          {paths.get(record.id)??label(record)}
         </option>)}
       </select></label>}
       <label>查找对象<input type="search" value={query} onChange={event=>{setQuery(event.target.value);changePage([null]);}}/></label>

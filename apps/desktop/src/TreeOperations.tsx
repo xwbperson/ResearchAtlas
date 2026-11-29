@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { errorText, label, request, type Item, type TreeEntry } from "./api";
 import { Button, Modal } from "./components";
+import { treePathLabels } from "./treePaths";
 
 export const UNCLASSIFIED_PARENT = "unclassified";
 
@@ -54,6 +55,13 @@ export function TreeMoveDialog({token, items, tree, initial, onClose, onChanged}
   const [destination,setDestination] = useState<TreeDestination>(initial ?? {
     parent_id:initialParent,
   });
+  const [parentQuery,setParentQuery] = useState("");
+  const paths = useMemo(()=>treePathLabels(tree),[tree]);
+  const term=parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const matchingParents=parents.filter(({record})=>record.id===destination.parent_id ||
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
+  const hasParentMatch=!term || parents.some(({record})=>
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
   const [busy,setBusy] = useState(false);
   const [failure,setFailure] = useState("");
   const anchor = destination.anchor && known.get(destination.anchor.id);
@@ -74,15 +82,22 @@ export function TreeMoveDialog({token, items, tree, initial, onClose, onChanged}
 
   return <Modal title="移动分类树节点" wide onClose={()=>{if(!busy)onClose();}}>
     {mixed ? <p className="inline-alert">分类与方向可一起移动。请单独选择要迁往其他主方向的具体选题。</p>
-      : <label>{topics ? "目标主方向" : "目标上级分类"}<select value={destination.parent_id ?? ""} disabled={busy}
+      : <>
+      {(parents.length>20||parentQuery)&&<label>查找{topics ? "目标主方向" : "目标上级分类"}
+        <input type="search" value={parentQuery} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
+      </label>}
+      {!hasParentMatch&&<p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
+      <label>{topics ? "目标主方向" : "目标上级分类"}<select value={destination.parent_id ?? ""} disabled={busy}
         onChange={event=>{setDestination({parent_id:event.target.value||null});setFailure("");}}>
         <option value="">{topics ? "请选择主方向" : "工作区根目录"}</option>
         <option value={UNCLASSIFIED_PARENT}>未分类</option>
-        {parents.map(({record,depth})=><option key={record.id} value={record.id}>{`　`.repeat(Math.min(depth,7))}{label(record)}</option>)}
-      </select></label>}
+        {matchingParents.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
+      </select></label>
+      {destination.parent_id && destination.parent_id!==UNCLASSIFIED_PARENT && <p className="quiet-note path-hint">目标位置 · {paths.get(destination.parent_id)??destination.parent_id}</p>}
+      </>}
     {anchor && <p className="muted">放在 {label(anchor)} {destination.anchor?.side === "before" ? "之前" : "之后"}</p>}
     <div className="tree-move-candidates">
-      {roots.map(item=><div key={item.id}>{label(item)}</div>)}
+      {roots.map(item=><div key={item.id}>{paths.get(item.id)??label(item)}</div>)}
     </div>
     {items.length > roots.length && <p className="muted">其余 {items.length-roots.length} 个所选节点随上级一起移动。</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}

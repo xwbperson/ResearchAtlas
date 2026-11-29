@@ -23,6 +23,8 @@
 
 `workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。方向概览还返回各直属选题的当前评分、维度原始值和各自直接关联的文献数量。默认排除归档子项。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 
+`category tree` 按层级顺序返回记录，父节点紧接其完整子树，同级按排序值和规范化名称排列。可用 JSON 中的 `root` 和 `depth` 限制范围，`include_archived: true` 纳入归档节点。
+
 `relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。
 
 `prompt render` 可在 JSON 中传入 `target_id`、临时变量 `values` 和 `include_constraints`。可选 `context` 支持 `include_topics`、非个人板块 ID 数组 `sections`、`include_content_template`、`include_score_template` 及 `include_specifications`。响应的 `text` 是可直接复制的全文，`included_context` 列出已带入的内容。

@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Archive, ArrowLeftRight, FolderTree, History, RotateCcw, Trash2 } from "lucide-react";
 import { applyTrashPurge, errorCode, errorText, field, itemType, label, previewTrashPurge, request,
   type BatchResult, type Item, type List, type Markdown, type TrashPurgePreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { ancestorIds, UNCLASSIFIED_PARENT } from "./TreeOperations";
+import { treePathLabels } from "./treePaths";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
 export interface BatchPreview { workspace_revision:number; changes:Change[] }
@@ -24,6 +25,7 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
 }) {
   const [mode,setMode]=useState<Mode>(initialMode);
   const [parent,setParent]=useState(initialParent??item.scope_id??"");
+  const [parentQuery,setParentQuery]=useState("");
   const [newDirection,setNewDirection]=useState(label(item)+"方向");
   const [order,setOrder]=useState(String(item.fields.sort_order??0));
   const [keepChildren,setKeepChildren]=useState(false);
@@ -31,8 +33,15 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
   const [busy,setBusy]=useState(false);
   const branch=item.kind==="category"&&item.fields.role==="branch";
   const directTopics=tree.some(({record})=>record.kind==="topic"&&record.scope_id===item.id);
+  const known = useMemo(()=>new Map(tree.map(({record})=>[record.id,record])),[tree]);
+  const paths = useMemo(()=>treePathLabels(tree),[tree]);
   const parents=tree.filter(({record})=>record.id!==item.id&&record.kind==="category"&&
-    record.fields.role===(item.kind==="topic"?"direction":"branch"));
+    record.fields.role===(item.kind==="topic"?"direction":"branch")&&!ancestorIds(record.id,known).includes(item.id));
+  const term=parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const matchingParents=parents.filter(({record})=>record.id===parent ||
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
+  const hasParentMatch=!term || parents.some(({record})=>
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
 
   const actionTitle = {
     move:"移动",convert:"转换角色",archive:item.archived_at?"取消归档":"归档",delete:"移到回收站",
@@ -71,14 +80,21 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
           <Icon size={15}/>{title}
         </button>)}
     </div>
-    {mode==="move"&&<div className="form-columns">
+    {mode==="move"&&<>
+      {(parents.length>20||parentQuery)&&<label>查找{item.kind==="topic"?"目标主方向":"上级分类"}
+        <input type="search" value={parentQuery} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
+      </label>}
+      {!hasParentMatch&&<p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
+      <div className="form-columns">
       <label>{item.kind==="topic"?"目标主方向":"上级分类"}<select value={parent} disabled={busy} onChange={event=>{setParent(event.target.value);setFailure("");}}>
         <option value="">{item.kind==="topic"?"请选择主方向":"工作区根目录"}</option>
         <option value={UNCLASSIFIED_PARENT}>未分类</option>
-        {parents.map(({record,depth})=><option value={record.id} key={record.id}>{"　".repeat(Math.min(depth,7))}{label(record)}</option>)}
+        {matchingParents.map(({record})=><option value={record.id} key={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
       <label>排序值<input type="number" step="1" value={order} disabled={busy} onChange={event=>{setOrder(event.target.value);setFailure("");}}/></label>
-    </div>}
+      </div>
+      {parent && parent!==UNCLASSIFIED_PARENT && <p className="quiet-note path-hint">目标位置 · {paths.get(parent)??parent}</p>}
+    </>}
     {mode==="convert"&&<>
       <p className="quiet-note">将转换为{branch?"选题方向":"普通分类"}，并按新角色调整板块、交叉关联和选题归属。</p>
       {!branch&&<label>{directTopics?"承接直属选题的新方向":"用于承接可恢复选题的新方向（可选）"}

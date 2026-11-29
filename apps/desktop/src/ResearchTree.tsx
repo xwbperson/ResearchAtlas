@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder, Inbox, Plus, Target } from "lucide-react";
 import { label, type Item, type TreeEntry } from "./api";
 import { Button } from "./components";
@@ -236,7 +236,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
         const path=normalized ? ancestorIds(record.id,known).reverse().flatMap(id=>{
           const item=known.get(id);return item?[label(item)]:[];
         }) : [];
-        return <div className={`tree-row${pinned?" tree-unclassified":""}${selected===record.id?" active":""}`} key={record.id}
+        return <Fragment key={record.id}><div className={`tree-row${pinned?" tree-unclassified":""}${selected===record.id?" active":""}`}
           style={{paddingInlineStart:normalized?4:Math.min(depth,10)*14+4}}
           data-drop={drop?.id===record.id?drop.placement:undefined}
           onDragOver={event=>{
@@ -257,7 +257,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
             onMove(source,target.placement==="inside"?{parent_id:target.id===unclassified?.id?UNCLASSIFIED_PARENT:target.id}
               :{parent_id:record.scope_id,anchor:{id:target.id,side:target.placement}});
           }}>
-          {count>0&&!normalized ? <button type="button" className="tree-toggle" aria-label={open?"折叠下级":"展开下级"}
+          {(count>0||pinned)&&!normalized ? <button type="button" className="tree-toggle" aria-label={open?"折叠下级":"展开下级"}
             aria-expanded={open} onClick={()=>setExpanded(previous=>{
               const next=new Set(previous);if(next.has(record.id))next.delete(record.id);else next.add(record.id);return next;
             })}>{open?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="tree-toggle"/>}
@@ -275,7 +275,11 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
             <span className="tree-node-text"><span>{label(record)}</span>
               {!!path.length&&<small>{path.join(" / ")}</small>}</span>
           </button>
-        </div>;
+        </div>
+        {pinned&&open&&!normalized&&<div className="tree-unclassified-action">
+          <Button variant="ghost" icon={Plus} onClick={onCreateUnclassified}>新建待归类选题</Button>
+        </div>}
+        </Fragment>;
       })}
       {!visible[unclassified?1:0]&&<div className="tree-empty">
         {normalized?"没有其他匹配节点":"暂无其他分类"}

@@ -6,6 +6,7 @@ import type { EvaluationOverview } from "./Evaluation";
 import { layoutScene, locateTreeNode, projectKeywords, topicTotals } from "./mapScene";
 import { MAP_NODE_HEIGHT, MAP_NODE_WIDTH, isMapItem, mapEdgePath, mapImage, mapNodeColor, mapNodeTitle, mapNodeType,
   type MapDirection, type MapRecord, type MapView } from "./mapImage";
+import { treePathLabels } from "./treePaths";
 
 const LIMITS = [50,100,200,500,1000];
 const LEVELS = [1,2,3,4,8,20];
@@ -93,6 +94,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const nodeDrag=useRef<NodeDrag|null>(null);
   const suppressClick=useRef<string|null>(null);
   const tree=treeData?.archived===includeArchived?treeData.items:NO_TREE;
+  const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const chosenRoot=tree.find(({record})=>record.id===selectedRoot)?.record.id??"";
   const root=mode==="graph" ? chosenRoot || tree.find(({record})=>record.fields.role==="direction")?.record.id || tree[0]?.record.id || "" : chosenRoot;
   const workspaceRoot="workspace:"+workspaceId;
@@ -190,7 +192,9 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const records=useMemo(()=>new Map(view.nodes.map(({record})=>[record.id,record])),[view.nodes]);
   const normalizedQuery=query.trim().normalize("NFKC").toLocaleLowerCase();
   const matches=(record:MapRecord)=>mapNodeTitle(record).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery);
-  const filteredChoices=(normalizedQuery ? tree.filter(({record})=>matches(record)):tree).slice(0,1000);
+  const filteredChoices=normalizedQuery
+    ? tree.filter(({record})=>(paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery)).slice(0,1000)
+    : tree.filter(({depth},index)=>index<1000||depth===0);
   const rootRecord=tree.find(({record})=>record.id===root)?.record;
   const currentFocus=focusedId?records.get(focusedId)??null:null;
   const activeEdge=edgeId?view.edges.find(edge=>edge.id===edgeId)??null:null;
@@ -309,10 +313,10 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
         <Search size={17}/><input value={query} placeholder="查找图中节点" aria-label="查找图中节点" onChange={event=>setQuery(event.target.value)}/>
         <Button type="submit" disabled={!query.trim()}>定位</Button>
       </form>
-      <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select value={root} onChange={event=>chooseRoot(event.target.value)}>
+      <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select className="path-select" value={root} onChange={event=>chooseRoot(event.target.value)}>
         {mode==="tree"&&<option value="">整个工作区</option>}
-        {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?label(rootRecord):root}</option>}
-        {filteredChoices.map(({record,depth})=><option key={record.id} value={record.id}>{"　".repeat(Math.min(depth,6))}{label(record)}</option>)}
+        {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?(paths.get(root)??label(rootRecord)):root}</option>}
+        {filteredChoices.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
       {mode==="tree" ? <label className="toolbar-label">层级<select value={levels} onChange={event=>{setLevels(Number(event.target.value));setExpanded({});}}>
         {LEVELS.map(depth=><option key={depth}>{depth}</option>)}

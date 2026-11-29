@@ -1,10 +1,12 @@
 use crate::journal::FileChanges;
-use crate::records::{active_children, normalize, record_by_id, require_record, required_string};
+use crate::records::{
+    active_children, active_tree_records, normalize, record_by_id, require_record, required_string,
+};
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -97,40 +99,57 @@ pub(crate) struct MaterialLinksPage {
 impl Workspace {
     pub fn tree(&self, query: TreeQuery) -> Result<Vec<TreeEntry>> {
         self.read(|db, _| {
-            let mut queue = VecDeque::new();
+            let mut stack = Vec::new();
+            let mut by_parent: Option<HashMap<Option<Uuid>, Vec<Record>>> = None;
             if let Some(root) = query.root {
                 let root = require_record(db, root)?;
                 if !matches!(root.kind, Kind::Category | Kind::Topic) || root.deleted_at.is_some() {
                     return Err(Error::new("INVALID_PARENT", "请选择活动分类、方向或选题"));
                 }
-                queue.push_back((0, root));
+                stack.push((0, root));
             } else {
-                let mut roots = Vec::new();
-                let mut cursor = None;
-                loop {
-                    let page = crate::records::record_page(
-                        db,
-                        RecordQuery {
-                            kind: Some(Kind::Category),
-                            root_only: true,
-                            cursor,
-                            limit: Some(1000),
-                            include_archived: query.include_archived,
-                            ..Default::default()
-                        },
-                    )?;
-                    roots.extend(page.items);
-                    cursor = page.next_cursor;
-                    if cursor.is_none() {
-                        break;
+                let mut roots = if query.depth.is_none() {
+                    let mut groups: HashMap<Option<Uuid>, Vec<Record>> = HashMap::new();
+                    for record in active_tree_records(db, query.include_archived)? {
+                        groups.entry(record.scope_id).or_default().push(record);
                     }
-                }
+                    let roots = groups
+                        .remove(&None)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|record| record.kind == Kind::Category)
+                        .collect();
+                    by_parent = Some(groups);
+                    roots
+                } else {
+                    let mut roots = Vec::new();
+                    let mut cursor = None;
+                    loop {
+                        let page = crate::records::record_page(
+                            db,
+                            RecordQuery {
+                                kind: Some(Kind::Category),
+                                root_only: true,
+                                cursor,
+                                limit: Some(1000),
+                                include_archived: query.include_archived,
+                                ..Default::default()
+                            },
+                        )?;
+                        roots.extend(page.items);
+                        cursor = page.next_cursor;
+                        if cursor.is_none() {
+                            break;
+                        }
+                    }
+                    roots
+                };
                 sort_tree_children(&mut roots);
-                queue.extend(roots.into_iter().map(|root| (0, root)));
+                stack.extend(roots.into_iter().rev().map(|root| (0, root)));
             }
             let mut result = Vec::new();
             let mut visited = HashSet::new();
-            while let Some((depth, record)) = queue.pop_front() {
+            while let Some((depth, record)) = stack.pop() {
                 if record.archived_at.is_some() && !query.include_archived {
                     continue;
                 }
@@ -143,9 +162,18 @@ impl Workspace {
                     } else {
                         Kind::Topic
                     };
-                    let mut children = active_children(db, child_kind, record.id)?;
+                    let mut children = if let Some(groups) = &mut by_parent {
+                        groups
+                            .remove(&Some(record.id))
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|child| child.kind == child_kind)
+                            .collect()
+                    } else {
+                        active_children(db, child_kind, record.id)?
+                    };
                     sort_tree_children(&mut children);
-                    queue.extend(children.into_iter().map(|child| (depth + 1, child)));
+                    stack.extend(children.into_iter().rev().map(|child| (depth + 1, child)));
                 }
                 result.push(TreeEntry { depth, record });
             }

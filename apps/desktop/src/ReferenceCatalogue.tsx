@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, BookOpen, Link2 } from "lucide-react";
 import { errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { ReferenceView } from "./Materials";
+import { treePathLabels } from "./treePaths";
 
 export const REFERENCE_TYPES = {
   article: "期刊论文", conference: "会议论文", book: "书籍", preprint: "预印本", standard: "标准",
@@ -57,6 +58,7 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
   onCheck:(record:Item,checked:boolean)=>void;
 }) {
   const [columns,setColumns]=useState<ReadonlySet<string>>(()=>new Set(["authors","year","type","doi","reading_status","verification_status"]));
+  const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const shown=COLUMNS.filter(([key])=>columns.has(key));
   const choices=([
     ["type","类型",REFERENCE_TYPES],["reading_status","阅读状态",READING_STATUS],
@@ -73,10 +75,10 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
       </select></label>)}
       <label className="toolbar-label">发表年份<input className="reference-year" type="number" min={1} max={9999}
         value={filters.year} onChange={event=>onFilters({...filters,year:event.target.value})}/></label>
-      <label className="toolbar-label">直接关联到<select value={filters.owner_id}
+      <label className="toolbar-label">直接关联到<select className="path-select" value={filters.owner_id}
         onChange={event=>onFilters({...filters,owner_id:event.target.value})}>
         <option value="">全部对象</option>
-        {tree.map(({record,depth})=><option key={record.id} value={record.id}>{"　".repeat(Math.min(7,depth))}{label(record)}</option>)}
+        {tree.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
       <label className="check-field"><input type="checkbox" checked={filters.include_archived}
         onChange={event=>onFilters({...filters,include_archived:event.target.checked})}/>包含归档</label>
@@ -160,9 +162,10 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
   const [failure,setFailure]=useState("");
   const submitting=useRef(false);
   const byId=new Map(tree.map(({record})=>[record.id,record]));
+  const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const term=search.trim().normalize("NFKC").toLocaleLowerCase();
   const candidates=tree.filter(({record})=>!record.archived_at&&(record.id===ownerId||
-    label(record).normalize("NFKC").toLocaleLowerCase().includes(term)));
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term)));
 
   async function link() {
     const owner=byId.get(ownerId);
@@ -192,8 +195,9 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
     <label>查找对象<input type="search" value={search} disabled={busy} onChange={event=>setSearch(event.target.value)} autoFocus/></label>
     <label>关联到<select value={ownerId} disabled={busy} onChange={event=>setOwnerId(event.target.value)}>
       <option value="">请选择分类、方向或选题</option>
-      {candidates.map(({record,depth})=><option key={record.id} value={record.id}>{"　".repeat(Math.min(depth,7))}{label(record)}</option>)}
+      {candidates.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
     </select></label>
+    {ownerId&&<p className="quiet-note path-hint">关联到 · {paths.get(ownerId)??ownerId}</p>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     <div className="modal-actions"><Button disabled={busy} onClick={onClose}>取消</Button>
       <Button variant="primary" icon={Link2} disabled={busy||!ownerId} onClick={()=>void link()}>{busy?"正在保存关联":"关联"}</Button>

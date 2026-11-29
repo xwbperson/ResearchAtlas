@@ -14,6 +14,102 @@ fn category(id: Uuid, title: &str, role: &str, parent: Option<Uuid>) -> Value {
 }
 
 #[test]
+fn multiple_roots_are_returned_in_hierarchical_order_with_depth_and_archive_filters() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("项目"), "层级顺序").unwrap();
+    let [a, b, a1, a2, direction_a, direction_b, topic_a, topic_b] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    change(
+        &workspace,
+        vec![
+            category(a, "A 根", "branch", None),
+            category(b, "B 根", "branch", None),
+            category(a1, "A 子类", "branch", Some(a)),
+            category(a2, "B 子类", "branch", Some(a)),
+            category(direction_a, "同名方向", "direction", Some(a1)),
+            category(direction_b, "同名方向", "direction", Some(b)),
+            json!({"action":"create","kind":"topic","id":topic_a,"fields":{"title":"甲选题","direction_id":direction_a}}),
+            json!({"action":"create","kind":"topic","id":topic_b,"fields":{"title":"乙选题","direction_id":direction_b}}),
+        ],
+    );
+    let entries = workspace.tree(TreeQuery::default()).unwrap();
+    let ordered: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.record.id, entry.depth))
+        .collect();
+    assert_eq!(
+        ordered,
+        vec![
+            (a, 0),
+            (a1, 1),
+            (direction_a, 2),
+            (topic_a, 3),
+            (a2, 1),
+            (b, 0),
+            (direction_b, 1),
+            (topic_b, 2)
+        ]
+    );
+    let limited = workspace
+        .tree(TreeQuery {
+            depth: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        limited
+            .iter()
+            .map(|entry| (entry.record.id, entry.depth))
+            .collect::<Vec<_>>(),
+        ordered
+            .iter()
+            .copied()
+            .filter(|(_, depth)| *depth <= 2)
+            .collect::<Vec<_>>()
+    );
+    let subtree = workspace
+        .tree(TreeQuery {
+            root: Some(a),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        subtree
+            .iter()
+            .map(|entry| entry.record.id)
+            .collect::<Vec<_>>(),
+        vec![a, a1, direction_a, topic_a, a2]
+    );
+
+    change(
+        &workspace,
+        vec![json!({"action":"archive","id":a1,"archived":true,
+        "expect_revision":workspace.record(a1).unwrap().revision})],
+    );
+    let hidden = workspace.tree(TreeQuery::default()).unwrap();
+    assert_eq!(
+        hidden
+            .iter()
+            .map(|entry| entry.record.id)
+            .collect::<Vec<_>>(),
+        vec![a, a2, b, direction_b, topic_b]
+    );
+    let included = workspace
+        .tree(TreeQuery {
+            include_archived: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        included
+            .iter()
+            .map(|entry| (entry.record.id, entry.depth))
+            .collect::<Vec<_>>(),
+        ordered
+    );
+}
+
+#[test]
 fn batch_tree_move_keeps_ids_and_reorders_visible_and_archived_siblings_atomically() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("项目"), "分类树移动").unwrap();

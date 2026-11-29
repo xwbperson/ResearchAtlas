@@ -16,6 +16,7 @@ import { isUnclassifiedRoot, TreeMoveDialog, TreeRenameDialog, UNCLASSIFIED_PARE
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import { MaterialPicker, type MaterialKind } from "./MaterialPicker";
+import { treePathLabels } from "./treePaths";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 export type CreateKind = "branch" | "direction" | "topic";
@@ -519,6 +520,7 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
 }) {
   const [selectedKind, setSelectedKind] = useState<CreateKind>("branch");
   const [parentId, setParentId] = useState("");
+  const [parentQuery, setParentQuery] = useState("");
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -528,6 +530,12 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
   const candidates = tree.filter(({ record }) => !record.deleted_at && record.kind === "category" &&
     record.fields.role === (kind === "topic" ? "direction" : "branch"));
   const chosen = candidates.find(({ record }) => record.id === (fixedParent?.id ?? parentId))?.record;
+  const paths = useMemo(() => treePathLabels(tree), [tree]);
+  const term = parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const matchingParents = candidates.filter(({record}) => record.id === chosen?.id ||
+    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
+  const hasParentMatch = !term || candidates.some(({record}) =>
+    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
   const parentLabel = kind === "topic" ? "主方向" : "上级分类";
   const canCreate = Boolean(!busy && title.trim() && (unclassified || chosen || (!fixedParent && kind !== "topic")));
   async function create() {
@@ -550,20 +558,25 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
   return <Modal title={target ? "新建" + CREATE_LABELS[kind] : "新建科研对象"} onClose={()=>{if(!busy)onCancel();}}>
     <form onSubmit={event => { event.preventDefault(); void create(); }}>
       {!target && <label>类型<select value={kind} disabled={busy} onChange={event => {
-        setSelectedKind(event.target.value as CreateKind);setParentId("");
+        setSelectedKind(event.target.value as CreateKind);setParentId("");setParentQuery("");
       }}>
         {Object.entries(CREATE_LABELS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>}
       <label>名称<input required value={title} disabled={busy} onChange={event => setTitle(event.target.value)} autoFocus /></label>
-      {fixedParent ? <label>{parentLabel}<input value={label(chosen ?? fixedParent)} readOnly /></label>
+      {!fixedParent && !target?.unclassified && (candidates.length > 20 || parentQuery) && <label>查找{parentLabel}
+        <input type="search" value={parentQuery} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
+      </label>}
+      {!hasParentMatch && <p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
+      {fixedParent ? <label>{parentLabel}<input value={paths.get(fixedParent.id) ?? label(chosen ?? fixedParent)} readOnly /></label>
       : target?.unclassified ? <label>{parentLabel}<input value="未分类" readOnly /></label>
       : <label>{parentLabel}<select required={kind === "topic"} disabled={busy} value={unclassified ? UNCLASSIFIED_PARENT : chosen?.id ?? ""} onChange={event => setParentId(event.target.value)}>
         <option value="">{kind === "topic" ? "请选择方向" : "工作区根目录"}</option>
         {kind==="topic" && <option value={UNCLASSIFIED_PARENT}>未分类</option>}
-        {candidates.map(({ record, depth }) => <option key={record.id} value={record.id}>
-          {"　".repeat(Math.min(depth, 8))}{label(record)}
+        {matchingParents.map(({ record }) => <option key={record.id} value={record.id}>
+          {paths.get(record.id) ?? label(record)}
         </option>)}
       </select></label>}
+      {!fixedParent && chosen && <p className="quiet-note path-hint">所选位置 · {paths.get(chosen.id) ?? label(chosen)}</p>}
       {fixedParent && !chosen && <p className="form-error" role="alert">当前{parentLabel}已不可用，请重新打开新建窗口。</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions"><Button onClick={onCancel} disabled={busy}>取消</Button>

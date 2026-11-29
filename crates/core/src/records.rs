@@ -193,6 +193,19 @@ pub struct Markdown {
 
 const COLUMNS: &str = "id, kind, scope_id, fields, body_path, body_hash, revision, created_at, updated_at, archived_at, deleted_at, delete_batch_id, source";
 
+pub(crate) fn active_tree_records(
+    connection: &Connection,
+    include_archived: bool,
+) -> Result<Vec<Record>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM records
+         WHERE kind IN ('category','topic') AND deleted_at IS NULL AND (?1 OR archived_at IS NULL)"
+    ))?;
+    Ok(statement
+        .query_map([include_archived], read_record)?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
 pub(crate) fn record_by_id(connection: &Connection, id: Uuid) -> Result<Option<Record>> {
     Ok(connection
         .query_row(

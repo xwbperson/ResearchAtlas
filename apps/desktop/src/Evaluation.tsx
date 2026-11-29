@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Check, Copy, Download, GitCompareArrows, Plus, Settings2, Target } from "lucide-react";
 import { errorText, exportResearch, field, label, request, words, type BatchResult, type Item, type List, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ComparisonBars, ComparisonRadar, RankChanges } from "./EvaluationCharts";
 import { EditTemplateVersion } from "./TemplateTools";
+import { treePathLabels } from "./treePaths";
 
 const MarkdownView = lazy(() => import("./Editor").then(module => ({default:module.MarkdownView})));
 
@@ -233,9 +234,10 @@ export function EvaluationScopeDialog({tree,role,current,onClose,onApply}:{
   const [chosen,setChosen]=useState(()=>new Set(current));
   const [query,setQuery]=useState("");
   const [page,setPage]=useState(0);
+  const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const term=query.trim().normalize("NFKC").toLocaleLowerCase();
   const matches=tree.filter(({record})=>(role==="topic"?record.kind==="topic":record.fields.role==="direction")&&
-    (!term||[label(record),...words(record,"keywords")].some(value=>value.normalize("NFKC").toLocaleLowerCase().includes(term))));
+    (!term||[paths.get(record.id)??label(record),...words(record,"keywords")].some(value=>value.normalize("NFKC").toLocaleLowerCase().includes(term))));
   const count=Math.max(1,Math.ceil(matches.length/40));
   const index=Math.min(page,count-1);
   const visibleIds=new Set(tree.map(({record})=>record.id));
@@ -246,12 +248,12 @@ export function EvaluationScopeDialog({tree,role,current,onClose,onApply}:{
     {missing.length>0&&<p className="muted">{missing.length} 个已选对象在当前工作区视图中不可见。</p>}
     <p className="muted">{chosen.size} 项已选 · {matches.length} 项匹配</p>
     {matches.length===0&&<Empty icon={Target} title="没有匹配的研究对象"/>}
-    <div className="export-choices">{matches.slice(index*40,(index+1)*40).map(({record,depth})=>
+    <div className="export-choices">{matches.slice(index*40,(index+1)*40).map(({record})=>
       <label key={record.id} className="check-field"><input type="checkbox" checked={chosen.has(record.id)}
         onChange={event=>{
           const selected=event.target.checked;
           setChosen(previous=>new Set(selected?[...previous,record.id]:[...previous].filter(id=>id!==record.id)));
-        }}/>{"　".repeat(Math.min(depth,5))}{label(record)}{record.archived_at?"（已归档）":""}</label>)}</div>
+        }}/>{paths.get(record.id)??label(record)}{record.archived_at?"（已归档）":""}</label>)}</div>
     {count>1&&<div className="evaluation-controls">
       <Button disabled={index===0} onClick={()=>setPage(index-1)}>上一页</Button>
       <span className="muted">第 {index+1} 页 / {count} 页</span>

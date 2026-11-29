@@ -288,6 +288,7 @@ kbd {
 .section-title h2 { display: flex; gap: 8px; align-items: center; }
 .section-title { margin-bottom: 12px; }
 .quiet-note { margin: 12px 0 15px; max-width: 28rem; color: var(--muted); line-height: 1.65; }
+.path-hint { max-width: none; overflow-wrap: anywhere; }
 .import-progress { display: grid; gap: 6px; }
 .import-progress p { margin: 0; }
 .import-progress progress { width: 100%; accent-color: var(--accent); }
@@ -476,6 +477,7 @@ kbd {
 .toolbar input { flex: 1; color: var(--ink); width: 100%; background: var(--paper); }
 .toolbar-label { flex-direction: row; align-items: center; white-space: nowrap; font-size: .86rem; }
 .toolbar-label select { width: auto; }
+.toolbar-label select.path-select { max-width: min(34rem, 65vw); text-overflow: ellipsis; }
 .search-controls { display:grid; grid-template-columns:minmax(7rem,1fr) minmax(9rem,1.4fr) auto; gap:12px; align-items:end; }
 .modal .search-controls .check-field { padding:6px 0; }
 .search-results { margin-top: 8px; max-height: 49vh; overflow-y: auto; }

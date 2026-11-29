@@ -6,6 +6,7 @@ import { Button, Modal, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
 import { ReferenceImportReview, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
+import { treePathLabels } from "./treePaths";
 
 type Source = { ticket: string; name: string };
 type WireRoot = { local: string } | { id: string };
@@ -72,6 +73,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [source, setSource] = useState<Source | null>(null);
   const [details, setDetails] = useState<PackageDetails | null>(null);
   const [chosenParent, setParent] = useState<string|null>(null);
+  const [parentQuery, setParentQuery] = useState("");
   const [portable, setPortable] = useState(false);
   const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
   const [scopeQuery, setScopeQuery] = useState("");
@@ -126,12 +128,18 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const parentRole = details && mountRole(details, effectiveRoots);
   const topicScope = parentRole === "direction";
   const candidates = tree.filter(({record}) => record.kind === "category" && record.fields.role === parentRole);
+  const paths = useMemo(() => treePathLabels(tree), [tree]);
   const defaultParent = candidates.find(({record}) => record.id === context?.id)?.record.id ?? "";
   const canMountAtRoot = parentRole === "branch" && !externalRoots.length;
   const parent = chosenParent !== null && (chosenParent === "" ||
     (chosenParent === "root" && canMountAtRoot) || candidates.some(({record}) => record.id === chosenParent))
     ? chosenParent : defaultParent;
   const mountAtRoot = parent === "root";
+  const parentTerm = parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const matchingParents = candidates.filter(({record}) => record.id === parent ||
+    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(parentTerm));
+  const hasParentMatch = !parentTerm || candidates.some(({record}) =>
+    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(parentTerm));
   const returning = sourceTask && !portable;
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
   const scopePaths = useMemo(() => details ? selectablePaths(details.records) : [], [details]);
@@ -178,7 +186,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       if (!selected) return;
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
-      setSelectedRoots([]); setPortable(false); setParent(null); setMapping({}); setMissing(null);
+      setSelectedRoots([]); setPortable(false); setParent(null); setParentQuery(""); setMapping({}); setMissing(null);
       setScopeQuery(""); setScopePage(0);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
@@ -361,7 +369,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const shown = summary?.data.report ?? ready?.plan.report;
   const allowedParent = !topicTarget && parentRole !== null && !returning;
   return <Modal title={topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
-    {topicTarget ? <p className="quiet-note">目标方向 · {label(topicTarget)}</p>
+    {topicTarget ? <p className="quiet-note path-hint">目标方向 · {paths.get(topicTarget.id) ?? label(topicTarget)}</p>
       : context?.kind === "topic" ? <p className="quiet-note">当前选题 · {label(context)}。更新目标按包内记录匹配。</p>
       : context && !details && <p className="quiet-note">{context.kind === "category" ? "默认上级分类" : "当前板块"} · {label(context)}</p>}
     <div className="import-files">
@@ -391,13 +399,18 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             {task.status !== "open" && " · 任务已关闭或取消"}</p>}
           {taskError && <p className="form-error">{taskError}</p>}
         </div>}
+        {allowedParent && (candidates.length > 20 || parentQuery) && <label>查找{topicScope ? "目标方向" : "上级分类"}
+          <input type="search" value={parentQuery} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
+        </label>}
+        {allowedParent && !hasParentMatch && <p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
         {allowedParent && <label>{topicScope ? "目标方向" : "上级分类"}<select value={parent} onChange={event => {
           setParent(event.target.value); setReady(null);
         }}>
           <option value="">{topicScope ? "依据包内容或显式映射" : "保留包内层级，根记录可直接挂在工作区"}</option>
           {canMountAtRoot&&<option value="root">把选中根记录挂到工作区根目录</option>}
-          {candidates.map(({record, depth}) => <option key={record.id} value={record.id}>{"　".repeat(Math.min(depth, 6))}{label(record)}</option>)}
+          {matchingParents.map(({record}) => <option key={record.id} value={record.id}>{paths.get(record.id) ?? label(record)}</option>)}
         </select></label>}
+        {allowedParent && parent && parent !== "root" && <p className="quiet-note path-hint">所选位置 · {paths.get(parent) ?? parent}</p>}
         {missing && !returning && <div className="output-result">
           <h4>映射包外引用</h4><p className="muted">来源 ID {missing}</p>
           <label>查找本地对象<input type="search" value={externalQuery} onChange={event=>setExternalQuery(event.target.value)}/></label>
@@ -408,7 +421,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             {!!mapping[missing]&&<option value={mapping[missing]}>{mapping[missing]}</option>}
             {[...new Map([...externalItems,...tree.slice(0,100).map(({record})=>record)].map(record=>[record.id,record])).values()]
               .filter(record=>record.id!==mapping[missing])
-              .map(record => <option key={record.id} value={record.id}>{label(record)} · {record.kind}</option>)}
+              .map(record => <option key={record.id} value={record.id}>{paths.get(record.id) ?? label(record)} · {record.kind}</option>)}
           </select></label>
           <label>或指定本地 UUID<input value={mapping[missing]??""} onChange={event=>{
             setMapping(previous=>({...previous,[missing]:event.target.value.trim()}));setReady(null);
