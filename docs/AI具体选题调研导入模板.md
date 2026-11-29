@@ -34,7 +34,7 @@
 2. JSON 顶层只含 `manifest` 和 `records`。一个选题用 `package_type: "topic"`。批量调研多个选题时用 `"selection"`，`roots` 列出各选题的本地键。每次生成新的 `package_id`，`created_at` 使用实际打包时间和时区。
 3. 所有记录使用 `op: "create"` 和唯一的 `record_key`。根记录使用 `kind: "topic"`。可用 `title`、`summary`、`keywords`、`research_as_of` 和 `decision_status: "candidate"` 描述选题。由用户在应用中选择目标方向，因此把方向名称作为调研上下文，并省略选题的 `direction` 字段。分类、方向、工作区 ID 和任务 ID 均省略。
 4. 每个有正文的板块写一条 `kind: "section"`。在 `fields` 内填写 `owner`、`owner_type: "topic"`、`key`、`title` 和 `content_status: "draft"`。Markdown 写进同一记录的 `body` 字符串，和 `fields` 同级。没写的板块可省略。新选题会显示模板中尚未填写的板块。
-5. 要让文献进入工作区文献库，为实际引用的每篇文献建立 `reference`，用 `reference_link` 从选题或板块关联到文献。填写题名 `title` 和类型 `type`，可补作者 `authors`（字符串数组）、年份 `year`（整数）、刊物 `venue`、发布机构 `publisher`、`doi`、其他标识 `identifiers` 和原始链接 `url`。同一篇文献在包内共用一个文献记录键。可在关联的 `note` 中说明用途，正文注明可核实的页码、章节或结论出处。仅写在 Markdown 里的引文会随正文保存。
+5. 要让文献进入工作区文献库，为实际引用的每篇文献建立 `reference`，用 `reference_link` 从选题或板块关联到文献。填写题名 `title` 和类型 `type`，可补作者 `authors`（字符串数组）、年份 `year`（整数）、刊物 `venue`、发布机构 `publisher`、`doi`、其他标识 `identifiers` 和原始链接 `url`。`identifiers` 使用标识类型到字符串的对象，例如 `{"arxiv":"实际 arXiv 编号", "isbn":"实际 ISBN"}`；没有可核实的编号就省略。`url` 使用完整的 HTTP 或 HTTPS 链接。同一篇文献在包内共用一个文献记录键。可在关联的 `note` 中说明用途，正文注明可核实的页码、章节或结论出处。仅写在 Markdown 里的引文会随正文保存。
 
 ### 单文件 JSON 示例
 
@@ -135,7 +135,7 @@
 
 ## 回写一个已有选题
 
-收到本机导出的任务 ZIP 时，以包内 `task.json` 的实际授权和基线为准。根据 `scope.update_rules` 确定可写入的板块 UUID。结合 `context/existing_records.json`、`templates/versions.json` 和用户提供的授权板块清单，将板块 UUID 对应到标题和键。UUID 无法对应时，请用户补充映射。
+收到本机导出的任务 ZIP 时，以包内 `task.json` 的实际授权和基线为准。`context/existing_records.json` 的 `sections` 列出本次选中板块的 UUID、`key` 和标题；`allow_update: true` 且同时列在 `task.json` 的 `scope.update_rules` 中的板块才可回写。`body_file` 是本次附带的原文路径，为 `null` 时表示没有附带原文；若任务要求接续原文，应请用户重新生成任务并勾选「附上正文」，不要猜测或覆盖未知原文。旧任务包可能没有 `sections` 映射，需重新生成任务或请用户补充映射。
 
 无附件的任务结果优先返回一个 UTF-8 JSON。下例演示更新一个板块。填写实际任务 ID、工作区 ID、板块 UUID 和基线，多个获准更新的板块各增加一条记录和对应的 `roots` 引用。
 

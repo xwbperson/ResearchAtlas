@@ -307,6 +307,7 @@ impl Workspace {
             .collect();
             materials.push(json!({"id": candidate.id, "kind": candidate.kind, "revision": candidate.revision, "fields": fields}));
         }
+        let mut sections = Vec::new();
         for id in options.update_sections.union(&options.context_sections) {
             let section = require_record(db, *id)?;
             ensure_active(&section)?;
@@ -327,12 +328,19 @@ impl Workspace {
                 );
             }
             baseline.insert(section.id, baseline_record(&section));
-            if options.context_sections.contains(id) {
-                context.insert(
-                    format!("context/contents/{id}.md"),
-                    markdown.body.unwrap_or_default(),
-                );
-            }
+            let body_file = options.context_sections.contains(id).then(|| {
+                let path = format!("context/contents/{id}.md");
+                context.insert(path.clone(), markdown.body.unwrap_or_default());
+                path
+            });
+            sections.push(json!({
+                "id": section.id,
+                "key": section.fields.get("key"),
+                "title": section.title(),
+                "revision": section.revision,
+                "allow_update": options.update_sections.contains(id),
+                "body_file": body_file,
+            }));
         }
         let topics: Vec<Value> = active_children(db, Kind::Topic, record.id)?
             .iter()
@@ -362,7 +370,7 @@ impl Workspace {
             serde_json::to_string_pretty(&ancestry)?,
         );
         context.insert("context/existing_records.json".into(),
-            serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "baseline": baseline,
+            serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "sections": sections, "baseline": baseline,
                 "read_only_materials": materials, "content_template": {"id": target_template.id,"version":target_template.version},
                 "current_evaluation_id": record.identifier("current_evaluation_id")?}))?);
         context.insert(
@@ -688,6 +696,8 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         - 区分有出处的事实、分析判断和待验证推测。文献列出实际来源和定位。缺少证据时留空。\n\
         - 使用 ResearchAtlas 交换包 1.0，并返回原任务 ID {task_id} 和工作区 ID {workspace_id}。\n\
         - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
+        - 查看 context/existing_records.json 的 sections，将板块 ID 对应到名称和键；只有 allow_update 为 true 且 task.json 中授权的板块可以回写。body_file 为 null 表示未附正文。\n\
+        - 回写已有板块时，从 task.json 的 baseline 复制其 revision 和 body_hash，用作 expect_revision 和 expect_body_hash。\n\
         - 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n\n## 评分模板快照\n\n{score_rules}\n",
         task_type = payload.task_type,
         task_id = payload.task_id,
