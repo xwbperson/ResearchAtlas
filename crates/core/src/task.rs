@@ -35,6 +35,8 @@ pub struct TaskOptions {
     #[serde(default)]
     pub include_references: bool,
     #[serde(default)]
+    pub include_reference_attachments: bool,
+    #[serde(default)]
     pub include_resources: bool,
     #[serde(default)]
     pub include_evaluations: bool,
@@ -163,6 +165,14 @@ impl ResearchTask {
             .values()
             .any(|choice| choice.id == id && choice.version == version)
     }
+
+    pub(crate) fn permits_reference_attachments(&self) -> bool {
+        self.payload
+            .scope
+            .create_rules
+            .iter()
+            .any(|rule| rule.kind == Kind::Attachment && rule.owner_scope.contains("new_reference"))
+    }
 }
 
 impl Workspace {
@@ -225,6 +235,12 @@ impl Workspace {
         let workspace_id = uuid(&workspace)?;
         let record = require_record(db, options.target_id)?;
         ensure_active(&record)?;
+        if options.include_reference_attachments && !options.include_references {
+            return Err(Error::new(
+                "INVALID_TARGET",
+                "允许文献附件前，请先授权补充文献",
+            ));
+        }
         if !matches!(record.role(), "branch" | "direction" | "topic") {
             return Err(Error::new(
                 "INVALID_TARGET",
@@ -564,6 +580,26 @@ impl TaskOptions {
                 &["purpose", "locator", "note", "sort_order", "source_note"],
                 &[],
             ));
+            if self.include_reference_attachments {
+                rules.push(rule(
+                    Kind::Attachment,
+                    &["new_reference"],
+                    &[
+                        "display_name",
+                        "original_name",
+                        "sha256",
+                        "size_bytes",
+                        "asset_file",
+                        "omitted",
+                        "extension",
+                        "mime_type",
+                        "description",
+                        "source_note",
+                        "tags",
+                    ],
+                    &[],
+                ));
+            }
         }
         if self.include_resources {
             rules.push(rule(
@@ -590,16 +626,19 @@ impl TaskOptions {
             let types: Vec<_> = [
                 self.include_references.then_some("reference_link"),
                 self.include_resources.then_some("resource_link"),
+                self.include_reference_attachments
+                    .then_some("attachment_link"),
             ]
             .into_iter()
             .flatten()
             .collect();
-            rules.push(rule(
-                Kind::Relation,
-                &["target", "new_topic", "new_direction", "authorized_section"],
-                &["note", "sort_order", "source_note"],
-                &types,
-            ));
+            let mut owners = vec!["target", "new_topic", "new_direction", "authorized_section"];
+            let mut fields = vec!["note", "sort_order", "source_note"];
+            if self.include_reference_attachments {
+                owners.push("new_reference");
+                fields.extend(["display_name_override", "purpose"]);
+            }
+            rules.push(rule(Kind::Relation, &owners, &fields, &types));
         }
         if self.include_evaluations {
             rules.push(rule(
@@ -691,6 +730,16 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         .map(score_snapshot)
         .collect();
     let score_rules = serde_json::to_string_pretty(&scoring).unwrap_or_default();
+    let attachment_rules = if payload
+        .scope
+        .create_rules
+        .iter()
+        .any(|rule| rule.kind == Kind::Attachment)
+    {
+        "已授权新文献附件：有实际文件时返回 ZIP，附件只能关联本次新建的文献；已有文献及其附件只读。"
+    } else {
+        "本任务未授权导入文献附件；如需携带文件，请重新生成任务并授权。"
+    };
     format!(
         "# {task_type}\n\n研究对象为「{title}」。{focus}请阅读随附的上下文、授权和交换包规范。\n\n\
         - 区分有出处的事实、分析判断和待验证推测。文献列出实际来源和定位。缺少证据时留空。\n\
@@ -698,6 +747,7 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
         - 查看 context/existing_records.json 的 sections，将板块 ID 对应到名称和键；只有 allow_update 为 true 且 task.json 中授权的板块可以回写。body_file 为 null 表示未附正文。\n\
         - 回写已有板块时，从 task.json 的 baseline 复制其 revision 和 body_hash，用作 expect_revision 和 expect_body_hash。\n\
+        - {attachment_rules}\n\
         - 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n\n## 评分模板快照\n\n{score_rules}\n",
         task_type = payload.task_type,
         task_id = payload.task_id,
@@ -832,6 +882,8 @@ pub(crate) fn validate_task_effects(
     editor: &Editor<'_>,
     task: &ResearchTask,
     input_effects: &[(Kind, Uuid, String, Fields)],
+    matched_references: &BTreeSet<Uuid>,
+    asset_changes: &[String],
 ) -> Result<()> {
     let effects = editor.effects()?;
     let newborn: HashMap<Uuid, &Record> = effects
@@ -841,6 +893,23 @@ pub(crate) fn validate_task_effects(
         .collect();
     let scope = &task.payload.scope;
     let mut readable = scope.read_only_refs.clone();
+    for hash in asset_changes {
+        let belongs_to_new_attachment = newborn.values().any(|record| {
+            record.kind == Kind::Attachment
+                && record.fields.get("sha256").and_then(Value::as_str) == Some(hash)
+        });
+        let before: Option<String> = editor.db.query_row(
+            "SELECT before_state FROM asset_history WHERE operation_id=?1 AND sha256=?2",
+            params![editor.operation.to_string(), hash],
+            |row| row.get(0),
+        )?;
+        if !task.permits_reference_attachments() || !belongs_to_new_attachment || before.is_some() {
+            return Err(scope_error(
+                task.payload.target.id,
+                "任务只允许为新建文献带入新附件，不允许修改既有共享资产",
+            ));
+        }
+    }
     if let Some(limit) = scope.topic_limit {
         let already: i64 = editor.db.query_row(
             "SELECT count(*) FROM change_entries ce JOIN research_task_returns tr ON tr.operation_id=ce.operation_id
@@ -873,16 +942,41 @@ pub(crate) fn validate_task_effects(
         };
         if action == "reuse" && *kind == Kind::Reference && !scope.read_only_refs.contains(id) {
             if !scope.allow_reference_reuse
-                || matching_reference(editor.db, fields)?.is_none_or(|target| target.id != *id)
+                || (!matched_references.contains(id)
+                    && matching_reference(editor.db, fields)?.is_none_or(|target| target.id != *id))
             {
                 return Err(scope_error(*id, "既有文献未获只读复用授权"));
             }
             readable.insert(*id);
         }
+        if *kind == Kind::Attachment {
+            if !task.permits_reference_attachments()
+                || fields.get("asset_file").and_then(Value::as_str).is_none()
+            {
+                return Err(scope_error(*id, "任务未授权文献附件，或附件缺少实际文件"));
+            }
+            if action == "reuse" {
+                let local = require_record(editor.db, *id)?;
+                if local.kind != Kind::Attachment
+                    || local.fields.get("sha256") != fields.get("sha256")
+                {
+                    return Err(scope_error(*id, "复用附件与提供的文件不一致"));
+                }
+                readable.insert(*id);
+            }
+        }
         if action == "reuse" && *kind == Kind::Resource && !scope.read_only_refs.contains(id) {
             return Err(scope_error(*id, "既有资源未获只读复用授权"));
         }
         if action == "create" {
+            if *kind == Kind::Relation
+                && fields.get("relation_type") != Some(&json!("attachment_link"))
+                && ["display_name_override", "purpose"]
+                    .iter()
+                    .any(|key| fields.contains_key(*key))
+            {
+                return Err(scope_error(*id, "文献附件字段不能用于其他关联"));
+            }
             for field in fields.keys() {
                 let allowed = if field == "body_file" {
                     rule.fields.contains("body")
@@ -901,6 +995,18 @@ pub(crate) fn validate_task_effects(
             )
         {
             let local = require_record(editor.db, *id)?;
+            if *kind == Kind::Relation
+                && task.permits_reference_attachments()
+                && local.fields.get("relation_type") == Some(&json!("attachment_link"))
+                && local
+                    .scope_id
+                    .is_some_and(|owner| readable.contains(&owner))
+                && local
+                    .identifier("to_id")?
+                    .is_some_and(|target| readable.contains(&target))
+            {
+                continue;
+            }
             validate_created(editor.db, task, &local, &newborn, &readable)?;
         }
     }
@@ -1027,6 +1133,8 @@ fn validate_created(
         "new_topic"
     } else if owner_role == Some("direction") {
         "new_direction"
+    } else if owner_role == Some("reference") {
+        "new_reference"
     } else if owner_role == Some("section")
         || owner.is_some_and(|owner| scope.update_rules.contains_key(&owner))
     {
@@ -1123,7 +1231,9 @@ fn validate_created(
             if !rule.is_some_and(|rule| {
                 rule.owner_scope.contains(owner_scope)
                     && rule.relation_types.contains(relation_type)
-            }) {
+            }) || (relation_type == "attachment_link" && owner_scope != "new_reference")
+                || (relation_type != "attachment_link" && owner_scope == "new_reference")
+            {
                 return Err(scope_error(record.id, "新增关联的所有者或类型未获授权"));
             }
             let target = record
@@ -1156,6 +1266,23 @@ fn validate_created(
                 })
             {
                 return Err(scope_error(record.id, "全局材料缺少本次调研所需的显式关联"));
+            }
+        }
+        Kind::Attachment => {
+            let attachment_id = record.id.to_string();
+            let linked = newborn.values().any(|item| {
+                item.kind == Kind::Relation
+                    && item.fields.get("relation_type") == Some(&json!("attachment_link"))
+                    && item.fields.get("to_id").and_then(Value::as_str)
+                        == Some(attachment_id.as_str())
+                    && item.scope_id.is_some_and(|owner| {
+                        newborn
+                            .get(&owner)
+                            .is_some_and(|reference| reference.kind == Kind::Reference)
+                    })
+            });
+            if !rule.is_some_and(|rule| rule.owner_scope.contains("new_reference")) || !linked {
+                return Err(scope_error(record.id, "附件必须属于本次新建的授权文献"));
             }
         }
         _ => return Err(scope_error(record.id, "新增对象类型超出原任务范围")),

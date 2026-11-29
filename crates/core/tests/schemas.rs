@@ -186,6 +186,15 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
     assert_eq!(tree[1]["id"], json!(direction));
     let records: Value = serde_json::from_str(&files["context/existing_records.json"]).unwrap();
     assert_eq!(records["topics"][0]["id"], json!(topic));
+    assert_eq!(records["sections"].as_array().unwrap().len(), 1);
+    assert_eq!(records["sections"][0]["id"], json!(public.id));
+    assert_eq!(records["sections"][0]["key"], public.fields["key"]);
+    assert_eq!(records["sections"][0]["title"], public.title());
+    assert_eq!(records["sections"][0]["allow_update"], true);
+    assert_eq!(
+        records["sections"][0]["body_file"],
+        format!("context/contents/{}.md", public.id)
+    );
     assert_eq!(records["current_evaluation_id"], json!(evaluation));
     assert_eq!(
         records["content_template"],

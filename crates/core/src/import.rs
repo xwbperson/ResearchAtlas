@@ -740,7 +740,7 @@ struct Importer<'a, 'b> {
     workspace_id: Uuid,
     mapping: HashMap<usize, Mapping>,
     report: ImportReport,
-    template_or_asset_changed: bool,
+    template_changed: bool,
     instantiate: Vec<Uuid>,
     current: Vec<(Uuid, Option<WireRef>)>,
     root_indices: HashSet<usize>,
@@ -765,7 +765,10 @@ fn execute_import(
     let package = graph.package;
     if request.topics_only {
         verify_topic_import(db, graph, request, intent)?;
-    } else if !package.only_create() && !request.reference_choices.is_empty() {
+    } else if !package.only_create()
+        && intent != ImportIntent::TaskReturn
+        && !request.reference_choices.is_empty()
+    {
         return Err(Error::new(
             "INVALID_IMPORT_OPTIONS",
             "文献及 PDF 冲突处理适用于新增选题的导入",
@@ -846,7 +849,15 @@ fn execute_import(
         params![package.manifest.package_id.to_string(), package.fingerprint, operation.to_string()],
     )?;
     let (mut order, mut root_indices, mut roots) = graph.selected(request)?;
-    let paper_order = if request.topics_only {
+    let read_only_reuse = task
+        .as_ref()
+        .is_some_and(|task| task.permits_reference_attachments());
+    let paper_order = if request.topics_only
+        || (read_only_reuse
+            && order
+                .iter()
+                .any(|&index| package.records[index].kind == "attachment"))
+    {
         Some(order.clone())
     } else if package.only_create() {
         let topics: Vec<_> = order
@@ -918,8 +929,10 @@ fn execute_import(
             }
         }
     }
-    let papers = match paper_order {
-        Some(paper_order) => papers::plan(db, graph, &paper_order, &order, request)?,
+    let mut papers = match paper_order {
+        Some(paper_order) => {
+            papers::plan(db, graph, &paper_order, &order, request, read_only_reuse)?
+        }
         None => papers::Plan::default(),
     };
     let effective_request;
@@ -930,7 +943,16 @@ fn execute_import(
         effective
             .skip_records
             .extend(papers.skipped.iter().cloned());
-        (order, root_indices, roots) = graph.selected(&effective)?;
+        let (remaining, selected_roots, selected_refs) = graph.selected(&effective)?;
+        let retained: HashSet<_> = remaining.iter().copied().collect();
+        for position in order.iter().filter(|position| !retained.contains(position)) {
+            let key = package.records[*position].record_key.clone();
+            effective.skip_records.insert(key.clone());
+            papers.skipped.insert(key);
+        }
+        order = remaining;
+        root_indices = selected_roots;
+        roots = selected_refs;
         effective_request = effective;
         &effective_request
     };
@@ -966,7 +988,7 @@ fn execute_import(
         intent,
         workspace_id,
         mapping: HashMap::new(),
-        template_or_asset_changed: false,
+        template_changed: false,
         report: ImportReport {
             intent,
             records: Vec::new(),
@@ -1046,7 +1068,11 @@ fn execute_import(
                     raw.entity_kind()?,
                     mapping.id,
                     action.to_owned(),
-                    raw.fields.clone(),
+                    if raw.kind == "attachment" {
+                        package.attachment_fields(raw)?
+                    } else {
+                        raw.fields.clone()
+                    },
                 ));
             }
         }
@@ -1079,13 +1105,25 @@ fn execute_import(
         set_current(&mut importer.editor, owner, mapped)?;
     }
     if let Some(task) = &task {
-        if importer.template_or_asset_changed {
+        if importer.template_changed {
             return Err(crate::task::scope_error(
                 task.payload.target.id,
-                "该任务未授权写入物理资产或创建模板",
+                "该任务未授权创建模板",
             ));
         }
-        crate::task::validate_task_effects(&importer.editor, task, &task_effects)?;
+        let matched_references = importer
+            .papers
+            .references
+            .values()
+            .filter_map(|id| *id)
+            .collect();
+        crate::task::validate_task_effects(
+            &importer.editor,
+            task,
+            &task_effects,
+            &matched_references,
+            &importer.report.asset_changes,
+        )?;
     }
     importer.report.additional_changes = importer
         .editor
@@ -1104,8 +1142,9 @@ fn execute_import(
                 "reason": if importer.papers.skipped.contains(&record.record_key) { "reference_conflict_skipped" } else { "outside_selection" }
             }));
     }
-    let changed =
-        importer.template_or_asset_changed || !importer.report.additional_changes.is_empty();
+    let changed = importer.template_changed
+        || !importer.report.asset_changes.is_empty()
+        || !importer.report.additional_changes.is_empty();
     if let Some(task) = task.filter(|_| changed) {
         crate::task::note_return(
             db,
@@ -1829,7 +1868,6 @@ impl Importer<'_, '_> {
         }
         let path = file.map(|name| self.graph.package.file(name)).transpose()?;
         if register_asset(&mut self.editor, hash, size, path.as_deref())? {
-            self.template_or_asset_changed = true;
             self.report.asset_changes.push(hash.into());
         }
         Ok(())
@@ -1901,7 +1939,7 @@ impl Importer<'_, '_> {
             ));
         }
         persist_template(self.editor.db, &template)?;
-        self.template_or_asset_changed = true;
+        self.template_changed = true;
         Ok((
             Mapping {
                 id,

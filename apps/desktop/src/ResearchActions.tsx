@@ -164,7 +164,7 @@ function chooseId(current: string[], id: string, include: boolean) {
 }
 
 const TASK_KINDS:Record<string,string>={category:"方向",topic:"选题",section:"调研板块",reference:"参考文献",
-  reference_evidence:"文献证据",resource:"科研资源",evaluation:"候选评估",relation:"关联"};
+  reference_evidence:"文献证据",resource:"科研资源",attachment:"新文献的附件",evaluation:"候选评估",relation:"关联"};
 
 function TaskScopeSummary({payload}:{payload:TaskPayload}) {
   const {scope}=payload;
@@ -197,7 +197,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const [taskType, setTaskType] = useState(taskTypes[0]);
   const [options, setOptions] = useState({
     create_topics: role === "direction", create_directions: role === "branch",
-    topic_markdown: false, include_references: false, include_resources: false, include_evaluations: false, include_constraints: false,
+    topic_markdown: false, include_references: false, include_reference_attachments: false, include_resources: false, include_evaluations: false, include_constraints: false,
   });
   const [limit, setLimit] = useState("5");
   const [authorizedSections, setAuthorizedSections] = useState<string[]>([]);
@@ -238,7 +238,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       create_directions:type==="科研方向探索",
       include_evaluations:type==="重新评估",
       include_references:type==="补充文献"||type==="领域文献调研",
-      include_resources:false,topic_markdown:false,
+      include_resources:false,include_reference_attachments:false,topic_markdown:false,
     }));
     setAuthorizedSections(type==="方向前沿更新"?sections.filter(item=>field(item,"key")==="frontier").map(item=>item.id):[]);
   }
@@ -283,6 +283,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
           ["create_topics", "新增候选选题", role === "direction" || options.create_directions],
           ["topic_markdown", "填充新对象的调研板块", options.create_topics || options.create_directions],
           ["include_references", "补充文献、引用和证据", true],
+          ["include_reference_attachments", "允许新文献附带文件", options.include_references],
           ["include_resources", "补充科研资源", true],
           ["include_evaluations", "生成候选评估", role !== "branch"],
           ["include_constraints", "附上个人科研约束", true],
@@ -290,8 +291,10 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
           <label key={key} className="check-field"><input type="checkbox" checked={options[key]}
             onChange={event => setOptions(current => ({ ...current, [key]: event.target.checked,
               ...(key === "create_directions" && !event.target.checked ? {create_topics:false} : {}),
+              ...(key === "include_references" && !event.target.checked ? {include_reference_attachments:false} : {}),
             }))}/>{title}</label>)}
       </div>
+      {options.include_reference_attachments && <p className="quiet-note">附件仅随本次新建的文献导入。复用已有文献时保留已有附件；需要带入新附件可选择另建文献。</p>}
       {options.create_topics && <label>新增选题上限<input type="number" min="1" max="1000" value={limit} onChange={event => setLimit(event.target.value)}/></label>}
       {!!sections.length && <details className="task-sections"><summary>选择现有板块的授权与上下文</summary>
         <div>{sections.map(item => <div className="task-section-row" key={item.id}>

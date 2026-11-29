@@ -19,6 +19,7 @@ export interface ReferenceConflict {
   source: Citation;
   pdfs: Pdf[];
   can_separate: boolean;
+  read_only_reuse?: boolean;
   candidates: {id: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean}[];
 }
 
@@ -47,8 +48,8 @@ export function ReferenceImportReview({conflicts, choices, onChange}: {
   choices: Record<string, ReferenceChoice>;
   onChange: (key: string, choice?: ReferenceChoice) => void;
 }) {
-  return <section aria-label="文献及 PDF 冲突">
-    <h3>确认文献及 PDF</h3>
+  return <section aria-label="文献及附件冲突">
+    <h3>确认文献及附件</h3>
     {conflicts.map(conflict => {
       const choice = choices[conflict.record_key];
       const value = choice?.action === "reuse"
@@ -68,7 +69,7 @@ export function ReferenceImportReview({conflicts, choices, onChange}: {
         }}>
           <option value="">请选择</option>
           {conflict.candidates.map((row, index) => <optgroup key={row.id} label={"本地候选 " + (index + 1) + " · " + row.reference.title}>
-            {row.pdf_differs ? <>
+            {conflict.read_only_reuse ? <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option> : row.pdf_differs ? <>
               <option value={"reuse:" + row.id}>复用文献，保留本地 PDF</option>
               <option value={"versions:" + row.id}>复用文献，保留两版 PDF</option>
             </> : <option value={"versions:" + row.id}>复用文献及其附件</option>}

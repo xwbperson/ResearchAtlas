@@ -149,7 +149,7 @@ struct LibraryIndex {
 }
 
 impl LibraryIndex {
-    fn load(db: &Connection) -> Result<Self> {
+    fn load(db: &Connection, include_non_pdf: bool) -> Result<Self> {
         let mut index = Self::default();
         let mut papers = db.prepare(
             "SELECT id, fields FROM records WHERE kind='reference' AND deleted_at IS NULL",
@@ -192,7 +192,7 @@ impl LibraryIndex {
         })? {
             let (paper, attachment, fields) = row?;
             let fields = serde_json::from_str::<Fields>(&fields)?;
-            if is_pdf(&fields) {
+            if include_non_pdf || is_pdf(&fields) {
                 let id = crate::diagnostics::parse_id(&paper)?;
                 let file = Pdf {
                     name: text(&fields, "display_name").to_owned(),
@@ -224,6 +224,7 @@ pub(super) fn plan(
     order: &[usize],
     all_order: &[usize],
     request: &ImportRequest,
+    read_only_reuse: bool,
 ) -> Result<Plan> {
     let package = graph.package;
     let incoming_refs: Vec<_> = order
@@ -243,7 +244,7 @@ pub(super) fn plan(
     if incoming_refs.is_empty() {
         return Ok(result);
     }
-    let known = LibraryIndex::load(db)?;
+    let known = LibraryIndex::load(db, read_only_reuse)?;
     let mut incoming_files: HashMap<&str, Vec<IncomingPdf>> = HashMap::new();
     for &position in order {
         let link = &package.records[position];
@@ -262,7 +263,7 @@ pub(super) fn plan(
         let attachment = &package.records[attachment];
         if paper.kind != "reference"
             || attachment.kind != "attachment"
-            || !is_pdf(&attachment.fields)
+            || (!read_only_reuse && !is_pdf(&attachment.fields))
         {
             continue;
         }
@@ -396,14 +397,24 @@ pub(super) fn plan(
                         .any(|(_, local)| local.sha256 == incoming.file.sha256)
                 })
         };
+        let adds_pdf = |id: Uuid| {
+            let known_files = known.file_list(id);
+            files.iter().any(|incoming| {
+                !known_files
+                    .iter()
+                    .any(|(_, local)| local.sha256 == incoming.file.sha256)
+            })
+        };
         let automatically_reuse = candidates.first().copied().filter(|id| {
             candidates.len() == 1
                 && exact.contains(id)
                 && !pdf_differs(*id)
+                && (!read_only_reuse || !adds_pdf(*id))
                 && (previous.is_some() || !different_metadata(source, &known.fields[id]))
         });
         let (resolved, keep_pdfs) = match choice {
-            Some(ReferenceChoice::Reuse { id, keep_incoming_pdfs }) if candidates.contains(id) => (Some(*id), *keep_incoming_pdfs),
+            Some(ReferenceChoice::Reuse { id, keep_incoming_pdfs }) if candidates.contains(id)
+                && !(read_only_reuse && *keep_incoming_pdfs && adds_pdf(*id)) => (Some(*id), *keep_incoming_pdfs),
             Some(ReferenceChoice::Separate) if identifiable && previous.is_none() && (!candidates.is_empty() || renamed) => (None, true),
             Some(ReferenceChoice::Separate) if previous.is_some() => (previous, true),
             Some(_) => return Err(Error::new("INVALID_IMPORT_OPTIONS", "文献处理选项已失效，请重新选择")
@@ -416,7 +427,7 @@ pub(super) fn plan(
             None => {
                 conflicts.push(json!({
                     "record_key":key,"source":paper_details(source),"pdfs":files.iter().map(|f| &f.file).collect::<Vec<_>>(),
-                    "can_separate":identifiable && previous.is_none(),
+                    "can_separate":identifiable && previous.is_none(), "read_only_reuse":read_only_reuse,
                     "candidates":candidates.iter().map(|id| json!({
                         "id":id,"reference":paper_details(&known.fields[id]),
                         "pdfs":known.file_list(*id).iter().map(|(_, pdf)| pdf).collect::<Vec<_>>(),
@@ -438,7 +449,7 @@ pub(super) fn plan(
                         .attachments
                         .entry(incoming.attachment.clone())
                         .or_insert(*attachment_id);
-                } else if !keep_pdfs && !local_files.is_empty() {
+                } else if !keep_pdfs && (read_only_reuse || !local_files.is_empty()) {
                     result.skipped.insert(incoming.relation.clone());
                 }
             }

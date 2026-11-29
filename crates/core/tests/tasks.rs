@@ -1,4 +1,4 @@
-use research_core::{ImportRequest, TaskOptions, Workspace};
+use research_core::{ImportRequest, Kind, RecordQuery, ReferenceChoice, TaskOptions, Workspace};
 use serde_json::{Value, json};
 use std::path::Path;
 use uuid::Uuid;
@@ -332,6 +332,201 @@ fn original_task_checks_the_actual_plan_and_uses_its_saved_section_baseline() {
 
 fn request(value: Value) -> ImportRequest {
     serde_json::from_value(value).unwrap()
+}
+
+fn task_paper_package(
+    path: &Path,
+    workspace: Uuid,
+    task: Uuid,
+    target: Uuid,
+    title: &str,
+    pdf: &[u8],
+) {
+    task_result(
+        path,
+        workspace,
+        task,
+        "direction",
+        json!([{"id":target}]),
+        json!([
+            {"record_key":"paper","kind":"reference","op":"create","fields":{
+                "title":title,"type":"article","authors":["Author"],"year":2024}},
+            {"record_key":"citation","kind":"relation","op":"create","fields":{
+                "relation_type":"reference_link","from":{"id":target},"from_type":"category",
+                "to":{"local":"paper"},"to_type":"reference"}},
+            {"record_key":"pdf","kind":"attachment","op":"create","fields":{
+                "display_name":"paper.pdf","asset_file":"assets/paper.pdf"}},
+            {"record_key":"pdf_link","kind":"relation","op":"create","fields":{
+                "relation_type":"attachment_link","from":{"local":"paper"},"from_type":"reference",
+                "to":{"local":"pdf"},"to_type":"attachment"}}
+        ]),
+    );
+    std::fs::create_dir(path.join("assets")).unwrap();
+    std::fs::write(path.join("assets/paper.pdf"), pdf).unwrap();
+}
+
+#[test]
+fn task_reference_attachments_require_authority_and_keep_shared_reuse_read_only() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "论文回写").unwrap();
+    let first_target = Uuid::new_v4();
+    let second_target = Uuid::new_v4();
+    direction(&ws, first_target, "第一个方向");
+    direction(&ws, second_target, "第二个方向");
+    let pdf = b"%PDF-1.4\n% task attachment\n%%EOF\n";
+    let create_task = |target, attachments| {
+        ws.register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({"target_id":target,"include_references":true,
+            "include_reference_attachments":attachments}))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let denied_task = create_task(first_target, false);
+    let denied = temp.path().join("未授权附件");
+    task_paper_package(
+        &denied,
+        denied_task.payload.workspace_id,
+        denied_task.payload.task_id,
+        first_target,
+        "论文",
+        pdf,
+    );
+    assert_import_rejected(&ws, request(json!({"path":denied})), "TASK_SCOPE_VIOLATION");
+
+    let allowed_task = create_task(first_target, true);
+    let allowed = temp.path().join("授权附件");
+    task_paper_package(
+        &allowed,
+        allowed_task.payload.workspace_id,
+        allowed_task.payload.task_id,
+        first_target,
+        "论文",
+        pdf,
+    );
+    let allowed_request = request(json!({"path":allowed}));
+    let plan = ws.preview_import(allowed_request.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        allowed_request,
+        plan["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    let reference = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let original = ws.record(reference.id).unwrap();
+    let hash = format!("{:x}", Sha256::digest(pdf));
+    assert_eq!(
+        std::fs::read(
+            ws.root()
+                .join(format!("assets/sha256/{}/{hash}", &hash[..2]))
+        )
+        .unwrap(),
+        pdf
+    );
+
+    let second_task = create_task(second_target, true);
+    let duplicate = temp.path().join("相同文件不同题名");
+    task_paper_package(
+        &duplicate,
+        second_task.payload.workspace_id,
+        second_task.payload.task_id,
+        second_target,
+        "另一标题",
+        pdf,
+    );
+    let mut duplicate_request = request(json!({"path":duplicate}));
+    let conflict = ws.preview_import(duplicate_request.clone()).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(conflict.details["conflicts"][0]["read_only_reuse"], true);
+    duplicate_request.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: reference.id,
+            keep_incoming_pdfs: false,
+        },
+    );
+    let plan = ws.preview_import(duplicate_request.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        duplicate_request,
+        plan["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    assert_eq!(ws.record(reference.id).unwrap(), original);
+    assert_eq!(ws.info().unwrap().reference_count, 1);
+    assert_eq!(
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .len(),
+        1
+    );
+
+    let third_target = Uuid::new_v4();
+    direction(&ws, third_target, "第三个方向");
+    let third_task = create_task(third_target, true);
+    let changed = temp.path().join("已有文献的新附件");
+    task_paper_package(
+        &changed,
+        third_task.payload.workspace_id,
+        third_task.payload.task_id,
+        third_target,
+        "论文",
+        b"%PDF-1.4\n% different attachment\n%%EOF\n",
+    );
+    let mut changed_request = request(json!({"path":changed}));
+    assert_eq!(
+        ws.preview_import(changed_request.clone()).unwrap_err().code,
+        "REFERENCE_REVIEW_REQUIRED"
+    );
+    changed_request.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: reference.id,
+            keep_incoming_pdfs: true,
+        },
+    );
+    assert_eq!(
+        ws.preview_import(changed_request.clone()).unwrap_err().code,
+        "INVALID_IMPORT_OPTIONS"
+    );
+    changed_request.reference_choices.insert(
+        "paper".into(),
+        ReferenceChoice::Reuse {
+            id: reference.id,
+            keep_incoming_pdfs: false,
+        },
+    );
+    let plan = ws.preview_import(changed_request.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        changed_request,
+        plan["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    assert_eq!(ws.record(reference.id).unwrap(), original);
+    assert_eq!(
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Attachment),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .len(),
+        1
+    );
 }
 
 #[test]
