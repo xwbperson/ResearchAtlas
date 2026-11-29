@@ -5,7 +5,8 @@ use crate::package::Package;
 use crate::paths::is_reparse_point;
 use crate::records::{normalize, record_page, require_record};
 use crate::{
-    Error, Fields, ImportIntent, ImportRequest, Kind, Record, RecordQuery, Result, Workspace,
+    Error, Fields, ImportIntent, ImportRequest, Kind, Record, RecordQuery, ReferenceChoice, Result,
+    Workspace,
 };
 use biblatex::{
     Bibliography, Chunk, ChunksExt, Entry, EntryType, RawBibliography, RawChunk, Spanned,
@@ -59,18 +60,70 @@ impl BibliographyFormat {
 
 impl Workspace {
     pub fn bibliography_preview(&self, path: &Path) -> Result<Value> {
+        self.bibliography_preview_with_choices(path, BTreeMap::new(), None, None)
+    }
+
+    pub fn bibliography_preview_with_choices(
+        &self,
+        path: &Path,
+        choices: BTreeMap<String, ReferenceChoice>,
+        expected_fingerprint: Option<&str>,
+        reviewed_revision: Option<i64>,
+    ) -> Result<Value> {
         let package = read_bibliography(path)?;
+        verify_source(&package, &choices, expected_fingerprint)?;
+        if !choices.is_empty() && reviewed_revision.is_none() {
+            return Err(Error::new(
+                "INVALID_INPUT",
+                "处理文献冲突时请提供核对的工作区修订",
+            ));
+        }
+        let fingerprint = package.fingerprint.clone();
         let rows = package.records.iter().map(|row| {
             json!({"key": row.record_key, "title": row.fields["title"], "authors": row.fields["authors"], "doi": row.fields.get("doi")})
         }).collect::<Vec<_>>();
-        let mut result = self.preview_loaded_import(package, import_request(path))?;
+        let mut result = self
+            .preview_loaded_import(package, import_request(path, choices))
+            .map_err(|mut error| {
+                if reviewed_revision
+                    .zip(error.details["workspace_revision"].as_i64())
+                    .is_some_and(|(expected, actual)| expected != actual)
+                {
+                    return Error::new("PLAN_STALE", "工作区已变化，请重新核对文献冲突");
+                }
+                if error.code == "REFERENCE_REVIEW_REQUIRED"
+                    || (error.code == "IMPORT_MAPPING_CONFLICT"
+                        && error.details["reference_skip_supported"] == true)
+                {
+                    error.details["source_fingerprint"] = json!(fingerprint);
+                }
+                error
+            })?;
+        if reviewed_revision
+            .is_some_and(|expected| result["workspace_revision"].as_i64() != Some(expected))
+        {
+            return Err(Error::new("PLAN_STALE", "工作区已变化，请重新核对文献冲突"));
+        }
         result["references"] = json!(rows);
+        result["source_fingerprint"] = json!(fingerprint);
         Ok(result)
     }
 
     pub fn bibliography_import(&self, path: &Path, operation: Uuid, plan: String) -> Result<Value> {
+        self.bibliography_import_with_choices(path, operation, plan, BTreeMap::new(), None)
+    }
+
+    pub fn bibliography_import_with_choices(
+        &self,
+        path: &Path,
+        operation: Uuid,
+        plan: String,
+        choices: BTreeMap<String, ReferenceChoice>,
+        expected_fingerprint: Option<&str>,
+    ) -> Result<Value> {
         let package = read_bibliography(path)?;
-        self.apply_loaded_import(operation, package, import_request(path), plan)
+        verify_source(&package, &choices, expected_fingerprint)?;
+        self.apply_loaded_import(operation, package, import_request(path, choices), plan)
     }
 
     pub fn bibliography_export(
@@ -127,10 +180,31 @@ impl Workspace {
     }
 }
 
-fn import_request(path: &Path) -> ImportRequest {
+fn verify_source(
+    package: &Package,
+    choices: &BTreeMap<String, ReferenceChoice>,
+    expected_fingerprint: Option<&str>,
+) -> Result<()> {
+    if !choices.is_empty() && expected_fingerprint.is_none() {
+        return Err(Error::new(
+            "INVALID_INPUT",
+            "处理文献冲突时请提供来源文件指纹",
+        ));
+    }
+    if expected_fingerprint.is_some_and(|expected| expected != package.fingerprint) {
+        return Err(Error::new(
+            "SOURCE_CHANGED",
+            "文献文件已变化，请重新导入并核对冲突",
+        ));
+    }
+    Ok(())
+}
+
+fn import_request(path: &Path, choices: BTreeMap<String, ReferenceChoice>) -> ImportRequest {
     ImportRequest {
         path: path.to_owned(),
         intent: Some(ImportIntent::PortableCreate),
+        reference_choices: choices,
         ..Default::default()
     }
 }

@@ -1,12 +1,13 @@
-import { useMemo, useState } from "react";
-import { chooseBibliography, errorText, exportBibliography, label, request, type BibliographyFormat, type Item } from "./api";
+import { useMemo, useRef, useState } from "react";
+import { chooseBibliography, errorCode, errorText, exportBibliography, label, request, type BibliographyFormat, type Item } from "./api";
 import { Button, Modal } from "./components";
+import { ReferenceImportReview, type ArchivedReferenceRecord, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
 
 type CitationSource = {ticket: string; name: string};
 type PreviewRow = {key: string; title: string; doi: string | null; authors: string[]};
 type ImportAction = "create" | "reuse" | "already_applied" | "already_modified" | "skip";
 type ImportReport = {records: {record_key: string; action: ImportAction}[]};
-type CitationPreview = {plan: string; report: ImportReport; references: PreviewRow[]};
+type CitationPreview = {plan: string; source_fingerprint: string; report: ImportReport; references: PreviewRow[]};
 const labels: Record<ImportAction, string> = {create: "新增", reuse: "复用本地记录", already_applied: "此前已导入", already_modified: "已导入，后续已修改", skip: "跳过"};
 
 function counts(report: ImportReport) {
@@ -25,34 +26,106 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
   const [result, setResult] = useState<ImportReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
+  const [fingerprint, setFingerprint] = useState<string | null>(null);
+  const [reviewedRevision, setReviewedRevision] = useState<number | null>(null);
+  const [conflicts, setConflicts] = useState<ReferenceConflict[]>([]);
+  const [missingMapping, setMissingMapping] = useState<string | null>(null);
+  const [choices, setChoices] = useState<Record<string, ReferenceChoice>>({});
+  const submitting = useRef(false);
   const actions = useMemo(() => new Map(preview?.report.records.map(row => [row.record_key, row.action])), [preview]);
+  const skipped = preview?.references.filter(row=>!actions.has(row.key) || actions.get(row.key) === "skip").length ?? 0;
   const pageSize = 25;
 
   async function choose() {
-    setBusy(true); setFailure("");
+    if (submitting.current) return;
+    submitting.current = true; setBusy(true); setFailure(""); setNotice("");
     try {
       const selected = await chooseBibliography(token);
       if (!selected) return;
       setSource(selected); setPreview(null); setResult(null); setPage(0);
+      setFingerprint(null); setReviewedRevision(null); setConflicts([]); setMissingMapping(null); setChoices({});
     } catch (error) {
       setFailure(errorText(error));
-    } finally { setBusy(false); }
+    } finally { submitting.current = false; setBusy(false); }
   }
 
   async function apply() {
-    if (!source || busy) return;
-    setBusy(true); setFailure("");
+    if (!source || submitting.current) return;
+    submitting.current = true; setBusy(true); setFailure(""); setNotice("");
     try {
-      const checked = await request<CitationPreview>(token, "reference bibliography-preview", {ticket: source.ticket});
-      const applied = await request<{data: {report: ImportReport}}>(token, "reference bibliography-import", {
-        ticket: source.ticket, plan: checked.plan, operation_id: crypto.randomUUID(),
-      });
+      const options = {ticket:source.ticket, reference_choices:choices, source_fingerprint:fingerprint, reviewed_revision:reviewedRevision};
+      const checked = await request<CitationPreview>(token, "reference bibliography-preview", options);
+      const operation = crypto.randomUUID();
+      let applied: {data: {report: ImportReport}};
+      try {
+        applied = await request(token, "reference bibliography-import", {
+          ...options, source_fingerprint:checked.source_fingerprint, plan:checked.plan, operation_id:operation,
+        });
+      } catch (error) {
+        const committed = await request<{data: {report: ImportReport}} | null>(token, "import status", {operation_id:operation}).catch(()=>null);
+        if (!committed) throw error;
+        applied = committed;
+      }
       setPreview(checked);
       setResult(applied.data.report);
+      setConflicts([]); setMissingMapping(null);
       onChanged();
     } catch (error) {
       setFailure(errorText(error));
-    } finally { setBusy(false); }
+      if (errorCode(error) === "SOURCE_CHANGED") {
+        setFingerprint(null); setReviewedRevision(null); setConflicts([]); setMissingMapping(null); setChoices({});
+      } else if (errorCode(error) === "REFERENCE_REVIEW_REQUIRED" && error && typeof error === "object" &&
+          "details" in error && error.details && typeof error.details === "object" &&
+          "conflicts" in error.details && Array.isArray(error.details.conflicts) &&
+          "source_fingerprint" in error.details && typeof error.details.source_fingerprint === "string" &&
+          "workspace_revision" in error.details && typeof error.details.workspace_revision === "number") {
+        setFingerprint(error.details.source_fingerprint);
+        setReviewedRevision(error.details.workspace_revision);
+        const nextConflicts = error.details.conflicts as ReferenceConflict[];
+        setConflicts(nextConflicts); setMissingMapping(null);
+        setChoices(current=>{
+          const next = {...current};
+          for (const conflict of nextConflicts) delete next[conflict.record_key];
+          return next;
+        });
+      } else if (errorCode(error) === "IMPORT_MAPPING_CONFLICT" && error && typeof error === "object" &&
+          "details" in error && error.details && typeof error.details === "object" &&
+          "reference_skip_supported" in error.details && error.details.reference_skip_supported === true &&
+          "record_key" in error.details && typeof error.details.record_key === "string" &&
+          "source_fingerprint" in error.details && typeof error.details.source_fingerprint === "string" &&
+          "workspace_revision" in error.details && typeof error.details.workspace_revision === "number") {
+        setFingerprint(error.details.source_fingerprint);
+        setReviewedRevision(error.details.workspace_revision);
+        setConflicts([]); setMissingMapping(error.details.record_key);
+      } else if (["INVALID_IMPORT_OPTIONS", "PLAN_STALE"].includes(errorCode(error))) {
+        setReviewedRevision(null); setConflicts([]); setMissingMapping(null); setChoices({});
+        setFailure("工作区状态或文献选择已变化，请再次点击导入并重新核对。");
+      }
+    } finally { submitting.current = false; setBusy(false); }
+  }
+
+  async function restoreReferences(records: ArchivedReferenceRecord[]) {
+    if (submitting.current || !records.length) return;
+    submitting.current = true; setBusy(true); setFailure(""); setNotice("");
+    const operation = crypto.randomUUID();
+    try {
+      try {
+        await request(token, "batch apply", {operation_id:operation, operations:records.map(record=>({
+          action:"archive", id:record.id, expect_revision:record.revision, archived:false,
+        }))});
+      } catch (error) {
+        const committed = await request<unknown | null>(token, "batch status", {operation_id:operation}).catch(()=>null);
+        if (!committed) throw error;
+      }
+      setReviewedRevision(null); setConflicts([]); setChoices({}); onChanged();
+      setNotice("已单独取消归档。请再次点击导入，重新核对文献。");
+    } catch (error) {
+      if (["REVISION_CONFLICT", "RECORD_DELETED", "RECORD_NOT_FOUND"].includes(errorCode(error))) {
+        setReviewedRevision(null); setConflicts([]); setChoices({});
+        setFailure("文献状态已变化，请再次点击导入后重新核对。");
+      } else setFailure(errorText(error));
+    } finally { submitting.current = false; setBusy(false); }
   }
 
   const report = result ?? preview?.report;
@@ -64,7 +137,24 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
     </div>
     {busy && <p role="status">正在处理文献文件</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {missingMapping && <div className="inline-alert">
+      <p>此文件曾导入的文献已删除或不可用，可以跳过该文献并继续导入其余条目。</p>
+      <Button disabled={busy} onClick={()=>{
+        setChoices(current=>({...current,[missingMapping]:{action:"skip"}}));
+        setMissingMapping(null); setFailure(""); setNotice("已选择跳过该文献，请再次点击导入。");
+      }}>跳过该文献</Button>
+    </div>}
+    {conflicts.length > 0 && <ReferenceImportReview conflicts={conflicts} choices={choices} disabled={busy}
+      onRestore={records=>void restoreReferences(records)} onChange={(key, choice)=>{
+        setChoices(current=>{
+          const next = {...current};
+          if (choice) next[key] = choice; else delete next[key];
+          return next;
+        });
+      }}/>}
     {totals && <p role="status">导入完成 · 新增 {totals.created} 条 · 复用 {totals.reused} 条
+      {skipped > 0 && ` · 跳过 ${skipped} 条`}
       {totals.applied > 0 && ` · 此前已导入 ${totals.applied} 条`}
       {totals.modified > 0 && ` · 已导入且后续修改 ${totals.modified} 条，已保留本地内容`}</p>}
     {preview && result && <>
@@ -84,7 +174,8 @@ export function BibliographyImport({token, onClose, onChanged}: {token: string; 
     </>}
     <div className="modal-actions">
       <Button onClick={onClose} disabled={busy}>{result ? "完成" : "关闭"}</Button>
-      {source && !result && <Button variant="primary" onClick={() => void apply()} disabled={busy}>导入文献</Button>}
+      {source && !result && <Button variant="primary" onClick={() => void apply()}
+        disabled={busy || !!missingMapping || conflicts.some(conflict=>!choices[conflict.record_key])}>导入文献</Button>}
     </div>
   </Modal>;
 }

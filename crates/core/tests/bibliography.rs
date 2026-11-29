@@ -1,5 +1,6 @@
-use research_core::{BibliographyFormat, Kind, RecordQuery, Workspace};
+use research_core::{BibliographyFormat, Kind, RecordQuery, ReferenceChoice, Workspace, dispatch};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use uuid::Uuid;
@@ -43,7 +44,49 @@ fn bibliographies_reuse_confirmed_metadata_and_round_trip_selected_records() {
 "#;
     fs::write(&bib, contents).unwrap();
     let revision = workspace.info().unwrap().workspace_revision;
-    let plan = workspace.bibliography_preview(&bib).unwrap();
+    let mut choices = BTreeMap::new();
+    let mut fingerprint = None::<String>;
+    let mut plan = None;
+    for _ in 0..5 {
+        match workspace.bibliography_preview_with_choices(
+            &bib,
+            choices.clone(),
+            fingerprint.as_deref(),
+            (!choices.is_empty()).then_some(revision),
+        ) {
+            Ok(ready) => {
+                plan = Some(ready);
+                break;
+            }
+            Err(error) if error.code == "REFERENCE_REVIEW_REQUIRED" => {
+                assert_eq!(error.details["workspace_revision"], revision);
+                fingerprint = error.details["source_fingerprint"]
+                    .as_str()
+                    .map(str::to_owned);
+                assert!(fingerprint.is_some());
+                for conflict in error.details["conflicts"].as_array().unwrap() {
+                    let key = conflict["record_key"].as_str().unwrap().to_owned();
+                    let package = conflict["package_candidates"].as_array();
+                    let choice = if let Some(candidate) = package.and_then(|rows| rows.first()) {
+                        ReferenceChoice::ReusePackage {
+                            record_key: candidate["record_key"].as_str().unwrap().to_owned(),
+                            keep_incoming_pdfs: true,
+                        }
+                    } else {
+                        ReferenceChoice::Reuse {
+                            id: Uuid::parse_str(conflict["candidates"][0]["id"].as_str().unwrap())
+                                .unwrap(),
+                            keep_incoming_pdfs: true,
+                        }
+                    };
+                    choices.insert(key, choice);
+                }
+            }
+            Err(error) => panic!("unexpected bibliography error: {error:?}"),
+        }
+    }
+    let plan = plan.expect("all bibliography conflicts should be resolved");
+    assert!(!choices.is_empty());
     assert_eq!(workspace.info().unwrap().workspace_revision, revision);
     let report = plan["report"]["records"].as_array().unwrap();
     assert_eq!(
@@ -60,11 +103,23 @@ fn bibliographies_reuse_confirmed_metadata_and_round_trip_selected_records() {
     let operation = Uuid::new_v4();
     let token = plan["plan"].as_str().unwrap().to_owned();
     let result = workspace
-        .bibliography_import(&bib, operation, token.clone())
+        .bibliography_import_with_choices(
+            &bib,
+            operation,
+            token.clone(),
+            choices.clone(),
+            fingerprint.as_deref(),
+        )
         .unwrap();
     assert_eq!(
         workspace
-            .bibliography_import(&bib, operation, token)
+            .bibliography_import_with_choices(
+                &bib,
+                operation,
+                token,
+                choices,
+                fingerprint.as_deref()
+            )
             .unwrap(),
         result
     );
@@ -142,6 +197,232 @@ fn bibliographies_reuse_confirmed_metadata_and_round_trip_selected_records() {
         }
     }
     assert_eq!(workspace.info().unwrap().workspace_revision, revision);
+}
+
+#[test]
+fn bibliography_conflict_choices_are_bound_to_the_reviewed_source_and_plan() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "文献冲突").unwrap();
+    let existing = Uuid::new_v4();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{
+        "action":"create", "kind":"reference", "id":existing,
+        "fields":{"title":"本地标题", "type":"article", "doi":"10.1234/same", "verification_status":"verified"}
+    }]})).unwrap();
+    let original = workspace.record(existing).unwrap();
+    let source = temporary.path().join("冲突.ris");
+    let contents = "TY  - JOUR\nTI  - 外部不同标题\nDO  - https://doi.org/10.1234/same\nER  -\n";
+    fs::write(&source, contents).unwrap();
+
+    let conflict = dispatch(
+        &workspace,
+        "reference bibliography-preview",
+        json!({"path":source}),
+    )
+    .unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    let fingerprint = conflict.details["source_fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reviewed_revision = conflict.details["workspace_revision"].as_i64().unwrap();
+    let row = &conflict.details["conflicts"][0];
+    assert_eq!(row["candidates"][0]["id"], json!(existing));
+    let choices = json!({row["record_key"].as_str().unwrap(): {
+        "action":"reuse", "id":existing, "keep_incoming_pdfs":true
+    }});
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "reference bibliography-preview",
+            json!({
+                "path":source, "reference_choices":choices
+            })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_INPUT"
+    );
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "reference bibliography-preview",
+            json!({
+                "path":source, "reference_choices":choices, "source_fingerprint":fingerprint
+            })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_INPUT"
+    );
+    let preview = dispatch(
+        &workspace,
+        "reference bibliography-preview",
+        json!({
+                "path":source, "reference_choices":choices, "source_fingerprint":fingerprint,
+                "reviewed_revision":reviewed_revision
+        }),
+    )
+    .unwrap();
+    let plan = preview["plan"].as_str().unwrap().to_owned();
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "reference bibliography-import",
+            json!({
+                "path":source, "source_fingerprint":fingerprint, "plan":plan
+            })
+        )
+        .unwrap_err()
+        .code,
+        "PLAN_STALE"
+    );
+    fs::write(&source, contents.replace("外部不同标题", "文件已改变")).unwrap();
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "reference bibliography-preview",
+            json!({
+                "path":source, "reference_choices":choices, "source_fingerprint":fingerprint,
+                "reviewed_revision":reviewed_revision
+            })
+        )
+        .unwrap_err()
+        .code,
+        "SOURCE_CHANGED"
+    );
+    assert_eq!(workspace.record(existing).unwrap(), original);
+
+    fs::write(&source, contents).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"create", "kind":"resource", "id":Uuid::new_v4(),
+                "fields":{"title":"其他操作", "type":"dataset"}
+            }]}),
+        )
+        .unwrap();
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "reference bibliography-preview",
+            json!({
+                "path":source, "reference_choices":choices, "source_fingerprint":fingerprint,
+                "reviewed_revision":reviewed_revision
+            })
+        )
+        .unwrap_err()
+        .code,
+        "PLAN_STALE"
+    );
+    let conflict = dispatch(
+        &workspace,
+        "reference bibliography-preview",
+        json!({"path":source}),
+    )
+    .unwrap_err();
+    let current_revision = conflict.details["workspace_revision"].as_i64().unwrap();
+    let renewed = dispatch(
+        &workspace,
+        "reference bibliography-preview",
+        json!({
+            "path":source, "reference_choices":choices, "source_fingerprint":fingerprint,
+            "reviewed_revision":current_revision
+        }),
+    )
+    .unwrap();
+    let plan = renewed["plan"].as_str().unwrap();
+    let operation = Uuid::new_v4();
+    let payload = json!({"path":source, "reference_choices":choices, "source_fingerprint":fingerprint,
+        "plan":plan, "operation_id":operation});
+    let imported = dispatch(&workspace, "reference bibliography-import", payload.clone()).unwrap();
+    assert_eq!(
+        dispatch(&workspace, "reference bibliography-import", payload).unwrap(),
+        imported
+    );
+    assert_eq!(workspace.record(existing).unwrap(), original);
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+}
+
+#[test]
+fn bibliography_conflicts_can_be_separated_or_skipped() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "选择处理方式").unwrap();
+    let [first, second] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"create", "kind":"reference", "id":first,
+                    "fields":{"title":"本地一", "type":"article", "doi":"10.1234/first"}},
+                {"action":"create", "kind":"reference", "id":second,
+                    "fields":{"title":"本地二", "type":"article", "doi":"10.1234/second"}}
+            ]}),
+        )
+        .unwrap();
+    let originals = [
+        workspace.record(first).unwrap(),
+        workspace.record(second).unwrap(),
+    ];
+    let source = temporary.path().join("多篇.ris");
+    fs::write(
+        &source,
+        "TY  - JOUR\nTI  - 另建一\nDO  - 10.1234/first\nER  -\n\
+        TY  - JOUR\nTI  - 跳过二\nDO  - 10.1234/second\nER  -\n",
+    )
+    .unwrap();
+    let error = dispatch(
+        &workspace,
+        "reference bibliography-preview",
+        json!({"path":source}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "REFERENCE_REVIEW_REQUIRED");
+    let fingerprint = error.details["source_fingerprint"].as_str().unwrap();
+    let revision = error.details["workspace_revision"].as_i64().unwrap();
+    let mut choices = serde_json::Map::new();
+    for conflict in error.details["conflicts"].as_array().unwrap() {
+        let action = match conflict["source"]["title"].as_str().unwrap() {
+            "另建一" => "separate",
+            "跳过二" => "skip",
+            other => panic!("unexpected bibliography row: {other}"),
+        };
+        choices.insert(
+            conflict["record_key"].as_str().unwrap().into(),
+            json!({"action":action}),
+        );
+    }
+    assert_eq!(choices.len(), 2);
+    let preview = dispatch(
+        &workspace,
+        "reference bibliography-preview",
+        json!({
+            "path":source, "source_fingerprint":fingerprint, "reviewed_revision":revision,
+            "reference_choices":choices
+        }),
+    )
+    .unwrap();
+    dispatch(
+        &workspace,
+        "reference bibliography-import",
+        json!({
+            "path":source, "source_fingerprint":fingerprint, "reference_choices":choices,
+            "plan":preview["plan"], "operation_id":Uuid::new_v4()
+        }),
+    )
+    .unwrap();
+    let records = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Reference),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(records.len(), 3);
+    assert!(records.iter().any(|record| record.title() == "另建一"));
+    assert!(!records.iter().any(|record| record.title() == "跳过二"));
+    assert_eq!(workspace.record(first).unwrap(), originals[0]);
+    assert_eq!(workspace.record(second).unwrap(), originals[1]);
 }
 
 #[test]

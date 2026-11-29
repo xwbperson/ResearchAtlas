@@ -106,6 +106,10 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 用 `reference bibliography-preview --path 文献.bib` 或 `--path 文献.ris` 预览。提交时给 `reference bibliography-import --input` 传入含 `path` 和预览返回的 `plan` 的 JSON，可加 `operation_id` 用于重试。`reference bibliography-export` 按 `--path` 扩展名导出 BibTeX、RIS 或 CSV 清单，默认导出活动文献。也可用 JSON 的 `ids` 指定文献 UUID，或使用 `--include-archived` 纳入归档文献。
 
+若书目预览返回 `REFERENCE_REVIEW_REQUIRED`，`details.conflicts` 列出本地候选或文件内候选，`details.source_fingerprint` 标识本次核对的源文件，`details.workspace_revision` 是当时的工作区修订。使用 JSON `--input` 再次调用预览，传入相同 `path`、`source_fingerprint`、`reviewed_revision`（即该工作区修订）和以 `record_key` 为键的 `reference_choices`。每项可选 `{"action":"reuse","id":"本地文献 UUID","keep_incoming_pdfs":true}`、`{"action":"reuse_package","record_key":"文件内候选键","keep_incoming_pdfs":true}`、`{"action":"separate"}` 或 `{"action":"skip"}`；冲突可能分批返回，累计选择后继续预览。提交时须使用相同的 `reference_choices` 和 `source_fingerprint`，并传入最终预览的 `plan`。文件变化返回 `SOURCE_CHANGED`，工作区变化返回 `PLAN_STALE`，均须重新核对；已归档的候选应先单独取消归档。
+
+此前导入的文献已删除或不可用时，`IMPORT_MAPPING_CONFLICT` 若携带 `reference_skip_supported: true`，同样返回来源指纹和工作区修订，可对其 `record_key` 选择 `skip` 后继续导入其他条目。
+
 `reference catalogue` 在分页前应用 `query`、`type`、`year`、`reading_status`、`verification_status`、`owner_id` 及 `include_archived` 筛选。所有者筛选针对直接关联。`reference connections --id <文献 UUID>` 返回每处关联的真实所有者、路径及独立证据数。两个查询均可传入 `cursor` 继续读取。
 
 工作区完整备份保留身份、已保存正文和调研任务。`workspace backup-inspect --path <备份 ZIP>` 读取备份清单，返回工作区身份、修订、文件数、解压体积和 `plan`，无需指定工作区。用 `workspace restore --backup-file <备份 ZIP>` 恢复时，通过全局 `--workspace` 指定尚未创建或已有的空目录。可用 `--input` 提供含 `plan` 的 JSON，确认恢复的是预览过的备份。正式恢复会校验文件和数据库。

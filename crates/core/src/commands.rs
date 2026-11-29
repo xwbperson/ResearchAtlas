@@ -277,7 +277,27 @@ fn dispatch_inner(
                 .map(std::path::Path::new)
                 .ok_or_else(|| Error::new("INVALID_INPUT", "请提供文献文件路径"))?;
             match action {
-                "bibliography-preview" => workspace.bibliography_preview(path),
+                "bibliography-preview" => {
+                    let choices = payload
+                        .get("reference_choices")
+                        .filter(|value| !value.is_null())
+                        .map(|value| decode(value.clone()))
+                        .transpose()?
+                        .unwrap_or_default();
+                    let fingerprint = payload.get("source_fingerprint").and_then(Value::as_str);
+                    let reviewed_revision = decode(
+                        payload
+                            .get("reviewed_revision")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    )?;
+                    workspace.bibliography_preview_with_choices(
+                        path,
+                        choices,
+                        fingerprint,
+                        reviewed_revision,
+                    )
+                }
                 "bibliography-import" => {
                     let plan = payload
                         .get("plan")
@@ -285,7 +305,20 @@ fn dispatch_inner(
                         .ok_or_else(|| Error::new("INVALID_INPUT", "请先预览文献文件并提供计划"))?;
                     let operation =
                         optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
-                    workspace.bibliography_import(path, operation, plan.to_owned())
+                    let choices = payload
+                        .get("reference_choices")
+                        .filter(|value| !value.is_null())
+                        .map(|value| decode(value.clone()))
+                        .transpose()?
+                        .unwrap_or_default();
+                    let fingerprint = payload.get("source_fingerprint").and_then(Value::as_str);
+                    workspace.bibliography_import_with_choices(
+                        path,
+                        operation,
+                        plan.to_owned(),
+                        choices,
+                        fingerprint,
+                    )
                 }
                 _ => {
                     let format = crate::BibliographyFormat::for_path(path)?;
