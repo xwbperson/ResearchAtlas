@@ -42,15 +42,24 @@ impl Workspace {
             let mut child_reference_counts = BTreeMap::new();
             if owner.role()=="direction" {
                 let mut reference_counts = db.prepare(
-                    "SELECT topic.id, count(DISTINCT reference.id)
-                     FROM records topic
-                     JOIN records link ON link.scope_id=topic.id AND link.kind='relation'
+                    "WITH topics(id) AS (
+                         SELECT id FROM records WHERE scope_id=?1 AND kind='topic' AND deleted_at IS NULL
+                           AND (?2 OR archived_at IS NULL)
+                     ), owners(topic_id,id) AS (
+                         SELECT id,id FROM topics
+                         UNION ALL
+                         SELECT topics.id,section.id FROM topics JOIN records section ON section.scope_id=topics.id
+                         WHERE section.kind='section' AND section.deleted_at IS NULL
+                           AND (?2 OR section.archived_at IS NULL)
+                     )
+                     SELECT owners.topic_id, count(DISTINCT reference.id)
+                     FROM owners
+                     JOIN records link ON link.scope_id=owners.id AND link.kind='relation'
                      JOIN records reference ON reference.id=json_extract(link.fields,'$.to_id')
-                     WHERE topic.scope_id=?1 AND topic.kind='topic' AND topic.deleted_at IS NULL
-                       AND link.deleted_at IS NULL AND json_extract(link.fields,'$.relation_type')='reference_link'
+                     WHERE link.deleted_at IS NULL AND json_extract(link.fields,'$.relation_type')='reference_link'
                        AND reference.kind='reference' AND reference.deleted_at IS NULL
-                       AND (?2 OR (topic.archived_at IS NULL AND link.archived_at IS NULL AND reference.archived_at IS NULL))
-                     GROUP BY topic.id"
+                       AND (?2 OR (link.archived_at IS NULL AND reference.archived_at IS NULL))
+                     GROUP BY owners.topic_id"
                 )?;
                 for result in reference_counts.query_map(params![id.to_string(), archived], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))

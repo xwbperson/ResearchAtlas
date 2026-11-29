@@ -523,6 +523,86 @@ fn research_overview_counts_active_scope_and_reads_only_selected_scores_and_real
 }
 
 #[test]
+fn direction_counts_each_topics_direct_and_section_references_once() {
+    use research_core::{Kind, RecordQuery, dispatch};
+    use serde_json::Value;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temporary.path().join("工作区"), "选题文献统计").unwrap();
+    let [direction, first, second, shared, section_only] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"方向","role":"direction"}},
+        {"action":"create","id":first,"kind":"topic","fields":{"title":"第一个选题","direction_id":direction}},
+        {"action":"create","id":second,"kind":"topic","fields":{"title":"第二个选题","direction_id":direction}},
+        {"action":"create","id":shared,"kind":"reference","fields":{"title":"共享文献","type":"article"}},
+        {"action":"create","id":section_only,"kind":"reference","fields":{"title":"板块文献","type":"article"}}
+    ]})).unwrap();
+    let sections = |topic| {
+        ws.list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+    };
+    let first_sections = sections(first);
+    let second_sections = sections(second);
+    let first_section = first_sections[0].id;
+    let archived_section = first_sections[1].id;
+    let second_section = second_sections[0].id;
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"relation","fields":{"from_id":first,"from_type":"topic","to_id":shared,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":first_section,"from_type":"section","to_id":shared,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":archived_section,"from_type":"section","to_id":section_only,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":second_section,"from_type":"section","to_id":shared,"to_type":"reference","relation_type":"reference_link"}}
+    ]})).unwrap();
+
+    let overview = |include_archived| {
+        dispatch(
+            &ws,
+            "workspace research-overview",
+            json!({
+                "id":direction,"include_archived":include_archived
+            }),
+        )
+        .unwrap()
+    };
+    let count = |data: &Value, id: Uuid| {
+        data["child_reference_counts"]
+            .get(id.to_string().as_str())
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    };
+    let data = overview(false);
+    assert_eq!(data["references"], 0);
+    assert_eq!(count(&data, first), 2);
+    assert_eq!(count(&data, second), 1);
+    let materials = dispatch(
+        &ws,
+        "relation materials",
+        json!({"owner_id":direction,"to_types":["reference"]}),
+    )
+    .unwrap();
+    assert_eq!(materials["items"].as_array().unwrap().len(), 4);
+
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"archive","id":archived_section,"expect_revision":ws.record(archived_section).unwrap().revision,"archived":true}
+    ]})).unwrap();
+    assert_eq!(count(&overview(false), first), 1);
+    assert_eq!(count(&overview(true), first), 2);
+
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"archive","id":shared,"expect_revision":ws.record(shared).unwrap().revision,"archived":true},
+        {"action":"archive","id":second,"expect_revision":ws.record(second).unwrap().revision,"archived":true}
+    ]})).unwrap();
+    assert_eq!(count(&overview(false), first), 0);
+    assert_eq!(count(&overview(false), second), 0);
+    assert_eq!(count(&overview(true), first), 2);
+    assert_eq!(count(&overview(true), second), 1);
+}
+
+#[test]
 fn home_activity_uses_actual_order_and_hides_archived_branches_and_builtin_content() {
     use research_core::dispatch;
 

@@ -68,7 +68,7 @@ export function ResearchSnapshot({item,branch,children,data,failure,retry,onSect
 }
 
 const TOPIC_COLUMNS=[["score","当前评分"],["status","调研状态"],["decision","决策状态"],
-  ["attention","关注度"],["keywords","关键词"],["references","文献数量"],["asOf","调研截止日期"],["updated","更新时间"]] as const;
+  ["attention","关注度"],["keywords","关键词"],["references","文献数（含板块）"],["asOf","调研截止日期"],["updated","更新时间"]] as const;
 const CLASS_COLUMNS=[["type","类型"],["attention","关注度"],["updated","更新时间"]] as const;
 const PAGE_SIZE=30;
 
