@@ -4,7 +4,7 @@
 
 验收在 Windows 11 专业工作站版 26H2（26300，x64）、Core Ultra 5 225H、31 GiB 内存环境执行。使用合成工作区和设计文档样例。测试结果中的“部分”表示已验证所列行为，其余条件仍需实测。“待验证”表示该项缺少实际运行证据。验收条件见 [09 开发实施与验收](v0.1.4/09_开发实施与验收.md)。
 
-本记录覆盖当时的 A01–A66，其中 59 项通过，7 项完成了部分验证。后续设计新增 A67–A69，相关自动化用例位于 `crates/core/tests/data_consistency.rs` 和 `crates/core/tests/topic_import.rs`，完整验收结果尚未写入本记录。剩余条件见 [Windows 手动验收清单](#windows-手动验收清单)。
+本记录覆盖当时的 A01–A66，其中 59 项通过，7 项完成了部分验证。后续设计新增 A67–A70；A67–A69 的相关自动化用例位于 `crates/core/tests/data_consistency.rs` 和 `crates/core/tests/topic_import.rs`，A70 需验证历史正文恢复交互。后续代码修改及新增项目尚未按当前版本完成统一复测。剩余条件见 [Windows 手动验收清单](#windows-手动验收清单)。
 
 ## 构建与复测
 

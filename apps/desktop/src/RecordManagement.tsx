@@ -130,6 +130,8 @@ export function RecordHistory({token,record,onClose,onChanged}:{
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
   const [refresh,setRefresh]=useState(0);
+  const [bodyBaseline,setBodyBaseline]=useState<string|null>(()=>record.body_hash);
+  const [restoreConflict,setRestoreConflict]=useState<Markdown|null>(null);
   const selected=history?.items.find(item=>item.operation_id===batch);
   const group=record.kind==="section"||record.kind==="resource"||record.kind==="prompt" ? record.kind : null;
   const {entry,body:beforeBody}=detail??{entry:null,body:null};
@@ -153,13 +155,13 @@ export function RecordHistory({token,record,onClose,onChanged}:{
     }catch(error){setListFailure(errorText(error));}finally{setBusy(false);}
   }
   async function read(operation:string){
-    setBusy(true);setFailure("");setNotice("");setDetail(null);setBatch(operation);
+    setBusy(true);setFailure("");setNotice("");setRestoreConflict(null);setDetail(null);setBatch(operation);
     try{
       setDetail(await request<HistoryDetail>(token,"history body",{operation_id:operation,record_id:record.id}));
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
   function finish(message:string){
-    setDetail(null);setBatch(null);
+    setDetail(null);setBatch(null);setRestoreConflict(null);
     setHistory(null);setRefresh(current=>current+1);setNotice(message);onChanged();
   }
   async function undo(){
@@ -177,7 +179,7 @@ export function RecordHistory({token,record,onClose,onChanged}:{
     }finally{setBusy(false);}
   }
   async function restoreBody(){
-    if(!group||!canRestore||beforeBody===null||busy)return;
+    if(!group||!canRestore||beforeBody===null||busy||restoreConflict)return;
     setBusy(true);setFailure("");setNotice("");
     try{
       const current=await request<Markdown>(token,group+" get",{id:record.id});
@@ -185,7 +187,13 @@ export function RecordHistory({token,record,onClose,onChanged}:{
         throw new Error("当前正文需要先在编辑器中同步或通过诊断修复。");
       }
       if(current.body===beforeBody){
+        setBodyBaseline(current.record.body_hash);onChanged();
         setNotice("当前正文已与所选历史正文一致。");
+        return;
+      }
+      if(current.record.body_hash!==bodyBaseline){
+        setRestoreConflict(current);
+        setFailure("当前正文已变化，尚未恢复历史版本。请先核对当前内容。");
         return;
       }
       const result=await request<BatchResult>(token,group+" set-content",{
@@ -193,6 +201,7 @@ export function RecordHistory({token,record,onClose,onChanged}:{
         expect_body_hash:current.record.body_hash,body:beforeBody,operation_id:crypto.randomUUID(),
       });
       const saved=result.data.results[0];
+      if(saved)setBodyBaseline(saved.body_hash);
       finish(saved?"已恢复正文 · 修订 "+saved.revision:"已恢复正文");
     }catch(error){
       setFailure(errorText(error));
@@ -238,9 +247,21 @@ export function RecordHistory({token,record,onClose,onChanged}:{
     </div>}
     {notice&&<p role="status">{notice}</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
+    {restoreConflict&&<div className="inline-alert">
+      <p>当前正文已在打开历史记录后发生变化。确认前不会覆盖这份内容。</p>
+      {restoreConflict.body===null ? <p>当前尚无已登记正文。</p> :
+        <label>当前正文<textarea className="prompt-preview" readOnly value={restoreConflict.body}/></label>}
+      <div className="inline-actions">
+        <Button disabled={busy} onClick={()=>{
+          setBodyBaseline(restoreConflict.record.body_hash);setRestoreConflict(null);setFailure("");
+          setNotice("已确认当前正文，请再次点击恢复此正文。");
+        }}>确认以当前正文为基线</Button>
+        <Button disabled={busy} onClick={()=>{setRestoreConflict(null);setFailure("");setNotice("已保留当前正文。");}}>保留当前正文</Button>
+      </div>
+    </div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭</Button>
       {batch&&<Button icon={RotateCcw} onClick={()=>void undo()} disabled={busy}>撤销批次</Button>}
-      {canRestore&&<Button variant="primary" onClick={()=>void restoreBody()} disabled={busy}>恢复此正文</Button>}
+      {canRestore&&<Button variant="primary" onClick={()=>void restoreBody()} disabled={busy||!!restoreConflict}>恢复此正文</Button>}
     </div>
   </Modal>;
 }
