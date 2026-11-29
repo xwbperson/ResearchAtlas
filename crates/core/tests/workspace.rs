@@ -4,6 +4,84 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn reference_connections_report_archived_paths_and_archived_sections_remain_selectable() {
+    use research_core::{Kind, RecordQuery, dispatch};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("工作区"), "文献关联").unwrap();
+    let [
+        archived_branch,
+        archived_direction,
+        active_branch,
+        active_direction,
+        topic,
+        reference,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"create", "id":archived_branch, "kind":"category", "fields":{"title":"归档分类", "role":"branch"}},
+        {"action":"create", "id":archived_direction, "kind":"category", "fields":{"title":"归档分类下的方向", "role":"direction", "parent_id":archived_branch}},
+        {"action":"create", "id":active_branch, "kind":"category", "fields":{"title":"活动分类", "role":"branch"}},
+        {"action":"create", "id":active_direction, "kind":"category", "fields":{"title":"活动方向", "role":"direction", "parent_id":active_branch}},
+        {"action":"create", "id":topic, "kind":"topic", "fields":{"title":"活动选题", "direction_id":active_direction}},
+        {"action":"create", "id":reference, "kind":"reference", "fields":{"title":"共享文献", "type":"article"}}
+    ]})).unwrap();
+    let section = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"create", "kind":"relation", "fields":{"from_id":archived_direction, "from_type":"category", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}},
+        {"action":"create", "kind":"relation", "fields":{"from_id":active_direction, "from_type":"category", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}},
+        {"action":"create", "kind":"relation", "fields":{"from_id":section.id, "from_type":"section", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}}
+    ]})).unwrap();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
+        {"action":"archive", "id":archived_branch, "expect_revision":workspace.record(archived_branch).unwrap().revision, "archived":true},
+        {"action":"archive", "id":section.id, "expect_revision":workspace.record(section.id).unwrap().revision, "archived":true}
+    ]})).unwrap();
+
+    let connections =
+        dispatch(&workspace, "reference connections", json!({"id":reference})).unwrap();
+    let rows = connections["items"].as_array().unwrap();
+    let path_is_archived = |id| {
+        rows.iter()
+            .find(|row| row["owner"]["id"] == json!(id))
+            .unwrap()["archived_path"]
+            .clone()
+    };
+    assert_eq!(path_is_archived(archived_direction), json!(true));
+    assert_eq!(path_is_archived(active_direction), json!(false));
+    assert_eq!(path_is_archived(section.id), json!(true));
+    let sections = |include_archived| {
+        dispatch(
+            &workspace,
+            "section list",
+            json!({
+                "scope_id":topic, "include_archived":include_archived, "limit":200
+            }),
+        )
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        !sections(false)
+            .iter()
+            .any(|row| row["id"] == json!(section.id))
+    );
+    assert!(
+        sections(true)
+            .iter()
+            .any(|row| row["id"] == json!(section.id))
+    );
+}
+
+#[test]
 fn draft_clear_compares_the_complete_observed_version() {
     use research_core::{Draft, Kind, RecordQuery, dispatch};
 

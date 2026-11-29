@@ -1,4 +1,4 @@
-use crate::queries::path_titles;
+use crate::queries::path_titles_with_archive;
 use crate::records::{normalize, require_record};
 use crate::{Error, Kind, Record, Result, Workspace};
 use rusqlite::params;
@@ -101,8 +101,8 @@ impl Workspace {
             for (id,owner_id,evidence_count) in links.iter().take(limit) {
                 let link=read_record(db,id)?;
                 let owner=read_record(db,owner_id)?;
-                let path=path_titles(db,&owner)?;
-                items.push(json!({"link":link,"owner":owner,"path":path,"evidence_count":evidence_count}));
+                let (path, archived_path)=path_titles_with_archive(db,&owner)?;
+                items.push(json!({"link":link,"owner":owner,"path":path,"archived_path":archived_path,"evidence_count":evidence_count}));
             }
             let next_cursor = (links.len()>limit).then(|| links.get(limit-1).map(|(id,_,_)|id)).flatten();
             Ok(json!({"items":items,"next_cursor":next_cursor}))

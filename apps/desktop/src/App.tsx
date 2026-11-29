@@ -39,6 +39,7 @@ export function App() {
   const [comparisonOwner,setComparisonOwner]=useState<Item|null>(null);
   const [mapCenter,setMapCenter]=useState<Item|null>(null);
   const [sectionId, setSectionId] = useState<string | null>(null);
+  const [sectionVisit, setSectionVisit] = useState(0);
   const [epoch, setEpoch] = useState(0);
   const [tree, setTree] = useState<TreeEntry[]>([]);
   const [includeArchived,setIncludeArchived]=useState(false);
@@ -263,7 +264,8 @@ export function App() {
         const owner = await request<Item>(token, "record get", { id: item.scope_id });
         setSelected(owner.id);
         setSectionId(item.id);
-        if (owner.kind !== "reference" && (revealArchived || owner.archived_at)) setIncludeArchived(true);
+        setSectionVisit(current=>current+1);
+        if (revealArchived || item.archived_at || owner.archived_at) setIncludeArchived(true);
         setScreen(owner.kind === "reference" ? "reference" : "library");
       } catch (error) {
         report(error);return;
@@ -313,13 +315,13 @@ export function App() {
           onMap={() => void navigate("map")} onPrompts={()=>void navigate("prompt")} onImport={()=>setImporting(true)}
           onCreate={setHomeCreate} onSelect={item => void openItem(item)} />}
         {screen === "library" && <Library key={workspace.token} token={workspace.token} workspaceId={workspace.info.workspace_id}
-          tree={tree} selected={selected} sectionId={sectionId} epoch={epoch}
+          tree={tree} selected={selected} sectionId={sectionId} sectionVisit={sectionVisit} epoch={epoch}
           guard={guard} archived={includeArchived} onArchiveToggle={()=>setIncludeArchived(value=>!value)}
           onSelect={item => void openItem(item)} onCompare={item=>void compareOwner(item)} onMap={item=>void openMapAt(item)}
           onVisit={rememberVisit} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token} workspaceId={workspace.info.workspace_id}
-          group={screen} selected={selected} sectionId={sectionId} epoch={epoch} guard={guard} tree={tree}
-          onVisit={rememberVisit} onOpenItem={item=>void openItem(item)} onChanged={changed} onError={report}/>}
+          group={screen} selected={selected} sectionId={sectionId} sectionVisit={sectionVisit} epoch={epoch} guard={guard} tree={tree} includeArchived={includeArchived}
+          onVisit={rememberVisit} onOpenItem={(item,archived)=>void openItem(item,archived)} onChanged={changed} onError={report}/>}
         {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} epoch={epoch} initialOwner={comparisonOwner} initialArchived={!!comparisonOwner&&includeArchived}
           onSelect={item => void openItem(item)} />}

@@ -30,12 +30,13 @@ const TAB_NAMES: Record<DetailTab, string> = {
   overview: "概览", content: "调研", children: "具体选题", resources: "科研资源", evaluation: "评估", attachments: "附件",
 };
 
-export function Library({ token, workspaceId, tree, selected, sectionId, epoch, guard, archived, onArchiveToggle, onSelect, onCompare, onMap, onVisit, onChanged, onError }: {
+export function Library({ token, workspaceId, tree, selected, sectionId, sectionVisit, epoch, guard, archived, onArchiveToggle, onSelect, onCompare, onMap, onVisit, onChanged, onError }: {
   token: string;
   workspaceId: string;
   tree: TreeEntry[];
   selected: string | null;
   sectionId: string | null;
+  sectionVisit: number;
   epoch: number;
   guard: NavigationGuard;
   archived: boolean;
@@ -66,7 +67,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   const exportItem=exportRoots?.length===1?exportRoots[0]:null;
   return <div className="library-layout" style={width===null?undefined:{gridTemplateColumns:`${width}px 6px minmax(0, 1fr)`}}>
     <ResearchTree workspaceId={workspaceId} tree={tree} selected={selected} onSelect={onSelect} archived={archived}
-      onArchiveToggle={onArchiveToggle}
+      onArchiveToggle={()=>void afterDraft(onArchiveToggle)}
       onMove={(items,destination)=>void afterDraft(()=>setPendingMove({items,destination}))}
       onRename={item=>void afterDraft(async()=>{setPendingRename(await request<Item>(token,"record get",{id:item.id}));})}
       onManage={item=>void afterDraft(()=>setPendingManagement(item))}
@@ -77,7 +78,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
       aria-valuemin={170} aria-valuemax={470} aria-valuenow={width??(window.innerWidth<=1150?193:240)}
       {...separator}/>
     <section className="work-area">
-      {active ? <Detail key={active.id + ":" + field(active, "role")} token={token} item={active} tree={tree} sectionId={sectionId} epoch={epoch}
+      {active ? <Detail key={active.id + ":" + field(active, "role")} token={token} item={active} tree={tree} sectionId={sectionId} sectionVisit={sectionVisit} epoch={epoch}
         guard={guard} archived={archived} onSelect={onSelect} onCompare={onCompare} onMap={onMap} onVisit={onVisit} onChanged={onChanged} onError={onError}
         childViews={childViews}
         onImport={openImport}
@@ -108,9 +109,9 @@ export function Library({ token, workspaceId, tree, selected, sectionId, epoch, 
   </div>;
 }
 
-function Detail({ token, item, tree, sectionId, epoch, guard, archived, childViews, onSelect, onCompare, onMap, onVisit, onChanged, onError,
+function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, archived, childViews, onSelect, onCompare, onMap, onVisit, onChanged, onError,
   onMove, onCreate, onImport, onExport }: {
-  token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; epoch: number; guard: NavigationGuard; archived:boolean;
+  token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; sectionVisit:number; epoch: number; guard: NavigationGuard; archived:boolean;
   onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
   onCompare: (item: Item) => void;
   onMap: (item: Item) => void;
@@ -153,7 +154,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
     return items.reverse();
   }, [item.scope_id, tree]);
 
-  useEffect(() => { if (sectionId) {setJumpSection(sectionId);setTab("content");} }, [sectionId]);
+  useEffect(() => { if (sectionId) {setJumpSection(sectionId);setTab("content");} }, [sectionId,sectionVisit]);
 
   useLayoutEffect(() => {
     if (item.kind === "category") {
@@ -231,7 +232,7 @@ function Detail({ token, item, tree, sectionId, epoch, guard, archived, childVie
         </section>}
         <RelatedObjects token={token} owner={item} tree={tree} epoch={epoch} onSelect={onSelect} onChanged={onChanged}/>
       </div>}
-      {tab === "content" && <Sections token={token} owner={item} chosen={jumpSection} epoch={epoch}
+      {tab === "content" && <Sections token={token} owner={item} chosen={jumpSection} chosenVersion={sectionVisit} epoch={epoch} includeArchived={archived}
         guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}
         onImport={onImport} onExport={section=>onExport([section])} onApplyTemplate={()=>setTemplate(true)}/>}
       {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} tree={tree} data={overview.data}
@@ -369,11 +370,11 @@ export function RecordRows({ records, onSelect }: { records: Item[]; onSelect: (
   })}</div>;
 }
 
-async function readSections(token: string, ownerId: string): Promise<Item[]> {
+async function readSections(token: string, ownerId: string, includeArchived: boolean): Promise<Item[]> {
   const records: Item[] = [];
   let cursor: string | null = null;
   do {
-    const page: Page<Item> = await request(token, "section list", {scope_id: ownerId, limit: 200, cursor});
+    const page: Page<Item> = await request(token, "section list", {scope_id: ownerId, include_archived:includeArchived, limit: 200, cursor});
     records.push(...page.items);
     cursor = page.next_cursor;
   } while (cursor);
@@ -385,8 +386,9 @@ function sectionOrder(record: Item | undefined): number {
   return Number(record?.fields.sort_order ?? 0);
 }
 
-export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChanged, onError, onImport, onExport, onApplyTemplate }: {
+export function Sections({ token, owner, chosen, chosenVersion = 0, epoch, guard, includeArchived = false, onVisit, onChanged, onError, onImport, onExport, onApplyTemplate }: {
   token: string; owner: Item; chosen: string | null; epoch: number; guard: NavigationGuard;
+  chosenVersion?:number; includeArchived?:boolean;
   onVisit?: (item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
   onImport?: (item:Item)=>void; onExport?: (item:Item)=>void;
   onApplyTemplate?: ()=>void;
@@ -403,17 +405,17 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => { if (chosen) setCurrent(chosen); }, [chosen]);
+  useEffect(() => { if (chosen) setCurrent(chosen); }, [chosen,chosenVersion]);
   useEffect(() => {
     let active = true;
     setLoadError("");
-    void readSections(token, owner.id).then(ordered => {
+    void readSections(token, owner.id, includeArchived).then(ordered => {
       if (!active) return;
       setRecords(ordered);
       setCurrent(previous => ordered.some(record => record.id === previous) ? previous : ordered[0]?.id ?? null);
     }).catch(failure => { if (active) setLoadError(errorText(failure)); });
     return () => { active = false; };
-  }, [token, owner.id, epoch, attempt]);
+  }, [token, owner.id, epoch, attempt, includeArchived]);
 
   async function add() {
     if (busy || !newTitle.trim()) return;
@@ -445,7 +447,7 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
     try {
       if (guard.current && !await guard.current()) return;
       const {workspace_revision} = await request<Info>(token, "workspace info");
-      const latest = await readSections(token, owner.id);
+      const latest = await readSections(token, owner.id, includeArchived);
       const from = latest.findIndex(record=>record.id===selected.id);
       const to = from + offset;
       const first = Math.min(from, to);
@@ -488,7 +490,7 @@ export function Sections({ token, owner, chosen, epoch, guard, onVisit, onChange
           if (selected?.id === record.id || !guard.current || await guard.current()) {
             setCurrent(record.id);setNotice("");onVisit?.(record);
           }
-        })(); }}><FileText size={15}/><span>{label(record)}</span></button>)}
+        })(); }}><FileText size={15}/><span>{label(record)}{record.archived_at&&<small> · 已归档</small>}</span></button>)}
     </aside>
     <div className="section-content">
     {loadError&&<div className="inline-alert" role="alert"><p>{loadError}</p><Button onClick={()=>setAttempt(value=>value+1)}>重新读取板块</Button></div>}

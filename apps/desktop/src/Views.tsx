@@ -60,11 +60,11 @@ export function Welcome({ rows, onOpen, onRecent, onRemoveRecent, onCreate, onRe
   </main>;
 }
 
-export function Catalogue({ token, workspaceId, group, selected, sectionId, epoch, guard, tree, onError, onChanged, onVisit, onOpenItem }: {
+export function Catalogue({ token, workspaceId, group, selected, sectionId, sectionVisit, epoch, guard, tree, includeArchived, onError, onChanged, onVisit, onOpenItem }: {
   token: string; workspaceId: string; group: "reference" | "prompt"; selected: string | null; sectionId: string | null;
-  epoch: number; guard: NavigationGuard; tree: TreeEntry[];
+  sectionVisit:number; epoch: number; guard: NavigationGuard; tree: TreeEntry[]; includeArchived:boolean;
   onError: (error: unknown) => void; onChanged: () => void; onVisit: (item:Item)=>void;
-  onOpenItem: (item:Item)=>void;
+  onOpenItem: (item:Item, revealArchived?:boolean)=>void;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -94,7 +94,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
   const listCursor=pages.at(-1)??null;
   const Icon = group === "reference" ? BookOpen : Sparkles;
   const name = group === "reference" ? "参考文献" : "提示词";
-  useEffect(() => { if (sectionId) setReferenceTab("notes"); }, [sectionId]);
+  useEffect(() => { if (sectionId) setReferenceTab("notes"); }, [sectionId,sectionVisit]);
   useEffect(() => {
     let running = true;
     setLoadFailure("");
@@ -262,7 +262,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, epoc
           {referenceTab==="connections"?<ReferenceConnections key={active.id} token={token} reference={active} epoch={epoch}
             onOpen={onOpenItem} onChanged={onChanged}/>:referenceTab==="attachments"? <Links key={active.id} token={token} owner={active} types={["attachment"]} epoch={epoch} guard={guard}
             onChanged={onChanged} onError={onError} onVisit={onVisit}/>
-            : <Sections key={active.id} token={token} owner={active} chosen={selected === active.id ? sectionId : null} epoch={epoch} guard={guard}
+            : <Sections key={active.id} token={token} owner={active} chosen={selected === active.id ? sectionId : null} chosenVersion={sectionVisit} epoch={epoch} guard={guard} includeArchived={includeArchived}
               onChanged={onChanged} onError={onError} onVisit={onVisit}
               onImport={item=>void openExchange("import",item)} onExport={item=>void openExchange("export",item)}/>}
         </> : <>

@@ -393,7 +393,15 @@ pub(crate) fn sort_tree_children(records: &mut [Record]) {
 }
 
 pub(crate) fn path_titles(connection: &Connection, record: &Record) -> Result<Vec<String>> {
+    Ok(path_titles_with_archive(connection, record)?.0)
+}
+
+pub(crate) fn path_titles_with_archive(
+    connection: &Connection,
+    record: &Record,
+) -> Result<(Vec<String>, bool)> {
     let mut titles = vec![record.title().to_owned()];
+    let mut archived = record.archived_at.is_some();
     let mut next = record.scope_id;
     let mut visited = HashSet::from([record.id]);
     while let Some(id) = next {
@@ -403,11 +411,12 @@ pub(crate) fn path_titles(connection: &Connection, record: &Record) -> Result<Ve
         let Some(ancestor) = record_by_id(connection, id)? else {
             break;
         };
+        archived |= ancestor.archived_at.is_some();
         titles.push(ancestor.title().to_owned());
         next = ancestor.scope_id;
     }
     titles.reverse();
-    Ok(titles)
+    Ok((titles, archived))
 }
 
 pub(crate) fn index_record(

@@ -129,10 +129,10 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
   </>;
 }
 
-interface Connection {link:Item;owner:Item;path:string[];evidence_count:number}
+interface Connection {link:Item;owner:Item;path:string[];archived_path:boolean;evidence_count:number}
 
 export function ReferenceConnections({token,reference,epoch,onOpen,onChanged}: {
-  token:string;reference:Item;epoch:number;onOpen:(owner:Item)=>void;onChanged:()=>void;
+  token:string;reference:Item;epoch:number;onOpen:(owner:Item,revealArchived?:boolean)=>void;onChanged:()=>void;
 }) {
   const [page,setPage]=useState<List<Connection>|null>(null);
   const [pages,setPages]=useState<(string|null)[]>([null]);
@@ -154,8 +154,8 @@ export function ReferenceConnections({token,reference,epoch,onOpen,onChanged}: {
     {failure&&<div className="inline-alert" role="alert"><p>{failure}</p><Button onClick={()=>setAttempt(value=>value+1)}>重试</Button></div>}
     {page?.items.length===0&&<Empty icon={Link2} title={cursor?"此页没有关联":"尚未关联科研对象"}/>}
     {page?.items.map(row=><div className="record-row static" key={row.link.id}>
-      <button type="button" className="record-detail-button" onClick={()=>onOpen(row.owner)}>{row.path.join(" / ")}</button>
-      <small>{itemType(row.owner)}{row.owner.archived_at||row.link.archived_at?" · 已归档":""}</small>
+      <button type="button" className="record-detail-button" onClick={()=>onOpen(row.owner,row.archived_path)}>{row.path.join(" / ")}</button>
+      <small>{itemType(row.owner)}{row.archived_path||row.link.archived_at?" · 已归档":""}</small>
       <Button onClick={()=>setActive(row)}>证据与关联 · {row.evidence_count}</Button>
     </div>)}
     {page&&(pages.length>1||page.next_cursor)&&<div className="evaluation-controls">
