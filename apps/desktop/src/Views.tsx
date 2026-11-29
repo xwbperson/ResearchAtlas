@@ -349,12 +349,13 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
   const [identifiers,setIdentifiers]=useState(initialIdentifiers.rows);
   const [initialLegacyIdentifiers]=useState(()=>initialIdentifiers.editable?"":JSON.stringify(base.fields.identifiers,null,2)??"");
   const [legacyIdentifiers,setLegacyIdentifiers]=useState(initialLegacyIdentifiers);
-  const [fields, setFields] = useState({title: label(base), type:field(base,"type","other"),
+  const [initialFields] = useState({title: label(base), type:field(base,"type","other"),
     authors: words(base, "authors").join("\n"), year: String(base.fields.year ?? ""), venue:field(base,"venue"),
     publisher:field(base,"publisher"), keywords:words(base,"keywords").join("\n"), tags:words(base,"tags").join("\n"),
     source_note:field(base,"source_note"),
     doi: field(base,"doi"), url: field(base,"url"), abstract: field(base,"abstract"), reading_status: field(base,"reading_status","unread"),
     verification_status: field(base,"verification_status","unverified")});
+  const [fields,setFields]=useState(initialFields);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [review,setReview]=useState<ReferenceEditReview|null>(null);
@@ -388,11 +389,20 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
     try {
       const year=fields.year.trim()?Number(fields.year):null;
       if(year!==null&&(!Number.isInteger(year)||year<1||year>9999))throw new Error("出版年份应为 1 到 9999 的整数。");
-      const updated:Record<string,unknown>={...fields,title:fields.title.trim(),authors:lines(fields.authors),
-        keywords:lines(fields.keywords),tags:lines(fields.tags),year};
-      for(const key of ["venue","publisher","doi","url","abstract","source_note"] as const)updated[key]=fields[key].trim()||null;
-      if(initialIdentifiers.editable && identifiersChanged(identifiers,initialIdentifiers.rows))
-        updated.identifiers=identifierValues(identifiers);
+      const changed=(key:keyof typeof fields)=>fields[key]!==initialFields[key];
+      const updated:Record<string,unknown>={};
+      if(changed("title"))updated.title=fields.title.trim();
+      if(changed("year"))updated.year=year;
+      for(const key of ["type","reading_status","verification_status"] as const)
+        if(changed(key))updated[key]=fields[key];
+      for(const key of ["authors","keywords","tags"] as const)
+        if(changed(key))updated[key]=lines(fields[key]);
+      for(const key of ["venue","publisher","doi","url","abstract","source_note"] as const)
+        if(changed(key))updated[key]=fields[key].trim()||null;
+      if(initialIdentifiers.editable && identifiersChanged(identifiers,initialIdentifiers.rows)) {
+        const values=identifierValues(identifiers);
+        if(JSON.stringify(values)!==JSON.stringify(base.fields.identifiers??{}))updated.identifiers=values;
+      }
       if(!initialIdentifiers.editable && legacyIdentifiers!==initialLegacyIdentifiers) {
         let parsed:unknown;
         try{parsed=JSON.parse(legacyIdentifiers);}
@@ -400,13 +410,14 @@ function EditReference({token, item, onClose, onSave}: {token: string; item: Ite
         if(!parsed || typeof parsed!=="object")throw new Error("原有标识应为 JSON 对象或数组。");
         updated.identifiers=parsed;
       }
-      const identityChanged=fields.title!==label(base)||fields.authors!==words(base,"authors").join("\n")||
-        fields.year!==String(base.fields.year??"")||fields.doi!==field(base,"doi")||fields.url!==field(base,"url")||
-        (initialIdentifiers.editable?identifiersChanged(identifiers,initialIdentifiers.rows):legacyIdentifiers!==initialLegacyIdentifiers);
+      if(!Object.keys(updated).length){onClose();return;}
+      const identityChanged=(["title","authors","year","doi","url"] as const).some(changed)||"identifiers" in updated;
       if(!identityChanged) {await apply(updated);return;}
-      const candidateFields:Record<string,unknown>={title:updated.title,authors:updated.authors,year,doi:updated.doi,url:updated.url};
-      const effectiveIdentifiers="identifiers" in updated?updated.identifiers:base.fields.identifiers;
-      if(effectiveIdentifiers && typeof effectiveIdentifiers==="object")candidateFields.identifiers=effectiveIdentifiers;
+      const candidateFields:Record<string,unknown>={title:updated.title??base.fields.title??fields.title.trim()};
+      for(const key of ["authors","year","doi","url","identifiers"] as const) {
+        const value=key in updated?updated[key]:base.fields[key];
+        if(value!==undefined&&value!==null)candidateFields[key]=value;
+      }
       const page=await request<ReferenceCandidatePage>(token,"reference candidates",{fields:candidateFields,exclude_id:base.id,limit:20});
       if(page.items.length)setReview({fields:updated,candidateFields,items:page.items,next:page.next_cursor,revision:page.workspace_revision});
       else await apply(updated,page.workspace_revision);
