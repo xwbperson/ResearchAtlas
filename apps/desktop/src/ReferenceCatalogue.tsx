@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, BookOpen, Link2 } from "lucide-react";
 import { errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
-import { Button, Empty, Modal } from "./components";
+import { Button, Empty, Modal, Pagination } from "./components";
 import { ReferenceView } from "./Materials";
 import { treePathLabels } from "./treePaths";
 
@@ -58,7 +58,14 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
   onCheck:(record:Item,checked:boolean)=>void;
 }) {
   const [columns,setColumns]=useState<ReadonlySet<string>>(()=>new Set(["authors","year","type","doi","reading_status","verification_status"]));
+  const [ownerQuery,setOwnerQuery]=useState("");
+  const [ownerPage,setOwnerPage]=useState(0);
   const paths=useMemo(()=>treePathLabels(tree),[tree]);
+  const ownerTerm=ownerQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const owners=tree.filter(({record})=>(paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(ownerTerm));
+  const ownerPages=Math.max(1,Math.ceil(owners.length/200));
+  const ownerIndex=Math.min(ownerPage,ownerPages-1);
+  const ownerChoices=owners.slice(ownerIndex*200,(ownerIndex+1)*200);
   const shown=COLUMNS.filter(([key])=>columns.has(key));
   const choices=([
     ["type","类型",REFERENCE_TYPES],["reading_status","阅读状态",READING_STATUS],
@@ -75,11 +82,18 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
       </select></label>)}
       <label className="toolbar-label">发表年份<input className="reference-year" type="number" min={1} max={9999}
         value={filters.year} onChange={event=>onFilters({...filters,year:event.target.value})}/></label>
+      <label className="toolbar-label">查找关联对象<input type="search" value={ownerQuery} placeholder="名称或路径" onChange={event=>{
+        setOwnerQuery(event.target.value);setOwnerPage(0);
+      }}/></label>
       <label className="toolbar-label">直接关联到<select className="path-select" value={filters.owner_id}
         onChange={event=>onFilters({...filters,owner_id:event.target.value})}>
         <option value="">全部对象</option>
-        {tree.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
+        {filters.owner_id&&!ownerChoices.some(({record})=>record.id===filters.owner_id)&&
+          <option value={filters.owner_id}>{paths.get(filters.owner_id)??filters.owner_id}</option>}
+        {ownerChoices.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
+      {ownerPages>1&&<Pagination page={ownerIndex} pages={ownerPages} label="文献关联对象筛选分页" onChange={setOwnerPage}/>}
+      {ownerTerm&&!owners.length&&<span className="muted" role="status">没有匹配的对象，已选筛选条件会保留。</span>}
       <label className="check-field"><input type="checkbox" checked={filters.include_archived}
         onChange={event=>onFilters({...filters,include_archived:event.target.checked})}/>包含归档</label>
     </div>
@@ -158,18 +172,23 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
 }) {
   const [ownerId,setOwnerId]=useState("");
   const [search,setSearch]=useState("");
+  const [ownerPage,setOwnerPage]=useState(0);
   const [busy,setBusy]=useState(false);
   const [failure,setFailure]=useState("");
   const submitting=useRef(false);
   const byId=new Map(tree.map(({record})=>[record.id,record]));
   const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const term=search.trim().normalize("NFKC").toLocaleLowerCase();
-  const candidates=tree.filter(({record})=>!record.archived_at&&(record.id===ownerId||
-    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term)));
+  const candidates=tree.filter(({record})=>!record.archived_at&&
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
+  const pages=Math.max(1,Math.ceil(candidates.length/200));
+  const page=Math.min(ownerPage,pages-1);
+  const visible=candidates.slice(page*200,(page+1)*200);
 
   async function link() {
     const owner=byId.get(ownerId);
-    if(!owner||submitting.current)return;
+    if(submitting.current)return;
+    if(!owner||owner.archived_at){setFailure("所选对象已归档或不可用，请重新选择。");return;}
     submitting.current=true;setBusy(true);setFailure("");
     try {
       const {workspace_revision}=await request<Info>(token,"workspace info");
@@ -192,11 +211,16 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
 
   return <Modal title="关联文献到科研对象" onClose={()=>{if(!busy)onClose();}}>
     <p className="muted">已选 {items.length} 篇文献</p>
-    <label>查找对象<input type="search" value={search} disabled={busy} onChange={event=>setSearch(event.target.value)} autoFocus/></label>
+    <label>查找对象<input type="search" value={search} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>{
+      setSearch(event.target.value);setOwnerPage(0);
+    }} autoFocus/></label>
     <label>关联到<select value={ownerId} disabled={busy} onChange={event=>setOwnerId(event.target.value)}>
       <option value="">请选择分类、方向或选题</option>
-      {candidates.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
+      {ownerId&&!visible.some(({record})=>record.id===ownerId)&&<option value={ownerId}>{paths.get(ownerId)??ownerId}</option>}
+      {visible.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
     </select></label>
+    <p className="muted" role="status">匹配 {candidates.length.toLocaleString()} 个对象</p>
+    <Pagination page={page} pages={pages} label="文献关联目标分页" onChange={setOwnerPage} disabled={busy}/>
     {ownerId&&<p className="quiet-note path-hint">关联到 · {paths.get(ownerId)??ownerId}</p>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     <div className="modal-actions"><Button disabled={busy} onClick={onClose}>取消</Button>

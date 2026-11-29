@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDown, ArrowDownRight, ArrowUp, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, GitFork, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles, Upload } from "lucide-react";
 import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Info, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
-import { Button, Empty, Modal, Status } from "./components";
+import { Button, Empty, Modal, Pagination, Status } from "./components";
 import type { NavigationGuard } from "./Editor";
 import { PromptPreview, TaskDialog } from "./ResearchActions";
 import { EvaluationHistory } from "./Evaluation";
@@ -267,6 +267,7 @@ function RelatedObjects({token, owner, tree, epoch, onSelect, onChanged}: {
   const [unlinking, setUnlinking] = useState<Item | null>(null);
   const [action, setAction] = useState<"cross" | "related_to" | "depends_on">("cross");
   const [query, setQuery] = useState("");
+  const [candidatePage, setCandidatePage] = useState(0);
   const [candidate, setCandidate] = useState("");
   const [note, setNote] = useState("");
   const [failure, setFailure] = useState("");
@@ -288,14 +289,19 @@ function RelatedObjects({token, owner, tree, epoch, onSelect, onChanged}: {
     (action !== "cross" || (owner.kind === "topic"
       ? item.kind === "category" && item.id !== owner.scope_id
       : item.kind === "topic" && item.scope_id !== owner.id));
-  const choices = dialog === "add" ? tree.filter(({record}) => canUse(record)
-    && label(record).toLowerCase().includes(query.trim().toLowerCase())).slice(0, 150) : [];
+  const paths = useMemo(()=>treePathLabels(tree),[tree]);
+  const queryTerm = query.trim().normalize("NFKC").toLocaleLowerCase();
+  const matches = dialog === "add" ? tree.filter(({record}) => canUse(record) &&
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(queryTerm)) : [];
+  const pages = Math.max(1, Math.ceil(matches.length / 100));
+  const page = Math.min(candidatePage, pages - 1);
+  const choices = matches.slice(page*100,(page+1)*100);
+  const selected = tree.find(({record})=>record.id===candidate)?.record;
   async function save(remove = false) {
     setBusy(true); setFailure("");
     try {
       if (dialog === "add") {
-        const selected = choices.find(({record}) => record.id === candidate)?.record;
-        if (!selected) throw new Error("请选择要关联的对象");
+        if (!selected || !canUse(selected)) throw new Error("请选择有效的关联对象");
         const [from, to] = action === "cross" && owner.kind !== "topic" ? [selected, owner] : [owner, selected];
         const relation = action === "cross" ? (to.fields.role === "direction" ? "secondary_direction" : "secondary_category") : action;
         await request(token, "relation add", {fields: {from_id: from.id, from_type: from.kind, to_id: to.id, to_type: to.kind,
@@ -312,7 +318,7 @@ function RelatedObjects({token, owner, tree, epoch, onSelect, onChanged}: {
   }
   return <section>
     <div className="section-title"><h2>交叉关联</h2><Button icon={Link2} disabled={Boolean(owner.archived_at)} onClick={() => {
-      setDialog("add"); setAction("cross"); setQuery(""); setCandidate(""); setNote(""); setFailure("");
+      setDialog("add"); setAction("cross"); setQuery(""); setCandidatePage(0); setCandidate(""); setNote(""); setFailure("");
     }}>关联对象</Button></div>
     {rows.length ? <div className="record-list">{rows.map(({edge, item}) => <div className="record-row static" key={edge.id}>
       <Link2 size={16}/><button type="button" className="record-detail-button" onClick={() => onSelect(item)}>{label(item)}</button>
@@ -324,14 +330,21 @@ function RelatedObjects({token, owner, tree, epoch, onSelect, onChanged}: {
     {dialog && <Modal title={dialog === "add" ? "关联科研对象" : "管理关联"} onClose={() => { if (!busy) setDialog(null); }}>
       <form onSubmit={event => { event.preventDefault(); void save(); }}>
         {dialog === "add" && <>
-          <label>关联类型<select value={action} onChange={event => { setAction(event.target.value as typeof action); setCandidate(""); }}>
+          <label>关联类型<select value={action} onChange={event => { setAction(event.target.value as typeof action); setCandidate("");setCandidatePage(0); }}>
             <option value="cross">{owner.kind === "topic" ? "交叉方向或分类" : "交叉选题"}</option>
             <option value="related_to">相关对象</option><option value="depends_on">依赖</option>
           </select></label>
-          <label>查找对象<input value={query} onChange={event => { setQuery(event.target.value); setCandidate(""); }} autoFocus/></label>
+          <label>查找对象<input value={query} placeholder="输入名称或上级路径" onChange={event => {
+            setQuery(event.target.value); setCandidate("");setCandidatePage(0);
+          }} autoFocus/></label>
           <label>目标<select value={candidate} onChange={event => setCandidate(event.target.value)} required>
-            <option value="">请选择</option>{choices.map(({record}) => <option key={record.id} value={record.id}>{label(record)} · {itemType(record)}</option>)}
+            <option value="">请选择</option>
+            {selected&&!choices.some(({record})=>record.id===selected.id)&&
+              <option value={selected.id}>{paths.get(selected.id)??label(selected)} · {itemType(selected)}</option>}
+            {choices.map(({record}) => <option key={record.id} value={record.id}>{paths.get(record.id)??label(record)} · {itemType(record)}</option>)}
           </select></label>
+          <p className="muted" role="status">匹配 {matches.length.toLocaleString()} 个对象{candidate?" · 已选择目标":""}</p>
+          <Pagination page={page} pages={pages} label="关联目标分页" onChange={setCandidatePage}/>
         </>}
         <label>关联说明<textarea value={note} onChange={event => setNote(event.target.value)} rows={3}/></label>
         {failure && <p className="form-error" role="alert">{failure}</p>}

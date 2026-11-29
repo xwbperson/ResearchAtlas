@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { BookOpen, ChevronDown, ChevronRight, Download, FileText, Folder, GitFork, Hash, LocateFixed, Maximize2, Paperclip, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
 import { errorText, field, label, request, researchStatus, saveMapImage, type GraphEdge, type ResearchGraph, type Item, type TreeEntry } from "./api";
-import { Button, Empty } from "./components";
+import { Button, Empty, Pagination } from "./components";
 import type { EvaluationOverview } from "./Evaluation";
 import { layoutScene, locateTreeNode, projectKeywords, topicTotals } from "./mapScene";
 import { MAP_NODE_HEIGHT, MAP_NODE_WIDTH, isMapItem, mapEdgePath, mapImage, mapNodeColor, mapNodeTitle, mapNodeType,
@@ -64,6 +64,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const [hops,setHops]=useState(initial.hops);
   const [scale,setScale]=useState(1);
   const [query,setQuery]=useState("");
+  const [choicePage,setChoicePage]=useState(0);
   const [relation,setRelation]=useState(initial.relation);
   const [limit,setLimit]=useState(initial.limit);
   const [includeAttachments,setIncludeAttachments]=useState(initial.includeAttachments);
@@ -192,9 +193,12 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const records=useMemo(()=>new Map(view.nodes.map(({record})=>[record.id,record])),[view.nodes]);
   const normalizedQuery=query.trim().normalize("NFKC").toLocaleLowerCase();
   const matches=(record:MapRecord)=>mapNodeTitle(record).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery);
-  const filteredChoices=normalizedQuery
-    ? tree.filter(({record})=>(paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery)).slice(0,1000)
-    : tree.filter(({depth},index)=>index<1000||depth===0);
+  const choiceMatches=useMemo(()=>normalizedQuery
+    ? tree.filter(({record})=>(paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery))
+    : tree,[tree,paths,normalizedQuery]);
+  const choicePages=Math.max(1,Math.ceil(choiceMatches.length/200));
+  const choiceIndex=Math.min(choicePage,choicePages-1);
+  const filteredChoices=choiceMatches.slice(choiceIndex*200,(choiceIndex+1)*200);
   const rootRecord=tree.find(({record})=>record.id===root)?.record;
   const currentFocus=focusedId?records.get(focusedId)??null:null;
   const activeEdge=edgeId?view.edges.find(edge=>edge.id===edgeId)??null:null;
@@ -310,7 +314,9 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
     </header>
     <div className="evaluation-controls">
       <form className="toolbar" onSubmit={event=>{event.preventDefault();locate();}}>
-        <Search size={17}/><input value={query} placeholder="查找图中节点" aria-label="查找图中节点" onChange={event=>setQuery(event.target.value)}/>
+        <Search size={17}/><input value={query} placeholder="查找节点或分类路径" aria-label="查找图中节点" onChange={event=>{
+          setQuery(event.target.value);setChoicePage(0);
+        }}/>
         <Button type="submit" disabled={!query.trim()}>定位</Button>
       </form>
       <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select className="path-select" value={root} onChange={event=>chooseRoot(event.target.value)}>
@@ -318,6 +324,8 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
         {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?(paths.get(root)??label(rootRecord)):root}</option>}
         {filteredChoices.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
+      <div><span className="muted" role="status">匹配 {choiceMatches.length.toLocaleString()} 个节点</span>
+        <Pagination page={choiceIndex} pages={choicePages} label="地图范围分页" onChange={setChoicePage}/></div>
       {mode==="tree" ? <label className="toolbar-label">层级<select value={levels} onChange={event=>{setLevels(Number(event.target.value));setExpanded({});}}>
         {LEVELS.map(depth=><option key={depth}>{depth}</option>)}
       </select></label> : <>
@@ -341,7 +349,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
         onChange={event=>{setDirection(event.target.value==="vertical"?"vertical":"horizontal");canvas.current?.scrollTo(0,0);}}>
         <option value="horizontal">横向</option><option value="vertical">纵向</option></select></label>
       <label className="check-field"><input type="checkbox" checked={includeArchived} onChange={event=>{
-        setIncludeArchived(event.target.checked);setLocating(null);setFailure("");
+        setIncludeArchived(event.target.checked);setChoicePage(0);setLocating(null);setFailure("");
       }}/>包含归档</label>
       <Button icon={ZoomOut} aria-label="缩小" onClick={()=>setScale(current=>Math.max(.01,current/1.2))}/>
       <Button icon={ZoomIn} aria-label="放大" onClick={()=>setScale(current=>Math.min(2,current*1.2))}/>

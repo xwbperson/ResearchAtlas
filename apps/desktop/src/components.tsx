@@ -9,6 +9,17 @@ export function Button({ icon: Icon, variant = "secondary", className = "", chil
   </button>;
 }
 
+export function Pagination({page, pages, onChange, label, disabled = false}: {
+  page: number; pages: number; onChange: (page: number) => void; label: string; disabled?: boolean;
+}) {
+  if (pages <= 1) return null;
+  return <nav className="pagination" aria-label={label}>
+    <Button disabled={disabled || page === 0} onClick={() => onChange(page - 1)}>上一页</Button>
+    <span className="muted" aria-live="polite">{page + 1} / {pages} 页</span>
+    <Button disabled={disabled || page + 1 >= pages} onClick={() => onChange(page + 1)}>下一页</Button>
+  </nav>;
+}
+
 export function Modal({ title, children, onClose, wide = false }:
   { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);

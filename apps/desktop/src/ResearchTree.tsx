@@ -1,12 +1,14 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder, Inbox, Plus, Target } from "lucide-react";
 import { label, type Item, type TreeEntry } from "./api";
-import { Button } from "./components";
+import { Button, Pagination } from "./components";
 import { ancestorIds, isUnclassifiedRoot, moveRoots, UNCLASSIFIED_PARENT, type TreeDestination } from "./TreeOperations";
+import { treePathLabels } from "./treePaths";
 
 const treeMime = "application/x-researchatlas-node";
 const minWidth = 170;
 const maxWidth = 470;
+const searchPageSize = 200;
 
 function loadPreference(key:string):unknown {
   try { return JSON.parse(localStorage.getItem(key) ?? "null"); } catch {return null;}
@@ -79,6 +81,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
     return new Set(Array.isArray(saved)?saved.filter((id):id is string=>typeof id==="string"):[]);
   });
   const [query,setQuery]=useState("");
+  const [searchPage,setSearchPage]=useState(0);
   const [selecting,setSelecting]=useState(false);
   const [checked,setChecked]=useState(new Set<string>());
   const [drop,setDrop]=useState<ActiveDrop|null>(null);
@@ -86,6 +89,9 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
   const [showEmptyUnclassified,setShowEmptyUnclassified]=useState(false);
   const drag=useRef<Item[] | null>(null);
   const menuRef=useRef<HTMLDivElement>(null);
+  const listRef=useRef<HTMLDivElement>(null);
+  const rowRefs=useRef(new Map<string,HTMLDivElement>());
+  const scrollToSelected=useRef<string|null>(null);
   const children=useMemo(()=>byParent(tree),[tree]);
   const roots=children.get(null)??[];
   const unclassified=roots.find(isUnclassifiedRoot);
@@ -93,6 +99,12 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
   const selectedPath=selected ? ancestorIds(selected,known).join(",") : "";
   const checkedRows=tree.flatMap(({record})=>checked.has(record.id)?[record]:[]);
   const normalized=query.trim().normalize("NFKC").toLocaleLowerCase();
+  const paths=useMemo(()=>treePathLabels(tree),[tree]);
+  const searchMatches=useMemo(()=>normalized ? tree.filter(({record})=>record.id!==unclassified?.id &&
+    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(normalized)) : [],
+    [tree,normalized,unclassified,paths]);
+  const searchPages=Math.max(1,Math.ceil(searchMatches.length/searchPageSize));
+  const searchIndex=Math.min(searchPage,searchPages-1);
   useEffect(()=>{storePreference(key,[...expanded]);},[key,expanded]);
   useEffect(()=>{
     if (!selectedPath) return;
@@ -120,7 +132,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
 
   const visible:TreeEntry[]=[];
   if(normalized) {
-    visible.push(...tree.filter(({record})=>record.id!==unclassified?.id && label(record).normalize("NFKC").toLocaleLowerCase().includes(normalized)).slice(0,200));
+    visible.push(...searchMatches.slice(searchIndex*searchPageSize,(searchIndex+1)*searchPageSize));
     if(unclassified)visible.unshift({record:unclassified,depth:0});
   } else {
     const pending=roots.filter(record=>record!==unclassified).reverse().map(record=>({record,depth:0}));
@@ -132,6 +144,19 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
       if(expanded.has(next.record.id))for(const record of [...(children.get(next.record.id)??[])].reverse())pending.push({record,depth:next.depth+1});
     }
   }
+  useLayoutEffect(()=>{
+    if(normalized||!scrollToSelected.current)return;
+    const viewport=listRef.current;
+    const row=rowRefs.current.get(scrollToSelected.current);
+    if(!viewport||!row)return;
+    const bounds=viewport.getBoundingClientRect();
+    const selectedBounds=row.getBoundingClientRect();
+    const pinned=viewport.querySelector<HTMLElement>(".tree-unclassified");
+    const top=bounds.top+(row===pinned?0:pinned?.getBoundingClientRect().height??0);
+    if(selectedBounds.top<top)viewport.scrollTop-=top-selectedBounds.top;
+    else if(selectedBounds.bottom>bounds.bottom)viewport.scrollTop+=selectedBounds.bottom-bounds.bottom;
+    scrollToSelected.current=null;
+  },[normalized,expanded,tree,unclassified]);
 
   function toggleChecked(id:string) {
     setChecked(previous=>{
@@ -144,6 +169,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
   function select(record:Item, modifier:boolean) {
     if(selecting||modifier){setSelecting(true);toggleChecked(record.id);return;}
     if(normalized) {
+      scrollToSelected.current=record.id;
       setExpanded(previous=>new Set([...previous,...ancestorIds(record.id,known)]));
       setQuery("");
     }
@@ -195,13 +221,22 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
       <Button variant="ghost" aria-pressed={selecting} onClick={()=>{setSelecting(!selecting);if(selecting)setChecked(new Set());}}>多选</Button>
       <Button icon={Plus} variant="ghost" onClick={onCreate} aria-label="新建分类"/>
     </div></header>
-    <input className="tree-search" placeholder="筛选节点" aria-label="筛选分类树" value={query} onChange={event=>setQuery(event.target.value)}/>
+    <input className="tree-search" placeholder="筛选节点或路径" aria-label="筛选分类树" value={query} onChange={event=>{
+      setQuery(event.target.value);setSearchPage(0);
+    }}/>
     <label className="tree-filter"><input type="checkbox" checked={archived} onChange={onArchiveToggle}/>显示已归档</label>
+    {normalized&&<div className="tree-search-results">
+      <span role="status">匹配 {searchMatches.length + ((unclassified?label(unclassified):"未分类")
+        .normalize("NFKC").toLocaleLowerCase().includes(normalized)?1:0)} 个节点</span>
+      <Pagination page={searchIndex} pages={searchPages} label="分类树筛选结果分页" onChange={page=>{
+        setSearchPage(page);listRef.current?.scrollTo({top:0});
+      }}/>
+    </div>}
     {selecting&&<div className="tree-selection">
       <span>已选 {checkedRows.length} 项</span>
       <Button onClick={()=>onMove(checkedRows)} disabled={!checkedRows.length}>批量移动</Button>
     </div>}
-    <div className="tree-list">
+    <div className="tree-list" ref={listRef}>
       {!unclassified&&<div className="tree-row tree-unclassified" style={{paddingInlineStart:4}}
         data-drop={drop?.id===UNCLASSIFIED_PARENT?"inside":undefined}
         onDragOver={event=>{
@@ -236,7 +271,9 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
         const path=normalized ? ancestorIds(record.id,known).reverse().flatMap(id=>{
           const item=known.get(id);return item?[label(item)]:[];
         }) : [];
-        return <Fragment key={record.id}><div className={`tree-row${pinned?" tree-unclassified":""}${selected===record.id?" active":""}`}
+        return <Fragment key={record.id}><div ref={element=>{
+          if(element)rowRefs.current.set(record.id,element);else rowRefs.current.delete(record.id);
+        }} className={`tree-row${pinned?" tree-unclassified":""}${selected===record.id?" active":""}`}
           style={{paddingInlineStart:normalized?4:Math.min(depth,10)*14+4}}
           data-drop={drop?.id===record.id?drop.placement:undefined}
           onDragOver={event=>{

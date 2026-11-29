@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
 import { beginImportJob, cancelImportJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endImportJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
-import { Button, Modal, Status } from "./components";
+import { Button, Modal, Pagination, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
 import { ReferenceImportReview, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
@@ -100,11 +100,17 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const [missingMapped, setMissingMapped] = useState<{key:string;kind:string;referenceSkip:boolean}|null>(null);
   const [externalItems, setExternalItems] = useState<Item[]>([]);
   const [externalQuery,setExternalQuery]=useState("");
+  const [externalTerm,setExternalTerm]=useState<string|null>(null);
+  const [externalPages,setExternalPages]=useState<(string|null)[]>([null]);
+  const [externalNext,setExternalNext]=useState<string|null>(null);
+  const [mappedLabels,setMappedLabels]=useState<Record<string,string>>({});
   const [limits, setLimits] = useState(DEFAULT_PACKAGE_LIMITS);
   const [task, setTask] = useState<ResearchTask | null>(null);
   const [taskError, setTaskError] = useState("");
   const [skip, setSkip] = useState<string[]>([]);
   const [skipQuery, setSkipQuery] = useState("");
+  const [skipPage, setSkipPage] = useState(0);
+  const [onlySkipped, setOnlySkipped] = useState(false);
   const [rename, setRename] = useState<Record<string, string>>({});
   const [merge, setMerge] = useState<Record<string, string[]>>({});
   const [decisions, setDecisions] = useState<ImportOutcome[]>([]);
@@ -148,6 +154,12 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
   const scopeTerm = scopeQuery.trim().normalize("NFKC").toLocaleLowerCase();
   const scopeMatches = eligibleScopePaths.filter(({path}) => path.normalize("NFKC").toLocaleLowerCase().includes(scopeTerm));
   const scopeLastPage = Math.max(0, Math.ceil(scopeMatches.length / 40) - 1);
+  const skipped = useMemo(()=>new Set(skip),[skip]);
+  const skipTerm = skipQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const skipMatches = details?.records.filter(record => (!onlySkipped || skipped.has(record.key)) &&
+    `${record.key} ${record.title ?? ""} ${record.kind}`.normalize("NFKC").toLocaleLowerCase().includes(skipTerm)) ?? [];
+  const skipPages = Math.max(1, Math.ceil(skipMatches.length / 40));
+  const skipIndex = Math.min(skipPage, skipPages - 1);
   const clearChoices = scopeRows.filter(record => record.operation === "snapshot" && record.current_evaluation_state === "clear").length;
   const omittedChoices = scopeRows.filter(record => record.operation === "snapshot" && record.current_evaluation_state === "omitted").length;
   const term=decisionSearch.trim().normalize("NFKC").toLocaleLowerCase();
@@ -155,6 +167,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     .some(name=>name.normalize("NFKC").toLocaleLowerCase().includes(term)));
   const lastDecisionPage=Math.max(0,Math.ceil(decisionRows.length/25)-1);
   const decisionIndex=Math.min(decisionPage,lastDecisionPage);
+  const externalOptions=[...new Map([...externalItems,...(externalTerm===null?tree.slice(0,100).map(({record})=>record):[])]
+    .map(record=>[record.id,record])).values()];
 
   async function withImportJob<T>(work: (job: string) => Promise<T>): Promise<T> {
     setProgress(null); setCancelNote(""); setCancelRequested(false);
@@ -190,9 +204,11 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
       setSelectedRoots([]); setPortable(false); setParent(null); setParentQuery(""); setMapping({}); setMissing(null); setMissingMapped(null);
       setScopeQuery(""); setScopePage(0);
       setAdoptTemplate(false); setAdoptEvaluation(false);
-      setSkip([]); setSkipQuery(""); setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
+      setSkip([]); setSkipQuery(""); setSkipPage(0); setOnlySkipped(false);
+      setRename({}); setMerge({}); setDecisions([]); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
       setDecisionSearch("");setDecisionPage(0);
       setPersonal([]); setPersonalConflict(null); setTask(null); setTaskError(""); setExternalItems([]);setExternalQuery("");
+      setExternalTerm(null);setExternalPages([null]);setExternalNext(null);setMappedLabels({});
       setReferenceChoices({}); setReferenceConflicts([]);
       const result = await withImportJob(job => importRequest<PackageDetails>(token, "import inspect", { ticket: selected.ticket, limits }, job));
       if (expectedTaskId && result.manifest.source.task_id !== expectedTaskId) {
@@ -281,7 +297,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         const detail = error.details;
         if (errorCode(error) === "TARGET_MAPPING_REQUIRED" && "source_id" in detail) {
           setMissing(String(detail.source_id));
-          setExternalQuery("");
+          setExternalQuery("");setExternalTerm(null);setExternalPages([null]);setExternalNext(null);
           try {
             const kinds = ["reference", "resource", "section", "attachment"];
             const rows = await Promise.all(kinds.map(kind => request<List<Item>>(token, "record list", {kind, limit: 30})));
@@ -352,13 +368,15 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
     }
   })();
 
-  async function searchExternal() {
+  async function searchExternal(pages:(string|null)[]=[null]) {
     if(!externalQuery.trim()||busy)return;
-    setBusy("正在查找工作区对象");
+    setBusy("正在查找工作区对象");setFailure("");
     try{
-      const result=await request<List<SearchHit>>(token,"search query",{query:externalQuery,include_archived:true,limit:150});
+      const result=await request<List<SearchHit>>(token,"search query",{query:externalQuery.trim(),include_archived:true,
+        limit:100,cursor:pages.at(-1)??null});
       setExternalItems(result.items.map(hit=>hit.record).filter(record=>
         ["category","topic","reference","resource","section","attachment"].includes(record.kind)));
+      setExternalTerm(externalQuery.trim());setExternalPages(pages);setExternalNext(result.next_cursor);
     }catch(error){setFailure(errorText(error));}finally{setBusy("");}
   }
 
@@ -420,16 +438,29 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
         {allowedParent && parent && parent !== "root" && <p className="quiet-note path-hint">所选位置 · {paths.get(parent) ?? parent}</p>}
         {missing && !returning && <div className="output-result">
           <h4>映射包外引用</h4><p className="muted">来源 ID {missing}</p>
-          <label>查找本地对象<input type="search" value={externalQuery} onChange={event=>setExternalQuery(event.target.value)}/></label>
+          <label>查找本地对象<input type="search" value={externalQuery} onChange={event=>{
+            setExternalQuery(event.target.value);setExternalTerm(null);setExternalItems([]);setExternalPages([null]);setExternalNext(null);
+          }}/></label>
           <Button disabled={!externalQuery.trim()} onClick={()=>void searchExternal()}>搜索工作区</Button>
+          {externalTerm===null&&<p className="muted">初始只列出部分记录；可搜索整个工作区并翻页选择。</p>}
           <label>选择本地记录<select value={mapping[missing] ?? ""}
-            onChange={event => { setMapping(previous => ({ ...previous, [missing]: event.target.value })); setReady(null); }}>
+            onChange={event => {
+              const id=event.target.value;
+              const record=externalOptions.find(item=>item.id===id);
+              if(record)setMappedLabels(current=>({...current,[id]:`${paths.get(id)??label(record)} · ${record.kind}`}));
+              setMapping(previous => ({ ...previous, [missing]: id })); setReady(null);
+            }}>
             <option value="">请选择本地目标</option>
-            {!!mapping[missing]&&<option value={mapping[missing]}>{mapping[missing]}</option>}
-            {[...new Map([...externalItems,...tree.slice(0,100).map(({record})=>record)].map(record=>[record.id,record])).values()]
+            {!!mapping[missing]&&<option value={mapping[missing]}>{mappedLabels[mapping[missing]]??mapping[missing]}</option>}
+            {externalOptions
               .filter(record=>record.id!==mapping[missing])
               .map(record => <option key={record.id} value={record.id}>{paths.get(record.id) ?? label(record)} · {record.kind}</option>)}
           </select></label>
+          {externalTerm!==null&&<div className="inline-actions">
+            <Button disabled={externalPages.length===1} onClick={()=>void searchExternal(externalPages.slice(0,-1))}>上一页</Button>
+            <span className="muted" role="status">第 {externalPages.length} 页 · 本页 {externalOptions.length} 项</span>
+            <Button disabled={!externalNext} onClick={()=>void searchExternal([...externalPages,externalNext])}>下一页</Button>
+          </div>}
           <label>或指定本地 UUID<input value={mapping[missing]??""} onChange={event=>{
             setMapping(previous=>({...previous,[missing]:event.target.value.trim()}));setReady(null);
           }}/></label>
@@ -507,13 +538,20 @@ export function ImportDialog({token, tree, expectedTaskId, context, onClose, onC
             setReady(null);
           }}/>}
         <details><summary>排除指定记录{skip.length ? `（${skip.length}）` : ""}</summary>
-          <label>查找记录<input value={skipQuery} onChange={event => setSkipQuery(event.target.value)}/></label>
-          <div className="export-choices">{details.records.filter(record => skip.includes(record.key) ||
-            `${record.key} ${record.title ?? ""}`.toLowerCase().includes(skipQuery.trim().toLowerCase())).slice(0, 100).map(record =>
-            <label key={record.key} className="check-field"><input type="checkbox" checked={skip.includes(record.key)}
+          <label>查找记录<input type="search" value={skipQuery} onChange={event => {
+            setSkipQuery(event.target.value);setSkipPage(0);
+          }}/></label>
+          <label className="check-field"><input type="checkbox" checked={onlySkipped} onChange={event=>{
+            setOnlySkipped(event.target.checked);setSkipPage(0);
+          }}/>只看已排除的记录</label>
+          <p className="muted" role="status">匹配 {skipMatches.length.toLocaleString()} 条 · 已排除 {skip.length.toLocaleString()} 条</p>
+          <div className="export-choices">{skipMatches.slice(skipIndex*40,(skipIndex+1)*40).map(record =>
+            <label key={record.key} className="check-field"><input type="checkbox" checked={skipped.has(record.key)}
               onChange={event => {setSkip(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
                 setReady(null);setReferenceChoices({});setReferenceConflicts([]);}}/>
-              {record.title || record.key} · {record.kind}</label>)}</div>
+              {record.title || record.key} · {record.kind}{record.title?` · ${record.key}`:""}</label>)}</div>
+          {!skipMatches.length&&<p className="muted">没有匹配的记录</p>}
+          <Pagination page={skipIndex} pages={skipPages} label="排除记录分页" onChange={setSkipPage}/>
         </details>
         {!returning && decisions.length > 0 && <details><summary>处理数据差异 · {decisions.length} 项</summary>
           <label>查找有差异的记录<input type="search" value={decisionSearch}
