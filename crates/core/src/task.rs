@@ -129,8 +129,31 @@ pub struct ResearchTask {
     pub output_status: String,
     pub output_path: Option<String>,
     pub returns: Vec<Uuid>,
-    #[serde(skip)]
-    context: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TaskHistoryQuery {
+    query: Option<String>,
+    status: Option<String>,
+    cursor: Option<Uuid>,
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct TaskHistoryRow {
+    task_id: Uuid,
+    target_title: String,
+    task_type: String,
+    created_at: String,
+    status: String,
+    return_count: i64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TaskHistoryPage {
+    items: Vec<TaskHistoryRow>,
+    next_cursor: Option<Uuid>,
 }
 
 struct PreparedTask {
@@ -471,6 +494,60 @@ impl Workspace {
         })
     }
 
+    pub(crate) fn task_history(&self, query: TaskHistoryQuery) -> Result<TaskHistoryPage> {
+        if query
+            .status
+            .as_deref()
+            .is_some_and(|status| !matches!(status, "open" | "closed" | "cancelled"))
+        {
+            return Err(Error::new("INVALID_INPUT", "请选择有效的调研任务状态"));
+        }
+        let search = crate::records::normalize(query.query.as_deref().unwrap_or_default());
+        let limit = query.limit.unwrap_or(25).clamp(1, 200) as usize;
+        self.read(|db, _| {
+            let cursor = query.cursor.map(|id| id.to_string());
+            let cutoff: Option<String> = cursor.as_ref().map(|id| {
+                db.query_row("SELECT created_at FROM research_tasks WHERE task_id=?1", [id], |row| row.get(0))
+                    .optional()?
+                    .ok_or_else(|| Error::new("INVALID_INPUT", "调研任务分页位置已失效"))
+            }).transpose()?;
+            let mut select = db.prepare_cached(
+                "SELECT task_id, json_extract(payload,'$.target.title'), json_extract(payload,'$.task_type'),
+                        created_at, status, (SELECT count(*) FROM research_task_returns r WHERE r.task_id=t.task_id)
+                 FROM research_tasks t
+                 WHERE (?1 IS NULL OR status=?1)
+                   AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND task_id > ?3))
+                 ORDER BY created_at DESC, task_id LIMIT ?4",
+            )?;
+            let row_limit = if search.is_empty() { limit as i64 + 1 } else { -1 };
+            let mut rows = select.query(params![query.status, cutoff, cursor, row_limit])?;
+            let mut items = Vec::with_capacity(limit);
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let kind: String = row.get(2)?;
+                if !search.is_empty() && ![&id, &title, &kind].iter().any(|text| {
+                    crate::records::normalize(text).contains(&search)
+                }) {
+                    continue;
+                }
+                if items.len() == limit {
+                    let next_cursor = items.last().map(|item: &TaskHistoryRow| item.task_id);
+                    return Ok(TaskHistoryPage {items, next_cursor});
+                }
+                items.push(TaskHistoryRow {
+                    task_id: uuid(&id)?,
+                    target_title: title,
+                    task_type: kind,
+                    created_at: row.get(3)?,
+                    status: row.get(4)?,
+                    return_count: row.get(5)?,
+                });
+            }
+            Ok(TaskHistoryPage {items, next_cursor: None})
+        })
+    }
+
     pub fn close_task(&self, task_id: Uuid, cancelled: bool) -> Result<ResearchTask> {
         let desired = if cancelled { "cancelled" } else { "closed" };
         self.write_transaction(
@@ -495,9 +572,10 @@ impl Workspace {
     }
 
     pub fn export_task(&self, task_id: Uuid, output: &Path) -> Result<ResearchTask> {
-        let task = self.research_task(task_id)?;
+        let (task, context) =
+            self.read(|db, _| Ok((read_task(db, task_id)?, read_task_context(db, task_id)?)))?;
         let output = outside_workspace(self, output)?;
-        let written = write_task_archive(&task, &output);
+        let written = write_task_archive(&task, &context, &output);
         let status = if written.is_ok() {
             "exported"
         } else {
@@ -772,7 +850,12 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
     )
 }
 
-fn write_task_archive(task: &ResearchTask, output: &Path) -> Result<()> {
+fn write_task_archive(
+    task: &ResearchTask,
+    context: &BTreeMap<String, String>,
+    output: &Path,
+) -> Result<()> {
+    verify_context(&task.payload, context)?;
     let parent = output
         .parent()
         .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "无法找到任务包输出目录"))?;
@@ -796,17 +879,11 @@ fn write_task_archive(task: &ResearchTask, output: &Path) -> Result<()> {
     )?;
     add(&mut archive, "prompt.md", task.prompt.as_bytes())?;
     for expected in &task.payload.context_files {
-        let body = task
-            .context
-            .get(&expected.path)
-            .ok_or_else(|| Error::new("TASK_CONTEXT_MISSING", "本地任务缺少原始上下文"))?;
-        if body.len() != expected.size_bytes || digest(body.as_bytes()) != expected.sha256 {
-            return Err(Error::new(
-                "TASK_CONTEXT_MISMATCH",
-                "本地任务上下文与原始载荷不一致",
-            ));
-        }
-        add(&mut archive, &expected.path, body.as_bytes())?;
+        add(
+            &mut archive,
+            &expected.path,
+            context[&expected.path].as_bytes(),
+        )?;
     }
     let file = archive
         .finish()
@@ -816,13 +893,45 @@ fn write_task_archive(task: &ResearchTask, output: &Path) -> Result<()> {
     durable_rename(&temporary, output, false)
 }
 
-pub(crate) fn read_task(db: &Connection, task: Uuid) -> Result<ResearchTask> {
-    let result: Option<(String, String, String, String, String, String, Option<String>)> = db.query_row(
-        "SELECT payload, payload_hash, prompt, status, context, output_status, output_path FROM research_tasks WHERE task_id=?1",
-        [task.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+fn verify_context(payload: &TaskPayload, context: &BTreeMap<String, String>) -> Result<()> {
+    for expected in &payload.context_files {
+        let body = context
+            .get(&expected.path)
+            .ok_or_else(|| Error::new("TASK_CONTEXT_MISSING", "本地任务缺少原始上下文"))?;
+        if body.len() != expected.size_bytes || digest(body.as_bytes()) != expected.sha256 {
+            return Err(Error::new(
+                "TASK_CONTEXT_MISMATCH",
+                "本地任务上下文与原始载荷不一致",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_task_context(db: &Connection, task_id: Uuid) -> Result<BTreeMap<String, String>> {
+    let context: String = db.query_row(
+        "SELECT context FROM research_tasks WHERE task_id=?1",
+        [task_id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::from_str(&context)?)
+}
+
+pub(crate) fn inspect_task(db: &Connection, id: Uuid, workspace_id: Uuid) -> Result<()> {
+    let task = read_task(db, id)?;
+    if task.payload.workspace_id != workspace_id {
+        return Err(Error::new("TASK_MISMATCH", "调研任务属于另一工作区"));
+    }
+    verify_context(&task.payload, &read_task_context(db, id)?)
+}
+
+fn read_task(db: &Connection, task: Uuid) -> Result<ResearchTask> {
+    let result: Option<(String, String, String, String, String, Option<String>)> = db.query_row(
+        "SELECT payload, payload_hash, prompt, status, output_status, output_path FROM research_tasks WHERE task_id=?1",
+        [task.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     ).optional()?;
-    let (raw, payload_hash, prompt, status, context, output_status, output_path) = result
-        .ok_or_else(|| {
+    let (raw, payload_hash, prompt, status, output_status, output_path) =
+        result.ok_or_else(|| {
             Error::new("TASK_NOT_FOUND", "当前工作区没有此调研任务")
                 .with_details(json!({"task_id": task}))
         })?;
@@ -847,7 +956,6 @@ pub(crate) fn read_task(db: &Connection, task: Uuid) -> Result<ResearchTask> {
         output_status,
         output_path,
         returns,
-        context: serde_json::from_str(&context)?,
     })
 }
 

@@ -241,18 +241,10 @@ pub(crate) fn scan(
     let mut task_ids = db.prepare("SELECT task_id FROM research_tasks ORDER BY task_id")?;
     for task in task_ids.query_map([], |row| row.get::<_, String>(0))? {
         let id = parse_id(&task?)?;
-        match crate::task::read_task(db, id) {
-            Ok(task) if task.payload.workspace_id == workspace_id => {}
-            Ok(_) => {
-                let mut issue = Diagnostic::new("TASK_MISMATCH", "调研任务属于另一工作区");
-                issue.details = json!({"task_id":id});
-                issues.push(issue);
-            }
-            Err(error) => {
-                let mut issue = Diagnostic::new(error.code, error.message);
-                issue.details = json!({"task_id":id});
-                issues.push(issue);
-            }
+        if let Err(error) = crate::task::inspect_task(db, id, workspace_id) {
+            let mut issue = Diagnostic::new(error.code, error.message);
+            issue.details = json!({"task_id":id});
+            issues.push(issue);
         }
     }
     Ok(DoctorReport {

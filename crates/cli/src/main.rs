@@ -180,7 +180,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "task",
         "持久调研任务",
         &[
-            "preview", "create", "list", "get", "close", "cancel", "export",
+            "preview", "create", "list", "history", "get", "close", "cancel", "export",
         ],
     ),
     (

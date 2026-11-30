@@ -230,6 +230,7 @@ fn dispatch_inner(
             workspace.export_reviewed(decode(payload)?, plan.as_deref())
         }
         ("task", "list") => Ok(json!(workspace.research_tasks()?)),
+        ("task", "history") => Ok(json!(workspace.task_history(decode(payload)?)?)),
         ("task", "get") => Ok(json!(workspace.research_task(id(&payload, "id")?)?)),
         ("task", "preview" | "create") => {
             let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);

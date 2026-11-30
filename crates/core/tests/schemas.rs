@@ -1,4 +1,6 @@
-use research_core::{AttachmentAdd, Kind, RecordQuery, TaskOptions, Workspace, public_schema};
+use research_core::{
+    AttachmentAdd, Kind, RecordQuery, TaskOptions, Workspace, dispatch, public_schema,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
@@ -244,4 +246,51 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
             "role":"direction","revision":ws.record(direction).unwrap().revision,"archived":false}])
     );
     assert_eq!(records["topics"], json!([]));
+
+    let first = dispatch(&ws, "task history", json!({"limit":1})).unwrap();
+    let second = dispatch(
+        &ws,
+        "task history",
+        json!({"limit":1,"cursor":first["next_cursor"]}),
+    )
+    .unwrap();
+    assert_eq!(second["next_cursor"], Value::Null);
+    assert_ne!(first["items"][0]["task_id"], second["items"][0]["task_id"]);
+    assert!(first["items"][0].get("prompt").is_none());
+    assert_eq!(first["items"][0]["return_count"], 0);
+    ws.close_task(branch_task.payload.task_id, false).unwrap();
+    let closed = dispatch(
+        &ws,
+        "task history",
+        json!({"query":"领域","status":"closed"}),
+    )
+    .unwrap();
+    assert_eq!(closed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        closed["items"][0]["task_id"],
+        json!(branch_task.payload.task_id)
+    );
+
+    rusqlite::Connection::open(ws.root().join("data/workspace.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE research_tasks SET context='{}' WHERE task_id=?1",
+            [task.payload.task_id.to_string()],
+        )
+        .unwrap();
+    let detail = ws.research_task(task.payload.task_id).unwrap();
+    assert_eq!(detail.prompt, task.prompt);
+    assert!(
+        ws.doctor()
+            .unwrap()
+            .issues
+            .iter()
+            .any(|issue| issue.code == "TASK_CONTEXT_MISSING")
+    );
+    assert_eq!(
+        ws.export_task(task.payload.task_id, &temp.path().join("缺失上下文.zip"))
+            .unwrap_err()
+            .code,
+        "TASK_CONTEXT_MISSING",
+    );
 }

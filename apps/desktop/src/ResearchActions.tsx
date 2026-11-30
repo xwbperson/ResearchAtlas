@@ -361,29 +361,49 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   </Modal>;
 }
 
+interface TaskHistoryRow {
+  task_id: string;
+  target_title: string;
+  task_type: string;
+  created_at: string;
+  status: ResearchTask["status"];
+  return_count: number;
+}
+
 export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
   token: string; tree: TreeEntry[]; onClose: () => void; onChanged: () => void; onOpenTarget:(item:Item)=>void;
 }) {
-  const [tasks, setTasks] = useState<ResearchTask[] | null>(null);
+  const [page, setPage] = useState<List<TaskHistoryRow> | null>(null);
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [selected, setSelected] = useState<string | null>(null);
   const [target, setTarget] = useState<ResearchTask | null>(null);
   const [returning, setReturning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [listFailure, setListFailure] = useState("");
   const [note, setNote] = useState("");
   const [filter,setFilter]=useState("");
   const [statusFilter,setStatusFilter]=useState("");
   const [attempt,setAttempt]=useState(0);
-  async function reload() {
-    const current = await request<ResearchTask[]>(token, "task list");
-    setTasks(current);
-    setTarget(previous => current.find(item => item.payload.task_id === previous?.payload.task_id) ?? previous);
-  }
+  const cursor = cursors.at(-1);
   useEffect(() => {
     let active = true;
-    void request<ResearchTask[]>(token, "task list")
-      .then(items => { if (active) setTasks(items); }).catch(error => { if (active) setFailure(errorText(error)); });
+    setPage(null); setListFailure("");
+    void request<List<TaskHistoryRow>>(token, "task history", {
+      query: filter, status: statusFilter || null, cursor: cursor ?? null,
+    }).then(result => { if (active) setPage(result); })
+      .catch(error => { if (active) setListFailure(errorText(error)); });
     return () => { active = false; };
-  }, [token,attempt]);
+  }, [token, attempt, cursor, filter, statusFilter]);
+  useEffect(() => {
+    if (!selected) return;
+    let active = true;
+    setTarget(null); setFailure("");
+    void request<ResearchTask>(token, "task get", { id: selected })
+      .then(task => { if (active) setTarget(task); })
+      .catch(error => { if (active) setFailure(errorText(error)); });
+    return () => { active = false; };
+  }, [token, selected, attempt]);
   async function openTarget(){
     if(!target||busy)return;
     setFailure("");
@@ -406,31 +426,36 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
         setNote(action === "close" ? "任务已关闭" : "任务已取消");
         onChanged();
       }
-      await reload();
+      setAttempt(value => value + 1);
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
   }
-  const query=filter.trim().normalize("NFKC").toLocaleLowerCase();
-  const visible=tasks?.filter(item=>(!statusFilter||item.status===statusFilter)&&
-    [item.payload.target.title,item.payload.task_type,item.payload.task_id].some(value=>value.normalize("NFKC").toLocaleLowerCase().includes(query)));
   return <>
     <Modal title="调研任务历史" wide onClose={() => { if (!busy) onClose(); }}>
       <div className="form-columns">
-        <label>查找任务<input type="search" value={filter} onChange={event=>setFilter(event.target.value)} placeholder="对象、任务类型或任务 ID"/></label>
-        <label>状态<select value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}>
+        <label>查找任务<input type="search" value={filter} onChange={event=>{setFilter(event.target.value); setCursors([null]);}} placeholder="对象、任务类型或任务 ID"/></label>
+        <label>状态<select value={statusFilter} onChange={event=>{setStatusFilter(event.target.value); setCursors([null]);}}>
           <option value="">全部</option><option value="open">开放</option><option value="closed">关闭</option><option value="cancelled">取消</option>
         </select></label>
       </div>
       <div className="task-list">
-        {visible?.map(item => <button key={item.payload.task_id} className={"recent-row" + (target?.payload.task_id === item.payload.task_id ? " selected" : "")}
-          type="button" onClick={() => {setTarget(item); setNote("");}}>
-          <History size={16}/><span><strong>{item.payload.target.title} · {item.payload.task_type}</strong>
-            <small>{new Date(item.payload.created_at).toLocaleString()} · 已回写 {item.returns.length} 批</small></span>
+        {page?.items.map(item => <button key={item.task_id} className={"recent-row" + (selected === item.task_id ? " selected" : "")}
+          type="button" disabled={busy} onClick={() => {setSelected(item.task_id); setNote("");}}>
+          <History size={16}/><span><strong>{item.target_title} · {item.task_type}</strong>
+            <small>{new Date(item.created_at).toLocaleString()} · 已回写 {item.return_count} 批</small></span>
           <Status state={item.status === "open" ? "" : "pending"}>{item.status === "open" ? "开放" : item.status === "closed" ? "关闭" : "取消"}</Status>
         </button>)}
-        {!tasks&&!failure&&<p role="status" className="muted">正在读取调研任务</p>}
-        {visible?.length === 0 && <Empty icon={History} title={tasks?.length?"没有符合条件的任务":"还没有结构化调研任务"}/>}
+        {!page&&!listFailure&&<p role="status" className="muted">正在读取调研任务</p>}
+        {page?.items.length === 0 && <Empty icon={History} title={filter.trim() || statusFilter || cursor ? "此页没有符合条件的任务" : "还没有结构化调研任务"}/>}
       </div>
-      {target && <>
+      {(cursors.length > 1 || page?.next_cursor) && <div className="page-actions">
+        <Button disabled={busy || cursors.length === 1} onClick={() => setCursors(items => items.slice(0, -1))}>上一页</Button>
+        <span className="muted">第 {cursors.length} 页</span>
+        <Button disabled={busy || !page?.next_cursor} onClick={() => {
+          if (page?.next_cursor) setCursors([...cursors, page.next_cursor]);
+        }}>下一页</Button>
+      </div>}
+      {selected && !target && !failure && <p role="status" className="muted">正在读取任务详情</p>}
+      {target && target.payload.task_id === selected && <>
         <dl className="metadata-grid">
           <div><dt>任务 ID</dt><dd>{target.payload.task_id}</dd></div>
           <div><dt>创建时间</dt><dd>{new Date(target.payload.created_at).toLocaleString()}</dd></div>
@@ -453,13 +478,14 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
           </>}
         </div>
       </>}
+      {listFailure && <p className="form-error" role="alert">{listFailure}</p>}
       {failure && <p className="form-error" role="alert">{failure}</p>}
-      {!tasks&&failure&&<Button onClick={()=>{setFailure("");setAttempt(value=>value+1);}}>重试读取任务</Button>}
+      {(listFailure || (selected && !target && failure)) && <Button onClick={()=>setAttempt(value=>value+1)}>重试读取任务</Button>}
       {note && <p className="quiet-note" role="status">{note}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭窗口</Button></div>
     </Modal>
     {returning && <ImportDialog token={token} tree={tree} expectedTaskId={returning} onClose={() => setReturning(null)}
-      onChanged={() => { onChanged(); void reload().catch(error => setFailure(errorText(error))); }}
+      onChanged={() => { onChanged(); setAttempt(value => value + 1); }}
       onOpen={item=>{onClose();onOpenTarget(item);}}/>}
   </>;
 }
