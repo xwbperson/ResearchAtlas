@@ -121,7 +121,6 @@ pub(crate) fn register_asset(
             "同一附件散列的字节数或路径不一致",
         ));
     }
-    let target = editor.workspace.resolve(&path)?;
     let actual_hash = editor.files.expected_hash(editor.workspace, &path)?;
     if let Some(input) = input {
         if file_state(input)?.as_ref() != Some(&(hash.to_owned(), size)) {
@@ -152,13 +151,18 @@ pub(crate) fn register_asset(
                 hash.to_owned(),
                 Bytes::File(input.to_path_buf()),
             )?;
-        } else if target.is_file() && previous != Some("available") {
-            editor.files.observe(path.clone(), Some(hash.to_owned()));
         }
         "available"
     } else {
         previous.unwrap_or("pending")
     };
+    // Newly staged files are covered by the journal. Existing bytes must still
+    // match at commit when this operation reuses them.
+    if next == "available" {
+        editor
+            .files
+            .observe_unmodified(path.clone(), Some(hash.to_owned()));
+    }
     if previous == Some(next) {
         return Ok(false);
     }
@@ -210,6 +214,19 @@ fn association_extension(record: &Record, header: &[u8]) -> Option<String> {
     valid.then_some(extension)
 }
 
+fn read_verified_preview_bytes(path: &Path, asset: &AssetInfo) -> Result<Vec<u8>> {
+    // Preview callers limit the registered size before allocating the buffer.
+    let size = asset.size_bytes as u64;
+    let mut bytes = Vec::with_capacity(size as usize);
+    fs::File::open(path)?
+        .take(size + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size || crate::journal::digest(&bytes) != asset.sha256 {
+        return Err(Error::new("ASSET_FAULT", "预览时附件字节发生变化"));
+    }
+    Ok(bytes)
+}
+
 impl Workspace {
     pub fn attachment_folders(&self, owner: Uuid) -> Result<Vec<Record>> {
         self.read(|db, _| {
@@ -255,13 +272,7 @@ impl Workspace {
                     "PDF 超过 64 MiB，请使用系统程序打开",
                 ));
             }
-            let mut bytes = Vec::with_capacity(size as usize);
-            fs::File::open(self.resolve(&asset.relative_path)?)?
-                .take(size + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() as u64 != size || crate::journal::digest(&bytes) != asset.sha256 {
-                return Err(Error::new("ASSET_FAULT", "预览时附件字节发生变化"));
-            }
+            let bytes = read_verified_preview_bytes(&self.resolve(&asset.relative_path)?, &asset)?;
             if !bytes.starts_with(b"%PDF-") {
                 return Err(Error::new("INVALID_INPUT", "请选择 PDF 附件"));
             }
@@ -288,15 +299,13 @@ impl Workspace {
                 else if header.len()>=12&&header.starts_with(b"RIFF")&&&header[8..12]==b"WEBP"{Some("image/webp")}
                 else{None};
             if let Some(mime)=mime.filter(|_|asset.size_bytes<=8*1024*1024){
-                let bytes=fs::read(&source)?;
-                if crate::journal::digest(&bytes)!=asset.sha256 {return Err(Error::new("ASSET_FAULT","预览时附件字节发生变化"));}
+                let bytes=read_verified_preview_bytes(&source,&asset)?;
                 let encoded=base64::engine::general_purpose::STANDARD.encode(bytes);
                 return Ok(json!({"format":"image","data_url":format!("data:{mime};base64,{encoded}"),"size_bytes":asset.size_bytes}));
             }
             let ext=record.fields.get("extension").and_then(Value::as_str).unwrap_or_default();
             if asset.size_bytes<=2*1024*1024 && matches!(ext,"md"|"txt"|"csv"|"tsv"|"json"|"xml"|"toml"|"yaml"|"yml"|"log"|"rst"|"py"|"js"|"rs"|"c"|"tex"){
-                let bytes=fs::read(&source)?;
-                if crate::journal::digest(&bytes)!=asset.sha256 {return Err(Error::new("ASSET_FAULT","预览时附件字节发生变化"));}
+                let bytes=read_verified_preview_bytes(&source,&asset)?;
                 if let Ok(text)=String::from_utf8(bytes){return Ok(json!({"format":"text","text":text,"size_bytes":asset.size_bytes}));}
             }
             Ok(json!({"format":"other","size_bytes":asset.size_bytes,"system_open":association_extension(&record, header).is_some()}))
@@ -624,6 +633,66 @@ pub(crate) fn outside_workspace(workspace: &Workspace, path: &Path) -> Result<Pa
 mod tests {
     use super::*;
     use crate::{ExportFormat, ExportRequest, ExportScope, ImportRequest, RecordQuery};
+
+    #[test]
+    fn attaching_shared_bytes_rechecks_the_existing_file_before_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Workspace::create(temp.path().join("workspace"), "共享附件校验").unwrap();
+        let first = temp.path().join("原文件.txt");
+        let renamed = temp.path().join("改名后的相同文件.txt");
+        let content = b"shared attachment";
+        fs::write(&first, content).unwrap();
+        fs::write(&renamed, content).unwrap();
+        let added = workspace
+            .add_attachments(
+                Uuid::new_v4(),
+                AttachmentAdd {
+                    paths: vec![first, renamed.clone()],
+                    owner_id: None,
+                    expect_revision: None,
+                    folder_id: None,
+                },
+            )
+            .unwrap();
+        let records = added["data"]["results"].as_array().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            records[0]["fields"]["sha256"],
+            records[1]["fields"]["sha256"]
+        );
+        let hash = records[0]["fields"]["sha256"].as_str().unwrap();
+        let stored = workspace.resolve(&asset_path(hash).unwrap()).unwrap();
+        assert_eq!(fs::read(&stored).unwrap(), content);
+
+        let revision = workspace.info().unwrap().workspace_revision;
+        let operation = Uuid::new_v4();
+        let later = workspace.write_transaction(
+            operation,
+            &json!({"test":"reuse changed asset"}),
+            |db, files| {
+                let mut editor = Editor::new(&workspace, db, files, operation, "manual");
+                add_file(&mut editor, &renamed, None, None)?;
+                let changes = editor.finish()?;
+                fs::write(&stored, b"external change")?;
+                Ok((true, json!({"changes":changes})))
+            },
+        );
+        assert_eq!(later.unwrap_err().code, "BODY_CONFLICT");
+        assert!(workspace.operation_status(operation).unwrap().is_none());
+        assert_eq!(workspace.info().unwrap().workspace_revision, revision);
+        assert_eq!(
+            workspace
+                .list_records(RecordQuery {
+                    kind: Some(Kind::Attachment),
+                    ..Default::default()
+                })
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
+        assert_eq!(fs::read(stored).unwrap(), b"external change");
+    }
 
     #[test]
     fn interrupted_cross_direction_completion_keeps_shared_asset_state_consistent() {
