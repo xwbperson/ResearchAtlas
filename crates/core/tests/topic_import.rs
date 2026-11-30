@@ -2175,6 +2175,68 @@ fn selected_topics_stay_under_the_requested_direction() {
 }
 
 #[test]
+fn selecting_one_topic_keeps_nested_evidence_in_its_paper_notes() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "选题文献选区").unwrap();
+    let direction = add_direction(&workspace);
+    let mut document = example();
+    document["manifest"]["package_type"] = json!("selection");
+    document["manifest"]["roots"] = json!([{"local":"topic"},{"local":"other_topic"}]);
+    document["records"].as_array_mut().unwrap().extend([
+        json!({"record_key":"other_topic","op":"create","kind":"topic",
+            "fields":{"title":"共享文献的未选选题"}}),
+        json!({"record_key":"other_topic_link","op":"create","kind":"relation",
+            "fields":{"relation_type":"reference_link","from":{"local":"other_topic"},"from_type":"topic",
+                "to":{"local":"paper"},"to_type":"reference"}}),
+        json!({"record_key":"paper_note","op":"create","kind":"section","body":"阅读笔记中的原始方法。",
+            "fields":{"owner":{"local":"paper"},"owner_type":"reference","key":"notes","title":"阅读笔记"}}),
+        json!({"record_key":"note_reference","op":"create","kind":"relation",
+            "fields":{"relation_type":"reference_link","from":{"local":"paper_note"},"from_type":"section",
+                "to":{"local":"paper"},"to_type":"reference"}}),
+        json!({"record_key":"note_evidence","op":"create","kind":"reference_evidence",
+            "fields":{"relation":{"local":"note_reference"},"purpose":"核对原始方法","locator":{"page":"9"}}}),
+    ]);
+    let path = temp.path().join("选题和阅读笔记.json");
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let selected = ImportRequest {
+        selected_roots: Some(vec!["topic".into()]),
+        ..request(&path, direction)
+    };
+
+    let preview = workspace.preview_import(selected.clone()).unwrap();
+    let plan = preview["plan"].as_str().unwrap();
+    let result = workspace
+        .apply_import(Uuid::new_v4(), selected, plan.into())
+        .unwrap();
+    let mapping = |report: &Value, key: &str| {
+        let row = report["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["record_key"] == key)
+            .unwrap();
+        assert_eq!(row["action"], "create");
+        Uuid::parse_str(row["target"]["id"].as_str().unwrap()).unwrap()
+    };
+    let applied = &result["data"]["report"];
+    for key in ["paper_note", "note_reference", "note_evidence"] {
+        assert_eq!(mapping(&preview["report"], key), mapping(applied, key));
+    }
+    let note_id = mapping(applied, "paper_note");
+    let note = workspace.markdown(note_id).unwrap();
+    assert_eq!(note.record.scope_id, Some(mapping(applied, "paper")));
+    assert_eq!(note.body.as_deref(), Some("阅读笔记中的原始方法。"));
+    let link_id = mapping(applied, "note_reference");
+    assert_eq!(workspace.record(link_id).unwrap().scope_id, Some(note_id));
+    let evidence = workspace.record(mapping(applied, "note_evidence")).unwrap();
+    assert_eq!(evidence.scope_id, Some(link_id));
+    assert_eq!(evidence.fields["locator"]["page"], "9");
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
+    assert_eq!(workspace.info().unwrap().reference_count, 1);
+    assert!(workspace.doctor().unwrap().healthy);
+}
+
+#[test]
 fn repeated_import_reports_local_edits_and_does_not_recreate_purged_topics() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "重复导入").unwrap();

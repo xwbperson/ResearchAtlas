@@ -589,32 +589,33 @@ impl<'a> Graph<'a> {
             .flatten()
             .collect::<HashSet<_>>();
         let mut included = HashSet::new();
-        let mut queued = VecDeque::from(roots.clone());
-        while let Some(item) = queued.pop_front() {
-            let key = self.key_for(&item)?;
-            if let Some(index) = self.internal(&item, None)? {
-                if request
-                    .skip_records
-                    .contains(&self.package.records[index].record_key)
-                {
-                    continue;
-                }
-                if !included.insert(index) {
-                    continue;
-                }
-            } else if !matches!(item, WireRef::Id { .. }) {
+        let mut expanded = HashSet::new();
+        let mut queued: VecDeque<_> = roots.iter().cloned().map(|root| (root, true)).collect();
+        while let Some((item, descend)) = queued.pop_front() {
+            let position = self.internal(&item, None)?;
+            let owner = position.map(|index| &self.package.records[index]);
+            if owner.is_some_and(|record| request.skip_records.contains(&record.record_key)) {
                 continue;
             }
-            if let Some(children) = adjacency.get(&key) {
-                for &child in children {
-                    queued.push_back(WireRef::Local {
-                        local: self.package.records[child].record_key.clone(),
-                    });
+            if descend {
+                let key = owner.map_or(item, |record| WireRef::Local {
+                    local: record.record_key.clone(),
+                });
+                if expanded.insert(key.clone()) {
+                    queued.extend(adjacency.get(&key).into_iter().flatten().map(|&child| {
+                        (
+                            WireRef::Local {
+                                local: self.package.records[child].record_key.clone(),
+                            },
+                            true,
+                        )
+                    }));
                 }
             }
-        }
-        let mut dependencies: VecDeque<_> = included.iter().copied().collect();
-        while let Some(index) = dependencies.pop_front() {
+            let Some(index) = position else { continue };
+            if !included.insert(index) {
+                continue;
+            }
             let record = &self.package.records[index];
             for (dependency, version) in self.dependencies(index, true)? {
                 if root_indices.contains(&index)
@@ -637,26 +638,19 @@ impl<'a> Graph<'a> {
                         .with_details(json!({"record_key":record.record_key,
                             "excluded_dependency_key":linked.record_key})));
                     }
-                    if included.insert(position) {
-                        dependencies.push_back(position);
-                        // Supporting objects bring their own metadata, review notes and evidence.
-                        if matches!(
-                            linked.kind.as_str(),
-                            "reference" | "resource" | "attachment"
-                        ) {
-                            let key = WireRef::Local {
+                    // A supporting item brings its owned notes and evidence. A required
+                    // ancestor supplies only its own record, leaving unrelated branches out.
+                    let descend = matches!(
+                        linked.kind.as_str(),
+                        "reference" | "resource" | "attachment"
+                    );
+                    if descend || !included.contains(&position) {
+                        queued.push_back((
+                            WireRef::Local {
                                 local: linked.record_key.clone(),
-                            };
-                            for &child in adjacency.get(&key).into_iter().flatten() {
-                                if !request
-                                    .skip_records
-                                    .contains(&self.package.records[child].record_key)
-                                    && included.insert(child)
-                                {
-                                    dependencies.push_back(child);
-                                }
-                            }
-                        }
+                            },
+                            descend,
+                        ));
                     }
                 }
             }
