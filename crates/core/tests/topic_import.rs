@@ -482,12 +482,16 @@ fn duplicate_package_papers_allow_separate_or_selecting_attachment_versions() {
 }
 
 #[test]
-fn identical_package_papers_are_reused_even_if_the_attachment_order_is_reversed() {
+fn equivalent_package_papers_are_reused_even_if_the_attachment_order_is_reversed() {
     let temp = tempfile::tempdir().unwrap();
     let pdf = b"%PDF-1.4\n% unchanged paper\n%%EOF\n";
-    let fields = json!({"title":"同一条书目","type":"article","doi":"10.0000/same"});
+    let fields = json!({"title":"同一条书目","type":"article","doi":"10.0000/same",
+        "url":"HTTPS://Example.COM:443/Paper","abstract":"第一段\n  第二段"});
+    let mut equivalent = fields.clone();
+    equivalent["url"] = json!("https://example.com/Paper");
+    equivalent["abstract"] = json!("第一段 第二段");
     let archive = temp.path().join("自动复用.zip");
-    duplicate_paper_package(&archive, fields.clone(), fields, pdf, pdf, "pdf");
+    duplicate_paper_package(&archive, fields, equivalent, pdf, pdf, "pdf");
     let ws = Workspace::create(temp.path().join("科研"), "自动复用").unwrap();
     let target = add_direction(&ws);
     apply(&ws, request(&archive, target));
@@ -516,6 +520,39 @@ fn identical_package_papers_are_reused_even_if_the_attachment_order_is_reversed(
             .count(),
         2
     );
+}
+
+#[test]
+fn papers_without_shared_identifiers_or_bytes_are_reviewed_on_matching_citations() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("科研"), "包内候选").unwrap();
+    let target = add_direction(&ws);
+    let first_pdf = b"%PDF-1.4\n% version A\n%%EOF\n";
+    let second_pdf = b"%PDF-1.4\n% version B\n%%EOF\n";
+    for (name, first, second, difference) in [
+        (
+            "网址.zip",
+            json!({"title":"版本 A","type":"article","url":"HTTPS://Example.COM:443/Paper"}),
+            json!({"title":"版本 B","type":"article","url":"https://example.com/Paper"}),
+            "title",
+        ),
+        (
+            "题名及作者.zip",
+            json!({"title":"同一题名","type":"article","authors":["作者"],"year":2024}),
+            json!({"title":"同一题名","type":"article","authors":["作者"],"year":2025}),
+            "year",
+        ),
+    ] {
+        let archive = temp.path().join(name);
+        duplicate_paper_package(&archive, first, second, first_pdf, second_pdf, "pdf");
+        let error = ws.preview_import(request(&archive, target)).unwrap_err();
+        assert_eq!(error.code, "REFERENCE_REVIEW_REQUIRED");
+        let candidate = &error.details["conflicts"][0]["package_candidates"][0];
+        assert_eq!(candidate["record_key"], "paper_a");
+        assert_eq!(candidate["pdf_differs"], true);
+        assert_eq!(candidate["differences"], json!([difference]));
+    }
+    assert_eq!(ws.info().unwrap().reference_count, 0);
 }
 
 #[test]

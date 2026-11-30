@@ -124,6 +124,29 @@ fn authors(fields: &Fields) -> Vec<String> {
         .collect()
 }
 
+fn matches_attribution(source_authors: &[String], year: Option<i64>, candidate: &Fields) -> bool {
+    (!source_authors.is_empty() && source_authors == authors(candidate))
+        || year.is_some_and(|year| candidate.get("year").and_then(Value::as_i64) == Some(year))
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn equivalent_package_metadata(source: &Fields, candidate: &Fields) -> bool {
+    let canonical = |fields: &Fields| {
+        let mut comparable = fields.clone();
+        if let Some(url) = reference_url(fields) {
+            comparable.insert("url".into(), json!(url));
+        }
+        if let Some(value) = fields.get("abstract").and_then(Value::as_str) {
+            comparable.insert("abstract".into(), json!(collapse_whitespace(value)));
+        }
+        comparable
+    };
+    source == candidate || canonical(source) == canonical(candidate)
+}
+
 fn has_metadata(fields: &Fields) -> bool {
     !reference_keys(fields).is_empty()
         || reference_url(fields).is_some()
@@ -223,8 +246,7 @@ fn metadata_differences(source: &Fields, local: &Fields) -> Vec<&'static str> {
     let source_abstract = text(source, "abstract");
     let local_abstract = text(local, "abstract");
     if !source_abstract.is_empty() && !local_abstract.is_empty() {
-        let collapse = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
-        if collapse(source_abstract) != collapse(local_abstract) {
+        if collapse_whitespace(source_abstract) != collapse_whitespace(local_abstract) {
             differences.push("abstract");
         }
     }
@@ -526,6 +548,8 @@ pub(super) fn plan(
         .collect();
     let mut by_identifier: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut by_hash: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut by_title: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut by_url: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut package_conflicts = Vec::new();
     for row in &incoming_refs {
         if row.op != Operation::Create {
@@ -540,12 +564,25 @@ pub(super) fn plan(
             .into_iter()
             .collect::<BTreeSet<_>>();
         let hashes = incoming_hashes(incoming_files.get(key));
-        let mut candidates = BTreeSet::new();
+        let mut exact = BTreeSet::new();
         for identifier in &identifiers {
-            candidates.extend(by_identifier.get(identifier).into_iter().flatten().cloned());
+            exact.extend(by_identifier.get(identifier).into_iter().flatten().cloned());
         }
         for hash in &hashes {
-            candidates.extend(by_hash.get(*hash).into_iter().flatten().cloned());
+            exact.extend(by_hash.get(*hash).into_iter().flatten().cloned());
+        }
+        let title = normalize(text(&row.fields, "title"));
+        let url = reference_url(&row.fields);
+        let source_authors = authors(&row.fields);
+        let year = row.fields.get("year").and_then(Value::as_i64);
+        let mut candidates = exact.clone();
+        if let Some(matches) = url.as_ref().and_then(|url| by_url.get(url)) {
+            candidates.extend(matches.iter().cloned());
+        }
+        for key in by_title.get(&title).into_iter().flatten() {
+            if matches_attribution(&source_authors, year, &sources[key.as_str()].fields) {
+                candidates.insert(key.clone());
+            }
         }
         let previous = already_imported.get(key);
         if previous.is_none() && !candidates.is_empty() {
@@ -584,8 +621,9 @@ pub(super) fn plan(
                 None if candidates.len() == 1 && row.id.is_none() => {
                     let candidate = candidates.first().expect("one candidate");
                     let source = sources[candidate.as_str()];
-                    if source.id.is_none()
-                        && source.fields == row.fields
+                    if exact.contains(candidate)
+                        && source.id.is_none()
+                        && equivalent_package_metadata(&source.fields, &row.fields)
                         && incoming_hashes(incoming_files.get(candidate.as_str())) == hashes
                     {
                         result
@@ -639,6 +677,12 @@ pub(super) fn plan(
                 .entry(hash.to_owned())
                 .or_default()
                 .insert(group.clone());
+        }
+        if let Some(url) = url {
+            by_url.entry(url).or_default().insert(group.clone());
+        }
+        if !title.is_empty() {
+            by_title.entry(title).or_default().insert(group);
         }
     }
     if !package_conflicts.is_empty() {
@@ -761,9 +805,7 @@ pub(super) fn plan(
         let year = source.get("year").and_then(Value::as_i64);
         for id in known.by_title.get(&normalize(title)).into_iter().flatten() {
             let candidate = &known.fields[id];
-            if (!source_authors.is_empty() && source_authors == authors(candidate))
-                || (year.is_some() && year == candidate.get("year").and_then(Value::as_i64))
-            {
+            if matches_attribution(&source_authors, year, candidate) {
                 candidates.insert(*id);
             }
         }
