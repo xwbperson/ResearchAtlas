@@ -2445,6 +2445,21 @@ fn workspace_search_filters_roles_scope_and_archived_ancestors_and_centers_excer
     let excerpt = active_hit.items[0].excerpt.as_deref().unwrap();
     assert!(excerpt.starts_with('…') && excerpt.ends_with('…') && excerpt.contains("雨滴特征"));
     assert!(excerpt.chars().count() <= 162);
+    let title = workspace.record(sections[0]).unwrap().title().to_owned();
+    let metadata_hit = workspace
+        .search(SearchQuery {
+            query: title,
+            scope_id: Some(direction),
+            kind: Some(Kind::Section),
+            ..Default::default()
+        })
+        .unwrap();
+    let hit = metadata_hit
+        .items
+        .iter()
+        .find(|hit| hit.record.id == sections[0])
+        .unwrap();
+    assert!(hit.excerpt.is_none());
     let old_hit = workspace
         .search(SearchQuery {
             query: "雨滴".into(),

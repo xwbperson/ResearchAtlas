@@ -735,7 +735,7 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
              SELECT child.id FROM records child JOIN archived_tree parent ON child.scope_id = parent.id
              WHERE child.deleted_at IS NULL
          )
-         SELECT record.id, search_index.body, record.id IN (SELECT id FROM archived_tree)
+         SELECT record.id, record.id IN (SELECT id FROM archived_tree)
          FROM search_index JOIN records AS record ON search_index.record_id = record.id
          WHERE record.deleted_at IS NULL AND (?1 IS NULL OR record.id > ?1)
              AND (?2 IS NULL OR record.kind = ?2)
@@ -763,23 +763,29 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
                     .map(serde_json::to_string)
                     .transpose()?,
             ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, bool>(2)?,
-                ))
-            },
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
         )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let has_more = matches.len() > limit;
-    let mut items = Vec::new();
-    for (id, body, archived) in matches.into_iter().take(limit) {
-        let id = Uuid::parse_str(&id)
+    // Fetch the original Markdown only for displayed rows whose normalized body matched.
+    let mut bodies = db.prepare(
+        "SELECT body FROM search_index WHERE record_id = ?1 AND instr(body_normalized, ?2) > 0",
+    )?;
+    let mut items = Vec::with_capacity(matches.len().min(limit));
+    for (raw_id, archived) in matches.into_iter().take(limit) {
+        let id = Uuid::parse_str(&raw_id)
             .map_err(|_| Error::new("WORKSPACE_CORRUPT", "索引对象 ID 无效"))?;
         let record = require_record(db, id)?;
         let path = path_titles(db, &record)?;
-        let excerpt = search_excerpt(&body, query.query.trim(), &text);
+        let mut body_rows = bodies.query(params![raw_id, text])?;
+        let excerpt = if let Some(row) = body_rows.next()? {
+            let body = row.get_ref(0)?.as_str().map_err(|_| {
+                Error::new("WORKSPACE_CORRUPT", "搜索索引中的正文不是有效的 UTF-8 文本")
+            })?;
+            search_excerpt(body, query.query.trim(), &text)
+        } else {
+            None
+        };
         items.push(SearchHit {
             record,
             path,
