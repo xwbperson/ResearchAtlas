@@ -651,6 +651,38 @@ fn a_deleted_topic_can_restore_to_unclassified_with_its_body_and_references() {
 }
 
 #[test]
+fn restoring_a_topic_to_its_former_secondary_direction_keeps_only_the_confirmed_link_in_trash() {
+    let (_root, ws) = setup();
+    let [original, target, other, topic, redundant, retained] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":original,"fields":{"role":"direction","title":"原方向"}},
+        {"action":"create","kind":"category","id":target,"fields":{"role":"direction","title":"新主方向"}},
+        {"action":"create","kind":"category","id":other,"fields":{"role":"direction","title":"另一方向"}},
+        {"action":"create","kind":"topic","id":topic,"fields":{"title":"选题","direction_id":original}},
+        {"action":"create","kind":"relation","id":redundant,"fields":{"relation_type":"secondary_direction","from_id":topic,"from_type":"topic","to_id":target,"to_type":"category","note":"保留交叉关联的说明"}},
+        {"action":"create","kind":"relation","id":retained,"fields":{"relation_type":"secondary_direction","from_id":topic,"from_type":"topic","to_id":other,"to_type":"category"}}
+    ]})).unwrap();
+    soft_delete(&ws, topic);
+    let deleted = ws.record(topic).unwrap();
+    let kept = ws.record(redundant).unwrap();
+    let mut request = json!({"id":topic,"expect_revision":deleted.revision,"descendants":true,"parent_id":target});
+    let conflict = dispatch(&ws, "topic restore", request.clone()).unwrap_err();
+    assert_eq!(conflict.code, "RESTORE_DIRECTION_CONFLICT");
+    assert_eq!(conflict.details["relation_id"], json!(redundant));
+    request["keep_in_trash_relation_id"] = json!(retained);
+    assert!(dispatch(&ws, "topic restore", request.clone()).is_err());
+    assert_eq!(ws.record(topic).unwrap(), deleted);
+
+    request["keep_in_trash_relation_id"] = json!(redundant);
+    dispatch(&ws, "topic restore", request).unwrap();
+    assert_eq!(ws.record(topic).unwrap().scope_id, Some(target));
+    assert!(ws.record(retained).unwrap().deleted_at.is_none());
+    assert_eq!(ws.record(redundant).unwrap(), kept);
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn a_deleted_branch_can_restore_to_root_after_its_former_parent_is_deleted() {
     let (_root, ws) = setup();
     let parent = Uuid::new_v4();

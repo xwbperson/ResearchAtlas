@@ -122,6 +122,8 @@ enum Mutation {
         to_root: bool,
         #[serde(default)]
         unclassified: bool,
+        #[serde(default)]
+        keep_in_trash_relation_id: Option<Uuid>,
     },
 }
 
@@ -614,6 +616,7 @@ impl<'a> Editor<'a> {
         parent_id: Option<Uuid>,
         to_root: bool,
         unclassified: bool,
+        mut keep_in_trash_relation_id: Option<Uuid>,
     ) -> Result<Vec<Record>> {
         let Some(delete_batch) = first.delete_batch_id else {
             return Err(Error::new("INVALID_INPUT", "此对象未在回收站中"));
@@ -641,6 +644,12 @@ impl<'a> Editor<'a> {
             };
             first.fields.insert(parent_field.into(), json!(parent_id));
         }
+        let relocated_topic =
+            if first.kind == Kind::Topic && parent_id.is_some() && first.scope_id != parent_id {
+                Some(first.id)
+            } else {
+                None
+            };
         let mut queue = VecDeque::from([first]);
         let mut seen = HashSet::new();
         let mut restored = Vec::new();
@@ -717,7 +726,27 @@ impl<'a> Editor<'a> {
         }
         deferred.sort_by_key(|record| record.kind == Kind::ReferenceEvidence);
         for record in deferred {
+            if relocated_topic.is_some()
+                && record.kind == Kind::Relation
+                && record.scope_id == relocated_topic
+                && record.fields.get("relation_type").and_then(Value::as_str)
+                    == Some("secondary_direction")
+                && record.identifier("to_id")? == parent_id
+            {
+                if keep_in_trash_relation_id == Some(record.id) {
+                    keep_in_trash_relation_id = None;
+                    continue;
+                }
+                return Err(Error::new(
+                    "RESTORE_DIRECTION_CONFLICT",
+                    "该方向原先已有交叉关联。请选择其他方向，或将这条关联留在回收站后恢复选题。",
+                )
+                .with_details(json!({"relation_id":record.id, "target_direction_id":parent_id})));
+            }
             restored.push(self.restore_one(record, descendants)?);
+        }
+        if keep_in_trash_relation_id.is_some() {
+            return Err(Error::new("PLAN_STALE", "恢复时的关联已变化，请重新核对"));
         }
         Ok(restored)
     }
@@ -1081,9 +1110,10 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     parent_id,
                     to_root,
                     unclassified,
+                    keep_in_trash_relation_id,
                 } => {
                     let record = editor.check_baseline(id, expect_revision)?;
-                    json!(editor.restore(record, descendants, parent_id, to_root, unclassified)?)
+                    json!(editor.restore(record, descendants, parent_id, to_root, unclassified, keep_in_trash_relation_id)?)
                 }
             };
             Ok(value)

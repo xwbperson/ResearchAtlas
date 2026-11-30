@@ -692,13 +692,19 @@ fn dispatch_inner(
                     }
                     mutation
                 }
-                _ => json!({
-                    "action": "restore", "id": record.id, "expect_revision": expected,
-                    "descendants": payload.get("descendants").and_then(Value::as_bool).unwrap_or(false),
-                    "parent_id": payload.get("parent_id"),
-                    "to_root": payload.get("to_root").cloned().unwrap_or(Value::Bool(false)),
-                    "unclassified": payload.get("unclassified").cloned().unwrap_or(Value::Bool(false)),
-                }),
+                _ => {
+                    let mut mutation = json!({
+                        "action": "restore", "id": record.id, "expect_revision": expected,
+                        "descendants": payload.get("descendants").and_then(Value::as_bool).unwrap_or(false),
+                        "parent_id": payload.get("parent_id"),
+                        "to_root": payload.get("to_root").cloned().unwrap_or(Value::Bool(false)),
+                        "unclassified": payload.get("unclassified").cloned().unwrap_or(Value::Bool(false)),
+                    });
+                    if let Some(id) = payload.get("keep_in_trash_relation_id") {
+                        mutation["keep_in_trash_relation_id"] = id.clone();
+                    }
+                    mutation
+                }
             };
             run_single(workspace, &payload, command)
         }

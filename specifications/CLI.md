@@ -100,6 +100,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 回收站恢复可用 `batch preview` 提交 `action: "restore"`、对象 ID、当前 `expect_revision` 及可选 `descendants`。默认使用原位置。传入 `parent_id` 可指定合法新上级，传入 `to_root: true` 可恢复分类或方向到工作区根目录，也可恢复附件文件夹到所属对象的附件根目录。确定选区后用 `batch apply` 传入预览返回的 `expect_workspace_revision`。
 
+恢复选题到新的主方向时，若同批要恢复的交叉关联已指向该方向，返回 `RESTORE_DIRECTION_CONFLICT`。可选择其他恢复位置，或将 `details.relation_id` 作为 `keep_in_trash_relation_id` 随原参数提交，使该关联继续留在回收站。`topic restore` 和批量恢复均接受该参数。
+
 `record list` 的 JSON 参数 `deleted_only: true` 与 `trash_roots_only: true` 同时启用时，按删除时间倒序分页列出各批上层对象。将 `next_cursor` 传给下一次查询。若分页位置已经被恢复或清理，收到 `PLAN_STALE` 后重新读取第一页。
 
 附件文件夹通过 `batch apply` 创建、改名和移动。创建使用 `kind: "attachment_folder"`，字段包含 `owner_id`、`owner_type`、`title` 及可选 `parent_folder_id`。移动使用 `action: "move"`，将 `parent_id` 设为合法上级文件夹 ID 或 `null`（所属对象的附件根目录）。

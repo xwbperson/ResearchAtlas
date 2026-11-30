@@ -298,6 +298,7 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const [confirmation,setConfirmation]=useState("");
   const [notice,setNotice]=useState("");
   const [destination,setDestination]=useState("original");
+  const [conflictingRelation,setConflictingRelation]=useState<string|null>(null);
   const [originalParent,setOriginalParent]=useState<Pick<SearchHit,"record"|"path"|"archived">|null>(null);
   const [locations,setLocations]=useState<RestoreLocation[]|null>(null);
   const [locationsFailure,setLocationsFailure]=useState("");
@@ -352,16 +353,25 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     try{
       const target=destination==="original"?{}:destination==="root"?{to_root:true}
         :destination===UNCLASSIFIED_PARENT?{unclassified:true}:{parent_id:destination};
-      const mutation={action:"restore",id:selected.id,expect_revision:selected.revision,descendants:true,...target};
+      const mutation={action:"restore",id:selected.id,expect_revision:selected.revision,descendants:true,...target,
+        ...(conflictingRelation ? {keep_in_trash_relation_id:conflictingRelation} : {})};
       const result=await request<BatchResult<Item[]>>(token,"batch apply",{
         operations:[mutation],
       });
       const restored=new Set((result.data.results[0]??[]).map(item=>item.id));
       setRows(current=>current.filter(item=>!restored.has(item.id)));
-      setSelected(null);setDestination("original");
-      setVersion(index=>index+1);setNotice("已恢复所选项目");onChanged();
+      setSelected(null);setDestination("original");setConflictingRelation(null);
+      setVersion(index=>index+1);
+      setNotice(conflictingRelation ? "已恢复选题。与新主方向重复的交叉关联仍在回收站。" : "已恢复所选项目");
+      onChanged();
     }catch(error){
       setFailure(errorText(error));
+      setConflictingRelation(null);
+      if (errorCode(error) === "RESTORE_DIRECTION_CONFLICT" && error && typeof error === "object" &&
+        "details" in error && error.details && typeof error.details === "object" &&
+        "relation_id" in error.details && typeof error.details.relation_id === "string") {
+        setConflictingRelation(error.details.relation_id);
+      }
       if(errorCode(error)==="REVISION_CONFLICT"){setSelected(null);setVersion(index=>index+1);}
     }finally{setBusy(false);}
   }
@@ -401,7 +411,7 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     {loading&&<p role="status">正在读取回收站</p>}
     {!loading&&<div className="task-list">{rows.map(item=><button type="button" key={item.id}
       className={"recent-row"+(selected?.id===item.id?" selected":"")} disabled={busy||!!purge}
-      onClick={()=>{setSelected(item);setDestination("original");setFailure("");setNotice("");}}>
+      onClick={()=>{setSelected(item);setDestination("original");setConflictingRelation(null);setFailure("");setNotice("");}}>
       <Trash2 size={16}/><span><strong>{label(item)}</strong><small>{itemType(item)} · {item.deleted_at?new Date(item.deleted_at).toLocaleString():""}</small></span>
     </button>)}</div>}
     {!loading&&!rows.length&&!failure&&<Empty icon={Trash2} title="回收站为空"/>}
@@ -411,7 +421,7 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
         : parentId ?? "工作区根目录"}</p>
       {originalParentDeleted&&hasRestoreLocation(selected)&&<p className="quiet-note">原上级在回收站。请先恢复上级，或选择其他恢复位置。</p>}
       {hasRestoreLocation(selected)&&<LocationPicker key={selected.id} name="恢复位置" choices={choices} value={destination}
-        disabled={busy} onChange={id=>{setDestination(id);setFailure("");}}>
+        disabled={busy} onChange={id=>{setDestination(id);setConflictingRelation(null);setFailure("");}}>
         <option value="original" disabled={originalParentDeleted}>原位置{originalParentDeleted?"（上级在回收站）":""}</option>
         {selected.kind==="category"&&<option value="root">工作区根目录</option>}
         {selected.kind==="attachment_folder"&&locations&&<option value="root">所属对象的附件根目录</option>}
@@ -453,7 +463,8 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
         <Button onClick={onClose} disabled={busy}>关闭</Button>
         <Button onClick={()=>void reviewPurge()} disabled={!selected?.delete_batch_id||busy}>永久清理此批次</Button>
         <Button icon={RotateCcw} variant="primary" onClick={()=>void restore()}
-          disabled={!selected||busy||(destination==="original"&&originalParentDeleted&&hasRestoreLocation(selected))}>恢复</Button>
+          disabled={!selected||busy||(destination==="original"&&originalParentDeleted&&hasRestoreLocation(selected))}>
+          {selected && conflictingRelation ? "关联留在回收站，恢复选题" : "恢复"}</Button>
       </>}
     </div>
   </Modal>;
