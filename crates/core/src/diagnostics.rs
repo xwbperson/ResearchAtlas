@@ -3,7 +3,7 @@ use crate::domain::{ensure_structure, is_content_owner};
 use crate::journal::{Journal, active_operations, current_hash};
 use crate::records::{record_page, required_string};
 use crate::templates::template_by_version;
-use crate::workspace::{DB_PATH, can_recreate_workspace_settings, workspace_schema_issue};
+use crate::workspace::{DB_PATH, check_settings_repair, workspace_schema_issue};
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -159,12 +159,15 @@ pub(crate) fn scan_observed(
     let active_journals = active_operations(workspace)?;
     let repairs = crate::repair::special_operations(workspace)?;
     if let Some(error) = workspace_schema_issue(db)? {
-        let repairable = error.details["missing_tables"] == json!(["workspace_settings"])
-            && active_journals.is_empty()
-            && repairs.is_empty()
-            && can_recreate_workspace_settings(db)?;
+        let settings_only = error.details["missing_tables"] == json!(["workspace_settings"]);
+        let repair_blocker = settings_only
+            .then(|| check_settings_repair(db, !active_journals.is_empty() || !repairs.is_empty()))
+            .and_then(Result::err);
+        let repairable = settings_only && repair_blocker.is_none();
         let message = if repairable {
             "数据库缺少 workspace_settings，可保全数据库后补齐。".to_owned()
+        } else if let Some(blocker) = &repair_blocker {
+            format!("数据库缺少 workspace_settings。{}", blocker.message)
         } else if let Some(missing) = error.details["missing_tables"]
             .as_array()
             .filter(|tables| !tables.is_empty())
@@ -182,6 +185,9 @@ pub(crate) fn scan_observed(
         issue.path = Some(DB_PATH.into());
         issue.details = error.details;
         issue.details["repairable"] = json!(repairable);
+        if let Some(blocker) = repair_blocker {
+            issue.details["repair_blocker"] = json!(blocker);
+        }
         return Ok(DoctorReport {
             healthy: false,
             workspace_id,

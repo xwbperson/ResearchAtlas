@@ -490,9 +490,9 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
   async function repairSchema() {
     setBusy("正在保全数据库并补齐设置表"); setFailure(""); setNotice("");
     try {
-      const result = await request<{repaired:boolean;database_backup:string|null}>(token, "workspace repair-schema", {confirmed:true});
+      const result = await request<{repaired:boolean;database_backup:string|null;database_backup_sha256:string|null}>(token, "workspace repair-schema", {confirmed:true});
       setConfirmSchemaRepair(false);
-      setNotice(result.repaired ? "已补齐数据库设置表。修复前数据库副本已保存到 " + result.database_backup : "数据库表结构完整");
+      setNotice(result.repaired ? `已补齐数据库设置表。已校验的修复前副本保存在 ${result.database_backup}（SHA-256 ${result.database_backup_sha256}）。` : "数据库表结构完整");
       onChanged();
       setReport(await request<DoctorReport>(token, "workspace doctor"));
     } catch (error) { setFailure(errorText(error)); }

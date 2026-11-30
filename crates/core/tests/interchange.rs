@@ -3,6 +3,7 @@ use research_core::{
     ImportHistoryQuery, ImportRequest, Kind, PackageLimits, RecordQuery, Workspace,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 mod common;
@@ -413,6 +414,10 @@ fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
 
     let result = workspace.repair_schema(true).unwrap();
     let backup = result["database_backup"].as_str().unwrap();
+    assert_eq!(
+        result["database_backup_sha256"],
+        format!("{:x}", Sha256::digest(std::fs::read(backup).unwrap()))
+    );
     let before_repair =
         rusqlite::Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
@@ -432,33 +437,82 @@ fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
 
 #[test]
 fn malformed_workspace_settings_are_diagnosed_without_replacing_the_table() {
-    let temp = tempfile::tempdir().unwrap();
-    let workspace = Workspace::create(temp.path().join("workspace"), "设置表结构诊断").unwrap();
-    let database = workspace.root().join("data/workspace.sqlite");
-    rusqlite::Connection::open(&database)
-        .unwrap()
-        .execute_batch(
-            "ALTER TABLE workspace_settings RENAME COLUMN value TO saved_value;
+    for mutation in [
+        "ALTER TABLE workspace_settings RENAME COLUMN value TO saved_value;
          INSERT INTO workspace_settings(key,saved_value) VALUES ('legacy','true');",
+        "DROP TABLE workspace_settings;
+         CREATE TABLE workspace_settings(key TEXT PRIMARY KEY NOT NULL, value TEXT) STRICT;
+         INSERT INTO workspace_settings(key,value) VALUES ('legacy','true');",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Workspace::create(temp.path().join("workspace"), "设置表结构诊断").unwrap();
+        let database = workspace.root().join("data/workspace.sqlite");
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(mutation)
+            .unwrap();
+        let before = std::fs::read(&database).unwrap();
+        let error = Workspace::open(workspace.root()).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_SCHEMA_INCOMPLETE");
+        assert_eq!(
+            error.details["malformed_tables"],
+            json!(["workspace_settings"])
+        );
+        let reopened = Workspace::inspect(workspace.root()).unwrap();
+        assert_eq!(
+            reopened.doctor().unwrap().issues[0].details["repairable"],
+            false
+        );
+        assert_eq!(
+            reopened.repair_schema(true).unwrap_err().code,
+            "WORKSPACE_SCHEMA_INCOMPLETE"
+        );
+        assert_eq!(std::fs::read(&database).unwrap(), before);
+    }
+}
+
+#[test]
+fn settings_repair_diagnosis_blocks_an_inconsistent_database_before_creating_a_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "缺表和外键错误").unwrap();
+    let database = workspace.root().join("data/workspace.sqlite");
+    {
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE workspace_settings")
+            .unwrap();
+        db.execute(
+            "INSERT INTO change_entries (operation_id,record_id,after_json) VALUES (?1,?2,'{}')",
+            [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()],
         )
         .unwrap();
-    let before = std::fs::read(&database).unwrap();
-    let error = Workspace::open(workspace.root()).unwrap_err();
-    assert_eq!(error.code, "WORKSPACE_SCHEMA_INCOMPLETE");
+    }
+    let original = std::fs::read(&database).unwrap();
+    let report = workspace.doctor().unwrap();
+    let issue = &report.issues[0];
+    assert!(!report.healthy);
+    assert_eq!(issue.code, "WORKSPACE_SCHEMA_INCOMPLETE");
     assert_eq!(
-        error.details["malformed_tables"],
+        issue.details["missing_tables"],
         json!(["workspace_settings"])
     );
-    let reopened = Workspace::inspect(workspace.root()).unwrap();
+    assert_eq!(issue.details["repairable"], false);
+    assert_eq!(issue.details["repair_blocker"]["code"], "WORKSPACE_CORRUPT");
     assert_eq!(
-        reopened.doctor().unwrap().issues[0].details["repairable"],
-        false
+        workspace.repair_schema(true).unwrap_err().code,
+        "WORKSPACE_CORRUPT"
     );
-    assert_eq!(
-        reopened.repair_schema(true).unwrap_err().code,
-        "WORKSPACE_SCHEMA_INCOMPLETE"
+    assert_eq!(std::fs::read(&database).unwrap(), original);
+    assert!(
+        std::fs::read_dir(workspace.root().join(".workspace"))
+            .unwrap()
+            .all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("workspace-before-schema-repair-")
+            })
     );
-    assert_eq!(std::fs::read(&database).unwrap(), before);
 }
 
 #[test]

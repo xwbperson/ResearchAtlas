@@ -301,44 +301,51 @@ impl Workspace {
         }
         let _lock = self.lock(true)?;
         let mut db = self.connect(true)?;
-        self.verify(&db)?;
+        let identity = self.diagnostic_manifest(&db)?;
         let missing = missing_workspace_tables(&db)?;
         if missing.is_empty() {
             require_workspace_tables(&db)?;
-            return Ok(json!({"repaired":false,"database_backup":null}));
+            return Ok(
+                json!({"repaired":false,"database_backup":null,"database_backup_sha256":null}),
+            );
         }
         if missing != ["workspace_settings"] {
             return Err(incomplete_schema(&missing));
         }
-        if !crate::journal::active_operations(self)?.is_empty()
-            || !crate::repair::special_operations(self)?.is_empty()
-        {
-            return Err(Error::new(
-                "RECOVERY_REQUIRED",
-                "工作区仍有未完成的事务，请从正常完整备份恢复",
-            ));
-        }
-        if !can_recreate_workspace_settings(&db)? {
-            return Err(Error::new(
-                "WORKSPACE_SETTINGS_RECOVERY_REQUIRED",
-                "缺失的设置表曾保存科研约束或永久清理记录，请从正常完整备份恢复",
-            ));
-        }
+        let pending_recovery = !crate::journal::active_operations(self)?.is_empty()
+            || !crate::repair::special_operations(self)?.is_empty();
+        check_settings_repair(&db, pending_recovery)?;
 
-        crate::repair::verify_recovery_database(&db)?;
         let snapshot = tempfile::Builder::new()
             .prefix("workspace-before-schema-repair-")
             .suffix(".sqlite")
             .tempfile_in(self.resolve(".workspace")?)?;
         crate::backup::database_snapshot(&db, snapshot.path())?;
         snapshot.as_file().sync_all()?;
+        {
+            let copy =
+                Connection::open_with_flags(snapshot.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            copy.pragma_update(None, "trusted_schema", false)?;
+            crate::repair::verify_recovery_database(&copy)?;
+            if self.diagnostic_manifest(&copy)? != identity
+                || missing_workspace_tables(&copy)? != missing
+            {
+                return Err(Error::new(
+                    "BACKUP_MISMATCH",
+                    "修复前数据库副本的身份、修订或缺表状态与原库不一致",
+                ));
+            }
+        }
+        let (backup_sha256, _) = crate::journal::file_digest(snapshot.path())?;
         let (_, backup_path) = snapshot.keep().map_err(|error| error.error)?;
 
         let tx = db.transaction()?;
         tx.execute_batch(SETTINGS_TABLE_SQL)?;
         require_workspace_tables(&tx)?;
         tx.commit()?;
-        Ok(json!({"repaired":true,"database_backup":backup_path}))
+        Ok(
+            json!({"repaired":true,"database_backup":backup_path,"database_backup_sha256":backup_sha256}),
+        )
     }
 
     pub fn templates(&self) -> Result<Vec<Template>> {
@@ -449,9 +456,11 @@ pub(crate) fn workspace_schema_issue(db: &Connection) -> Result<Option<Error>> {
     }
     let valid: bool = db
         .prepare_cached(
-            "SELECT count(*)=2 AND sum(upper(type)='TEXT'
-                AND ((name='key' AND pk=1) OR (name='value' AND pk=0)))=2
-           FROM pragma_table_info('workspace_settings', 'main')",
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_list WHERE schema='main'
+                     AND name='workspace_settings' AND strict=1)
+                AND (SELECT count(*)=2 AND sum(upper(type)='TEXT' AND \"notnull\"=1 AND hidden=0
+                        AND ((name='key' AND pk=1) OR (name='value' AND pk=0)))=2
+                     FROM pragma_table_xinfo('workspace_settings', 'main'))",
         )?
         .query_row([], |row| row.get(0))?;
     if !valid {
@@ -480,14 +489,23 @@ pub(crate) fn incomplete_schema(missing: &[&str]) -> Error {
     .with_details(json!({"missing_tables":missing,"schema_version":SCHEMA_VERSION}))
 }
 
-pub(crate) fn can_recreate_workspace_settings(db: &Connection) -> Result<bool> {
+pub(crate) fn check_settings_repair(db: &Connection, pending_recovery: bool) -> Result<()> {
+    if pending_recovery {
+        return Err(Error::new(
+            "RECOVERY_REQUIRED",
+            "工作区还有未完成的事务，请从正常完整备份恢复。",
+        ));
+    }
     let occupied: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'workspace_settings' COLLATE NOCASE)",
         [],
         |row| row.get(0),
     )?;
     if occupied {
-        return Ok(false);
+        return Err(Error::new(
+            "WORKSPACE_SETTINGS_RECOVERY_REQUIRED",
+            "设置表名称已被其他数据库对象占用，请从正常完整备份恢复。",
+        ));
     }
     // Settings also retain IDs of permanently removed records. Recreating an empty
     // table is safe only when operation history shows neither kind of settings data.
@@ -501,7 +519,13 @@ pub(crate) fn can_recreate_workspace_settings(db: &Connection) -> Result<bool> {
         [],
         |row| row.get(0),
     )?;
-    Ok(!used)
+    if used {
+        return Err(Error::new(
+            "WORKSPACE_SETTINGS_RECOVERY_REQUIRED",
+            "工作区曾保存科研约束或永久清理记录，请从正常完整备份恢复。",
+        ));
+    }
+    crate::repair::verify_recovery_database(db)
 }
 
 fn require_new_sample_destination(path: &Path) -> Result<()> {
