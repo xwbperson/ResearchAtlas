@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownToLine, Clipboard, FileArchive, History, Sparkles } from "lucide-react";
-import { errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
+import { ArrowDownToLine, Clipboard, Eye, FileArchive, History, Sparkles } from "lucide-react";
+import { errorCode, errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
   type TaskPayload, type TaskPreview, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ImportDialog } from "./ImportDialog";
@@ -166,7 +166,7 @@ function chooseId(current: string[], id: string, include: boolean) {
 const TASK_KINDS:Record<string,string>={category:"方向",topic:"选题",section:"调研板块",reference:"参考文献",
   reference_evidence:"文献证据",resource:"科研资源",attachment:"新文献的附件",evaluation:"候选评估",relation:"关联"};
 
-function TaskScopeSummary({payload}:{payload:TaskPayload}) {
+function TaskScopeSummary({payload, showFiles = false}:{payload:TaskPayload; showFiles?:boolean}) {
   const {scope}=payload;
   const kinds=scope.create_rules.map(rule=>TASK_KINDS[rule.kind]??rule.kind);
   return <>
@@ -176,7 +176,7 @@ function TaskScopeSummary({payload}:{payload:TaskPayload}) {
       <div><dt>只读资料</dt><dd>{scope.read_only_refs.length} 项</dd></div>
       {scope.topic_limit!==null&&<div><dt>新增选题上限</dt><dd>{scope.topic_limit}</dd></div>}
     </dl>
-    <details className="task-sections"><summary>实际导出文件 · {payload.context_files.length+2} 项</summary>
+    <details className="task-sections" open={showFiles || undefined}><summary>任务包文件 · {payload.context_files.length+2} 项</summary>
       <div className="task-context-files">
         <p>task.json · 任务身份及授权</p><p>prompt.md · 渲染后的提示词</p>
         {payload.context_files.map(file=><p key={file.path} title={file.sha256}>
@@ -205,6 +205,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const [authorizedSections, setAuthorizedSections] = useState<string[]>([]);
   const [providedSections, setProvidedSections] = useState<string[]>([]);
   const [providedMaterials, setProvidedMaterials] = useState<string[]>([]);
+  const [reviewed, setReviewed] = useState<TaskPreview | null>(null);
   const [task, setTask] = useState<ResearchTask | null>(null);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
@@ -267,19 +268,27 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
     }));
     setAuthorizedSections(type==="方向前沿更新"?sections.filter(item=>field(item,"key")==="frontier").map(item=>item.id):[]);
   }
-  async function create() {
-    if(busy||!hasAuthority)return;
-    setBusy("正在登记调研任务"); setFailure(""); setNote("");
+  async function prepareTask(register: boolean) {
+    if (busy || !hasAuthority) return;
+    setFailure(""); setNote("");
     if (max !== null && (!Number.isInteger(max) || max < 1 || max > 1000)) {
-      setFailure("新增选题上限应为 1 到 1000 的整数。"); setBusy(""); return;
+      setFailure("新增选题上限应为 1 到 1000 的整数。"); return;
     }
+    setBusy(register ? "正在登记调研任务" : "正在生成任务预览");
+    let checked = reviewed;
     try {
-      const checked=await request<TaskPreview>(token,"task preview",{...payload,operation_id:crypto.randomUUID()});
+      checked ??= await request<TaskPreview>(token, "task preview", { ...payload, operation_id: crypto.randomUUID() });
+      if (!register) {
+        setReviewed(checked);
+        return;
+      }
       const result = await request<ResearchTask>(token, "task create", {
-        ...payload,operation_id:checked.operation_id,plan:checked.plan,
+        ...payload, operation_id: checked.operation_id, plan: checked.plan,
       });
-      setTask(result); onChanged();
+      setTask(result); setReviewed(null); onChanged();
     } catch (error) {
+      // Reuse the operation ID if registration succeeded before the response failed.
+      setReviewed(errorCode(error) === "PLAN_STALE" ? null : checked);
       setFailure(errorText(error));
     } finally { setBusy(""); }
   }
@@ -297,6 +306,10 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       <TaskScopeSummary payload={task.payload}/>
       <textarea className="prompt-preview" value={task.prompt} readOnly aria-label="调研任务提示词"/>
       {task.output_path && <p className="output-result">{task.output_path}</p>}
+    </> : reviewed ? <>
+      <Status>任务尚未登记</Status>
+      <TaskScopeSummary payload={reviewed.payload} showFiles/>
+      <textarea className="prompt-preview" value={reviewed.prompt} readOnly aria-label="待登记任务的提示词预览"/>
     </> : <>
       <fieldset className="task-options" disabled={!!busy}>
       <p className="quiet-note">任务包会带上当前对象的简介、关键词、分类路径和直属子节点清单。板块正文与文献可按需选取。</p>
@@ -356,7 +369,11 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
         <Button icon={Clipboard} onClick={() => void navigator.clipboard.writeText(task.prompt)
           .then(() => setNote("已复制任务提示词")).catch(error => setFailure(errorText(error)))}>复制提示词</Button>
         <Button icon={FileArchive} variant="primary" onClick={() => void publish()} disabled={Boolean(busy)}>导出任务包</Button>
-      </> : <Button icon={Sparkles} variant="primary" onClick={() => void create()} disabled={Boolean(busy) || !hasAuthority}>登记任务</Button>}
+      </> : <>
+        {reviewed ? <Button onClick={() => { setReviewed(null); setFailure(""); }} disabled={Boolean(busy)}>返回设置</Button>
+          : <Button icon={Eye} onClick={() => void prepareTask(false)} disabled={Boolean(busy) || !hasAuthority}>预览任务</Button>}
+        <Button icon={Sparkles} variant="primary" onClick={() => void prepareTask(true)} disabled={Boolean(busy) || !hasAuthority}>登记任务</Button>
+      </>}
     </div>
   </Modal>;
 }
