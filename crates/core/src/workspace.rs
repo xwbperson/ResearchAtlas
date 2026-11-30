@@ -142,6 +142,66 @@ impl Workspace {
         Ok(workspace)
     }
 
+    pub fn create_sample(target: &Path, name: &str) -> Result<Self> {
+        let parent = target
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .canonicalize()?;
+        let directory = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| crate::paths::valid_component(name))
+            .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "请选择合法的示例工作区目录名"))?;
+        let target = parent.join(directory);
+        for ancestor in parent.ancestors() {
+            if ancestor.join("workspace.json").is_file() && ancestor.join(DB_PATH).is_file() {
+                return Err(Error::new(
+                    "INVALID_OUTPUT_PATH",
+                    "请选择现有工作区外的示例保存位置",
+                ));
+            }
+        }
+        require_new_sample_destination(&target)?;
+
+        let stage = tempfile::Builder::new()
+            .prefix(".researchatlas-sample-")
+            .tempdir_in(&parent)?;
+        let workspace = Self::create(stage.path().join("workspace"), name)?;
+        let request = crate::ImportRequest {
+            path: workspace.resolve("specifications/examples/方向快照往返示例")?,
+            adopt_content_template: true,
+            adopt_current_evaluation: true,
+            ..Default::default()
+        };
+        let preview = workspace.preview_import(request.clone())?;
+        let plan = preview["plan"]
+            .as_str()
+            .ok_or_else(|| Error::new("IMPORT_PLAN_REQUIRED", "无法生成示例导入计划"))?;
+        workspace.apply_import(Uuid::new_v4(), request, plan.to_owned())?;
+        let direction = workspace
+            .tree(crate::TreeQuery::default())?
+            .into_iter()
+            .find(|entry| entry.record.role() == "direction")
+            .ok_or_else(|| Error::new("SAMPLE_WORKSPACE_INVALID", "示例包缺少选题方向"))?;
+        workspace.apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[{
+                "action":"create", "kind":"topic", "fields":{
+                    "direction_id":direction.record.id,
+                    "title":"合成选题示例", "summary":"试用调研板块、资料关联与评估流程。"
+                }
+            }]}),
+        )?;
+
+        require_new_sample_destination(&target)?;
+        #[cfg(windows)]
+        crate::paths::durable_rename(workspace.root(), &target, false)?;
+        #[cfg(not(windows))]
+        fs::rename(workspace.root(), &target)?;
+        Self::open(target)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let workspace = Self {
             root: path.as_ref().canonicalize()?,
@@ -436,6 +496,18 @@ pub(crate) fn can_recreate_workspace_settings(db: &Connection) -> Result<bool> {
         |row| row.get(0),
     )?;
     Ok(!used)
+}
+
+fn require_new_sample_destination(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(Error::new(
+            "WORKSPACE_ALREADY_EXISTS",
+            "示例工作区需要使用尚未存在的文件夹名称",
+        )
+        .with_details(json!({"path":path}))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn read_info(connection: &Connection, manifest: &Manifest) -> Result<WorkspaceInfo> {

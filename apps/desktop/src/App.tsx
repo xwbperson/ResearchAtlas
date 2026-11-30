@@ -48,7 +48,7 @@ export function App() {
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(true);
   const [opening, setOpening] = useState(false);
-  const [create, setCreate] = useState(false);
+  const [create, setCreate] = useState<"create" | "sample" | null>(null);
   const [restore, setRestore] = useState(false);
   const [clone, setClone] = useState(false);
   const [search, setSearch] = useState(false);
@@ -70,7 +70,7 @@ export function App() {
     setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false); setScreen(next.recovery_required ? "settings" : "home");
     setComparisonOwner(null);
     setMapCenter(null);
-    setWorkspace(next); setCreate(false); setRestore(false); setClone(false); setSearch(false); setImporting(false); setExporting(false); setMaterial(null);
+    setWorkspace(next); setCreate(null); setRestore(false); setClone(false); setSearch(false); setImporting(false); setExporting(false); setMaterial(null);
     setHomeCreate(null);
     const ids = readVisits(next.info.workspace_id);
     visits.current = {workspaceId:next.info.workspace_id, ids}; setVisitedIds(ids);
@@ -222,8 +222,8 @@ export function App() {
     }
   }
 
-  async function changeWorkspace(name?: string, path?: string) {
-    await switchWorkspace(() => path ? openRecent(path) : pickWorkspace(name)).catch(report);
+  async function openWorkspace(path?: string) {
+    await switchWorkspace(() => path ? openRecent(path) : pickWorkspace()).catch(report);
   }
 
   async function removeRecent(path: string) {
@@ -240,7 +240,7 @@ export function App() {
   }
 
   async function createIndependentCopy(name: string) {
-    if (token) await switchWorkspace(() => cloneWorkspace(token, name)).catch(report);
+    if (token) await switchWorkspace(() => cloneWorkspace(token, name));
   }
 
   async function openItem(item: Item, revealArchived = false): Promise<boolean> {
@@ -279,8 +279,8 @@ export function App() {
         <span>ResearchAtlas</span>
       </div>
       {workspace && <WorkspaceSwitcher workspace={workspace} recents={recents} disabled={opening}
-        onOpen={() => void changeWorkspace()} onCreate={() => setCreate(true)}
-        onRecent={path => void changeWorkspace(undefined, path)} onRemoveRecent={removeRecent} />}
+        onOpen={() => void openWorkspace()} onCreate={() => setCreate("create")}
+        onRecent={path => void openWorkspace(path)} onRemoveRecent={removeRecent} />}
       <div className="topbar-fill"/>
       {workspace && <button type="button" className="global-search" onClick={() => setSearch(true)} disabled={opening || workspace.recovery_required}>
         <Search size={17}/><span>搜索工作区</span><kbd>Ctrl K</kbd>
@@ -295,8 +295,9 @@ export function App() {
     {error && <div className="application-error" role="alert"><span>{error}</span>
       <Button icon={X} variant="ghost" aria-label="关闭提示" onClick={() => setError("")}/></div>}
     {starting ? <main className="workspace-startup" aria-busy="true" />
-      : !workspace ? <Welcome rows={recents} onCreate={() => setCreate(true)} onRestore={() => setRestore(true)}
-      onOpen={() => void changeWorkspace()} onRecent={path => void changeWorkspace(undefined, path)}
+      : !workspace ? <Welcome rows={recents} opening={opening} onCreate={() => setCreate("create")}
+      onSample={() => setCreate("sample")} onRestore={() => setRestore(true)}
+      onOpen={() => void openWorkspace()} onRecent={path => void openWorkspace(path)}
       onRemoveRecent={path => void removeRecent(path)} />
       : <div className="app-content" key={workspace.token} inert={opening}>
         <nav className="navigation" aria-label="主导航">
@@ -307,6 +308,7 @@ export function App() {
         {screen === "home" && <Home workspace={workspace} tree={tree} visitedIds={visitedIds} epoch={epoch} loading={loading}
           onLibrary={() => void navigate("library")} onReferences={() => void navigate("reference")}
           onMap={() => void navigate("map")} onPrompts={()=>void navigate("prompt")} onImport={()=>setImporting(true)}
+          onSample={() => setCreate("sample")}
           onCreate={setHomeCreate} onSelect={item => void openItem(item)} />}
         {screen === "library" && <Library key={workspace.token} token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} selected={selected} sectionId={sectionId} sectionVisit={sectionVisit} epoch={epoch}
@@ -323,7 +325,7 @@ export function App() {
           initialRoot={mapCenter} initialArchived={!!mapCenter&&includeArchived}
           onSelect={(item,archived)=>void openItem(item,archived)} />}
         {screen === "settings" && <Settings workspace={workspace}
-          onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)}
+          onOpen={() => void openWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)}
           onOpenItem={openItem}
           onImport={() => setImporting(true)} onExport={() => setExporting(true)} onChanged={changed} onError={report}/>}
       </div>}
@@ -335,9 +337,10 @@ export function App() {
         工作区修订 {workspace.info.workspace_revision ?? "不可用"}
       </span></>}
     </footer>
-    {create && <CreateWorkspace busy={opening} onClose={() => setCreate(false)} onCreate={name => void changeWorkspace(name)} />}
+    {create && <CreateWorkspace operation={create} busy={opening} onClose={() => setCreate(null)}
+      onCreate={name => switchWorkspace(() => pickWorkspace(name, create === "sample"))} />}
     {restore && <RestoreWorkspace token={workspace?.token ?? null} onClose={()=>setRestore(false)} onRestore={recover}/>}
-    {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={name => void createIndependentCopy(name)} />}
+    {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={createIndependentCopy} />}
     {workspace&&homeCreate&&<CreateForm token={workspace.token} target={{kind:homeCreate}} tree={visibleResearchTree(tree)}
       onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>}
     {search && workspace && <GlobalSearch key={workspace.token} token={workspace.token} epoch={epoch} tree={tree} onClose={() => setSearch(false)} onChanged={changed}
@@ -423,17 +426,25 @@ function WorkspaceSwitcher({workspace, recents, disabled, onOpen, onCreate, onRe
 }
 
 function CreateWorkspace({busy, onClose, onCreate, operation = "create"}: {
-  busy: boolean; onClose: () => void; onCreate: (name: string) => void; operation?: "create" | "clone";
+  busy: boolean; onClose: () => void; onCreate: (name: string) => Promise<void>; operation?: "create" | "clone" | "sample";
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(operation === "sample" ? "示例科研工作区" : "");
+  const [failure, setFailure] = useState("");
   const copy = {
     create: { title: "新建工作区", field: "工作区名称", detail: "选择存放位置后，应用会在其中创建同名文件夹。", action: "选择位置" },
     clone: { title: "克隆独立工作区", field: "副本目录名称", detail: "副本使用新工作区 ID。原有资料和历史会复制，调研任务需要在副本中重新建立。", action: "选择位置并克隆" },
+    sample: { title: "创建示例工作区", field: "工作区名称", detail: "在所选位置创建一个独立工作区，包含合成方向、选题、文献、附件和评估。", action: "选择位置并创建" },
   }[operation];
   return <Modal title={copy.title} onClose={() => { if (!busy) onClose(); }}>
-    <form onSubmit={event => { event.preventDefault(); if (name.trim()) onCreate(name.trim()); }}>
-      <label>{copy.field}<input value={name} onChange={event => setName(event.target.value)} required autoFocus placeholder="我的科研选题库" disabled={busy}/></label>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (busy || !name.trim()) return;
+      setFailure("");
+      void onCreate(name.trim()).catch(error => setFailure(errorText(error)));
+    }}>
+      <label>{copy.field}<input value={name} onChange={event => { setName(event.target.value); setFailure(""); }} required autoFocus placeholder="我的科研选题库" disabled={busy}/></label>
       <p className="muted">{copy.detail}</p>
+      {failure && <p className="form-error" role="alert">{failure}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
         <Button type="submit" variant="primary" icon={FolderOpen} disabled={busy || !name.trim()}>{copy.action}</Button></div>
     </form>

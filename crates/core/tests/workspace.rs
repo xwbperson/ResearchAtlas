@@ -4,6 +4,48 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn sample_workspace_is_usable_and_cannot_replace_an_existing_workspace() {
+    let temporary = tempfile::tempdir().unwrap();
+    let original_path = temporary.path().join("原工作区");
+    let original = Workspace::create(&original_path, "原工作区").unwrap();
+    let original_info = original.info().unwrap();
+    let sample_path = temporary.path().join("示例工作区");
+
+    let sample = Workspace::create_sample(&sample_path, "示例工作区").unwrap();
+    let info = Workspace::open(&sample_path).unwrap().info().unwrap();
+    assert_ne!(info.workspace_id, original_info.workspace_id);
+    assert_eq!(info.name, "示例工作区");
+    assert_eq!((info.topic_count, info.reference_count), (1, 1));
+    let direction = sample
+        .tree(Default::default())
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.record.fields["role"] == "direction")
+        .unwrap()
+        .record;
+    let current = direction.fields["current_evaluation_id"].as_str().unwrap();
+    let score = sample
+        .evaluation_score(Uuid::parse_str(current).unwrap())
+        .unwrap();
+    assert_eq!(score.score, Some(6.0));
+    assert!(sample.doctor().unwrap().healthy);
+
+    assert_eq!(
+        Workspace::create_sample(&original_path, "替换")
+            .unwrap_err()
+            .code,
+        "WORKSPACE_ALREADY_EXISTS"
+    );
+    assert_eq!(
+        Workspace::create_sample(&original_path.join("内嵌示例"), "内嵌示例")
+            .unwrap_err()
+            .code,
+        "INVALID_OUTPUT_PATH"
+    );
+    assert_eq!(original.info().unwrap(), original_info);
+}
+
+#[test]
 fn similar_topics_report_paths_and_archived_candidates_without_merging() {
     use research_core::dispatch;
 

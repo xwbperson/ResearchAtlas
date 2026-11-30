@@ -28,10 +28,11 @@ export function visibleResearchTree(tree:TreeEntry[]) {
   });
 }
 
-export function Home({workspace,tree,visitedIds,epoch,loading,onLibrary,onReferences,onSelect,onCreate,onImport,onMap,onPrompts}: {
+export function Home({workspace,tree,visitedIds,epoch,loading,onLibrary,onReferences,onSelect,onCreate,onImport,onMap,onPrompts,onSample}: {
   workspace:ActiveWorkspace;tree:TreeEntry[];visitedIds:string[];epoch:number;loading:boolean;
   onLibrary:()=>void;onReferences:()=>void;onSelect:(item:Item)=>void;onCreate:(kind:CreateKind)=>void;
   onImport:()=>void;onMap:()=>void;onPrompts:()=>void;
+  onSample:()=>void;
 }) {
   const [activity,setActivity]=useState<Activity|null>(null);
   const [failure,setFailure]=useState("");
@@ -98,6 +99,8 @@ export function Home({workspace,tree,visitedIds,epoch,loading,onLibrary,onRefere
       <Button icon={ArrowDownToLine} onClick={onImport}>导入数据包</Button>
       <Button icon={GitFork} onClick={onMap}>科研地图</Button>
       <Button icon={Sparkles} onClick={onPrompts}>提示词库</Button>
+      {!loading && tree.length === 0 && activity?.reference_count === 0 &&
+        <Button icon={BookOpen} onClick={onSample}>创建示例工作区</Button>}
     </div>
     <div className="stat-grid home-stats">
       {([["branch",Folder],["direction",Target],["topic",FileText]] as const).map(([key,Icon])=>

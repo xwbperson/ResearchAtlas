@@ -25,11 +25,11 @@ import { DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, Refere
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 
-export function Welcome({ rows, onOpen, onRecent, onRemoveRecent, onCreate, onRestore }: {
+export function Welcome({ rows, opening, onOpen, onRecent, onRemoveRecent, onCreate, onSample, onRestore }: {
   rows: RecentWorkspace[]; onOpen: () => void; onRecent: (path: string) => void;
-  onRemoveRecent: (path: string) => void; onCreate: () => void; onRestore: () => void;
+  opening: boolean; onRemoveRecent: (path: string) => void; onCreate: () => void; onSample: () => void; onRestore: () => void;
 }) {
-  return <main className="welcome">
+  return <main className="welcome" inert={opening}>
     <div className="welcome-content">
       <span className="welcome-mark"><Compass size={47} strokeWidth={1.25}/></span>
       <h1>个人科研选题库</h1>
@@ -38,6 +38,7 @@ export function Welcome({ rows, onOpen, onRecent, onRemoveRecent, onCreate, onRe
         <Button variant="primary" icon={Plus} onClick={onCreate}>新建工作区</Button>
         <Button icon={FolderOpen} onClick={onOpen}>打开工作区</Button>
         <Button icon={ArchiveRestore} variant="ghost" onClick={onRestore}>从备份恢复</Button>
+        <Button icon={BookOpen} variant="ghost" onClick={onSample}>创建示例工作区</Button>
       </div>
       {rows.length > 0 && <section className="recent">
         <h2>最近工作区</h2>

@@ -166,8 +166,8 @@ export function importRequest<T>(token: string, command: "import inspect" | "imp
 export function previewExport<T>(token:string, payload:Record<string, unknown>, progressId:string) {
   return invoke<T>("research_request", {token, command:"export preview", payload, progressId});
 }
-export function pickWorkspace(name?: string) {
-  return invoke<ActiveWorkspace | null>("select_workspace", { createName: name ?? null });
+export function pickWorkspace(name?: string, sample = false) {
+  return invoke<ActiveWorkspace | null>("select_workspace", { createName: name ?? null, sample });
 }
 export function recentWorkspaces() { return invoke<RecentWorkspace[]>("recent_workspaces"); }
 export function forgetRecentWorkspace(path: string) { return invoke<void>("forget_recent_workspace", { path }); }

@@ -818,10 +818,17 @@ async fn open_last_workspace(app: AppHandle) -> Result<Option<ActiveWorkspace>> 
 async fn select_workspace(
     app: AppHandle,
     create_name: Option<String>,
+    sample: Option<bool>,
 ) -> Result<Option<ActiveWorkspace>> {
     worker(move || {
         let name = create_name.as_deref().map(validate_name).transpose()?;
-        let title = if name.is_some() {
+        let sample = sample.unwrap_or(false);
+        if sample && name.is_none() {
+            return Err(Error::new("INVALID_INPUT", "请填写示例工作区名称"));
+        }
+        let title = if sample {
+            "选择示例工作区的上级文件夹"
+        } else if name.is_some() {
             "选择新建工作区的上级文件夹"
         } else {
             "打开 ResearchAtlas 工作区"
@@ -832,10 +839,10 @@ async fn select_workspace(
         let path = selection
             .into_path()
             .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件夹"))?;
-        let workspace = if let Some(name) = name {
-            Workspace::create(path.join(name), name)?
-        } else {
-            Workspace::inspect(path)?
+        let workspace = match name {
+            Some(name) if sample => Workspace::create_sample(&path.join(name), name)?,
+            Some(name) => Workspace::create(path.join(name), name)?,
+            None => Workspace::inspect(path)?,
         };
         activate(&app, workspace).map(Some)
     })
