@@ -644,6 +644,10 @@ fn preserve(
         Repair::BlockedJournal { paths, .. } => paths.as_slice(),
         Repair::Body { target, .. } | Repair::Asset { target, .. } => std::slice::from_ref(target),
     };
+    let touched_by_path: BTreeMap<_, _> = touched
+        .iter()
+        .map(|item| (item.path.as_str(), item))
+        .collect();
     for item in touched {
         paths.insert(item.path.clone());
         if let Some(target) = &item.target {
@@ -653,7 +657,7 @@ fn preserve(
     let mut manifest = Vec::new();
     for relative in paths {
         let state = observed_file(workspace, &relative)?;
-        if let Some(path) = touched.iter().find(|path| path.path == relative) {
+        if let Some(path) = touched_by_path.get(relative.as_str()) {
             if state.as_ref().map(|(hash, _)| hash) != path.current.as_ref() {
                 return Err(stale());
             }

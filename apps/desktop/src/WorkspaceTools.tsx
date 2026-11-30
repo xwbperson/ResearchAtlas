@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ArchiveRestore, ClipboardCheck, Copy, Download, HardDrive, RefreshCw, ScanLine } from "lucide-react";
 import { applyRepair, backupWorkspace, beginExchangeJob, cancelExchangeJob, chooseRepair, DEFAULT_PACKAGE_LIMITS, endExchangeJob, errorCode, errorText, exportResearch, previewExport, rebuildSearchIndex, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type ExportProgressEvent, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
-import { Button, Modal, Status } from "./components";
+import { Button, Modal, Pagination, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { UpdateTargets } from "./UpdateTargets";
 import { BackupProgress, useBackupProgress } from "./BackupProgress";
@@ -413,6 +413,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
 }) {
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [plan, setPlan] = useState<RepairPlan | null>(null);
+  const [stalePlan, setStalePlan] = useState(false);
   const [confirmSchemaRepair, setConfirmSchemaRepair] = useState(false);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
@@ -466,12 +467,12 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     setBusy("正在保全故障现场"); setFailure("");
     try {
       const result = await chooseRepair(token, id, hash);
-      if (result) setPlan(result);
+      if (result) { setPlan(result); setStalePlan(false); }
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
   }
 
   async function repair() {
-    if (!plan) return;
+    if (!plan || stalePlan || busy) return;
     setBusy("正在修复工作区"); setFailure(""); setNotice("");
     try {
       const result = await applyRepair(token, plan.recovery_id);
@@ -480,7 +481,10 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
       else if (result.backup.status === "failed") setNotice("修复已提交。完整备份未生成，" + (result.backup.error?.message ?? "请检查输出位置"));
       else setNotice("修复已提交。诊断仍有待处理项目。");
       onChanged();
-    } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
+    } catch (error) {
+      setFailure(errorText(error));
+      setStalePlan(errorCode(error) === "PLAN_STALE");
+    } finally { setBusy(""); }
   }
 
   async function repairSchema() {
@@ -517,6 +521,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     {report && <div className="diagnostic-results">
       <Status state={report.healthy ? "" : "warning"}>{report.healthy ? "完整性检查通过" : report.issues.length + " 项需要处理"}</Status>
       {!schemaIssue && <p className="muted">已登记正文 {report.registered_bodies.toLocaleString()} · 待补齐附件资产 {report.pending_assets.toLocaleString()}</p>}
+      {schemaIssue && schemaIssue.details?.repairable !== true && <p className="quiet-note">可通过「从备份恢复」将可用的完整备份还原到另一个文件夹。</p>}
       {report.search_index_needs_rebuild && <p className="form-error" role="status">搜索或文献标识索引待更新。点击「重建搜索索引」补齐。</p>}
       {report.issues.map((issue, index) => <div className="diagnostic-row" key={issue.code + index}>
         <div><strong>{issue.message}</strong>{issue.path && <small>{issue.path}</small>}</div>
@@ -538,17 +543,59 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
       </div>
     </Modal>}
     {plan && <Modal title="确认工作区修复" wide onClose={() => { if (!busy) setPlan(null); }}>
-      <p className="muted">故障现场副本已保存。点确认后，应用将恢复下列文件，并在诊断通过后生成完整备份。</p>
-      <dl className="output-result"><dt>故障现场副本</dt><dd>{plan.capture}</dd><dt>修复后备份</dt><dd>{plan.backup}</dd></dl>
-      <div className="repair-paths">{(plan.repair.paths ?? (plan.repair.target ? [plan.repair.target] : [])).map(path => <div className="diagnostic-row" key={path.path}>
-        <div><strong>{path.path}</strong><small>当前版本 {path.current ?? "缺失"}</small>
-          <small>恢复目标 {path.target ?? "移除本次事务临时文件"}</small></div>
-      </div>)}</div>
+      <RepairReview plan={plan} disabled={Boolean(busy)}/>
+      {busy && <p role="status">{busy}</p>}
       {failure && <p className="form-error" role="alert">{failure}</p>}
       <div className="modal-actions"><Button onClick={() => setPlan(null)} disabled={Boolean(busy)}>取消</Button>
-        <Button variant="primary" onClick={() => void repair()} disabled={Boolean(busy)}>确认修复</Button></div>
+        {stalePlan ? <Button variant="primary" disabled={Boolean(busy)} onClick={() => {
+          const request = plan.repair;
+          setPlan(null);
+          void prepare(request.kind === "body" ? request.id : null, request.kind === "asset" ? request.sha256 : null);
+        }}>重新保全并预览</Button> :
+          <Button variant="primary" onClick={() => void repair()} disabled={Boolean(busy)}>确认修复</Button>}</div>
     </Modal>}
   </section>;
+}
+
+function RepairReview({plan, disabled}: {plan: RepairPlan; disabled: boolean}) {
+  const [page, setPage] = useState(0);
+  const repair = plan.repair;
+  const paths = repair.kind === "blocked_journal" ? repair.paths : [repair.target];
+  const originals = useMemo(() => new Map(repair.kind === "blocked_journal"
+    ? repair.original.entries.map(entry => [entry.path, entry]) : []), [repair]);
+  const pageSize = 30;
+  const changed = paths.filter(path => path.current !== path.target).length;
+  return <>
+    <dl className="output-result">
+      {repair.kind === "blocked_journal" && <>
+        <dt>原操作 ID</dt><dd>{repair.original.operation_id}</dd>
+        <dt>数据库提交状态</dt><dd>{repair.committed ? "已提交" : "未提交"}</dd>
+        <dt>恢复目标</dt><dd>{repair.committed ? "原事务提交后的文件状态" : "原事务开始前的文件状态"}</dd>
+      </>}
+      {repair.kind !== "blocked_journal" && <>
+        <dt>{repair.kind === "body" ? "历史正文来源" : "恢复文件来源"}</dt><dd>{repair.source}</dd>
+      </>}
+      <dt>故障现场副本</dt><dd>{plan.capture}</dd>
+      <dt>现场副本 SHA-256</dt><dd>{plan.capture_sha256}</dd>
+      <dt>完整清单</dt><dd>现场 ZIP 内的 capture.json</dd>
+      <dt>诊断通过后生成的备份</dt><dd>{plan.backup}</dd>
+    </dl>
+    <p className="muted">检查 {paths.length.toLocaleString()} 个路径，需要调整 {changed.toLocaleString()} 个。</p>
+    <div className="repair-paths">{paths.slice(page * pageSize, (page + 1) * pageSize).map(path => {
+      const original = originals.get(path.path);
+      const outside = original && path.current !== null && path.current !== original.before && path.current !== original.after;
+      return <div className="diagnostic-row" key={path.path}>
+        <div><strong>{path.path}</strong>
+          <small>当前 SHA-256 · {path.current ?? "文件缺失"}{outside && "（原事务记录之外的版本）"}</small>
+          <small>目标状态 · {path.target ?? "该路径应无文件"}</small>
+          <small>现场副本 · {path.current === null ? "清单已记录缺失" : "现有文件已保全"}</small>
+          {repair.kind === "blocked_journal" && <small>恢复材料 · {path.current === path.target ? "已符合目标状态"
+            : path.target === null ? "事务日志记录的无文件状态" : repair.committed ? "暂存的提交后版本" : "暂存的操作前版本"}</small>}
+        </div>
+      </div>;
+    })}</div>
+    <Pagination page={page} pages={Math.ceil(paths.length / pageSize)} label="修复路径分页" onChange={setPage} disabled={disabled}/>
+  </>;
 }
 
 const CONSTRAINTS = [

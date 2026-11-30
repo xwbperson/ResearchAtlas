@@ -126,10 +126,15 @@ export interface DoctorReport {
 export interface RepairPlan {
   recovery_id: string;
   capture: string;
+  capture_sha256: string;
   backup: string;
-  repair: {kind: string; paths?: RepairPath[]; target?: RepairPath; committed?: boolean};
+  repair:
+    | {kind: "blocked_journal"; original: {operation_id: string; entries: RepairJournalEntry[]}; committed: boolean; paths: RepairPath[]}
+    | {kind: "body"; id: string; source: string; target: RepairPath}
+    | {kind: "asset"; sha256: string; source: string; target: RepairPath};
 }
 interface RepairPath { path: string; current: string | null; target: string | null }
+interface RepairJournalEntry { path: string; before: string | null; after: string | null }
 export interface TaskPayload {
   task_id: string; workspace_id: string; target: {id: string; title: string; kind: string; role: string};
   task_type: string; created_at: string;
