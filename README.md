@@ -40,7 +40,7 @@ npm.cmd run typecheck
 
 Windows 安装复测在项目根目录用 PowerShell 7 运行 `.\scripts\test-windows-install.ps1`。使用当前源码生成的安装包，桌面端在临时配置下打开合成工作区。逐项结果与剩余条件见 [Windows 验收记录](docs/Windows验收记录.md)。当前本地运行版、实现调整和发布条件见 [交付与实现记录](docs/交付与实现记录.md)。
 
-可用已有调试版 CLI 在临时工作区验收纯目录 ZIP。脚本会核对预览、实际提交、全部父子关系以及正文文件数。将参数替换为实际 ZIP 路径。 [目录包验收说明](docs/Windows验收记录.md#实际目录-zip-复测)
+可用已有调试版 CLI 在临时工作区验收纯目录 ZIP。脚本会核对全包导入、只导入选中分支、重复导入、父子关系和正文文件数。将参数替换为实际 ZIP 路径。 [目录包验收说明](docs/Windows验收记录.md#实际目录-zip-复测)
 
 ```powershell
 .\scripts\test-catalogue-zip.ps1 -Package 'D:\data\ResearchAtlas_v1.2.zip' -ExpectedRoots 7 -ExpectedBranches 374 -ExpectedDirections 2327
