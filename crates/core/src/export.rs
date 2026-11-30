@@ -1597,7 +1597,7 @@ fn report_row_content(
             records,
             links,
             page_links,
-        ));
+        )?);
         text.push_str("\n\n");
     }
     Ok(text)
@@ -1608,7 +1608,7 @@ fn report_body(
     records: &HashMap<Uuid, &Record>,
     assets: &HashMap<Uuid, String>,
     pages: Option<&HashMap<Uuid, String>>,
-) -> String {
+) -> Result<String> {
     let mut text = String::with_capacity(body.len());
     let mut start = 0;
     for link in crate::links::logical_links(body) {
@@ -1618,38 +1618,44 @@ fn report_body(
         let Some(target) = records.get(&id).filter(|record| record.kind == link.kind) else {
             continue;
         };
-        let scheme_start = link.token.start
-            - if link.kind == Kind::Attachment {
-                "attachment:".len()
-            } else {
-                "ref:".len()
-            };
+        let range = link
+            .destination
+            .ok_or_else(crate::links::unsupported_destination)?;
+        if range.start < start {
+            return Err(crate::links::unsupported_destination());
+        }
         let uri = assets
             .get(&id)
             .or_else(|| pages.and_then(|pages| pages.get(&id)))
             .cloned()
             .unwrap_or_else(|| format!("#{}-{id}", target.kind.name()));
-        let prefix = &body[..scheme_start];
-        if prefix.ends_with('<')
-            && !prefix.ends_with("](<")
-            && body[link.token.end..].starts_with('>')
-        {
-            text.push_str(&body[start..scheme_start - 1]);
+        if link.autolink {
+            let opening = range
+                .start
+                .checked_sub(1)
+                .ok_or_else(crate::links::unsupported_destination)?;
+            if opening < start
+                || body.as_bytes().get(opening) != Some(&b'<')
+                || body.as_bytes().get(range.end) != Some(&b'>')
+            {
+                return Err(crate::links::unsupported_destination());
+            }
+            text.push_str(&body[start..opening]);
             let label = if link.kind == Kind::Attachment {
                 "附件"
             } else {
                 "文献"
             };
             text.push_str(&format!("[{label}](<{uri}>)"));
-            start = link.token.end + 1;
+            start = range.end + 1;
         } else {
-            text.push_str(&body[start..scheme_start]);
+            text.push_str(&body[start..range.start]);
             text.push_str(&uri);
-            start = link.token.end;
+            start = range.end;
         }
     }
     text.push_str(&body[start..]);
-    text
+    Ok(text)
 }
 
 fn evaluation_details(evaluation: &Record, records: &HashMap<Uuid, &Record>) -> Vec<String> {

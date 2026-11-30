@@ -557,8 +557,9 @@ fn reading_reports_keep_markdown_and_export_relative_verified_attachments() {
     let reference = records(Kind::Reference).pop().unwrap();
     let attachment = records(Kind::Attachment).pop().unwrap();
     let body = format!(
-        "公式 $\\alpha + 1$\n\n| 名称 | 值 |\n| --- | --- |\n| 中文 | \"引号\" |\n\n[材料](attachment:{})\n\n<ref:{}>\n",
-        attachment.id, reference.id
+        "公式 $\\alpha + 1$\n\n| 名称 | 值 |\n| --- | --- |\n| 中文 | \"引号\" |\n\n[材料](attachment:{attachment})、[附件引用][资料]。\n\n<rEF:{reference}>\n\n[资料]: <ATTACHMENT:{attachment}> \"材料说明\"\n\n> ```md\n> [代码示例](attachment:{attachment})\n> ```\n",
+        attachment = attachment.id,
+        reference = reference.id
     );
     workspace.apply_batch(Uuid::new_v4(), json!({"operations":[{
         "action":"update","id":section.id,"expect_revision":section.revision,"expect_body_hash":section.body_hash,"body":body
@@ -597,6 +598,12 @@ fn reading_reports_keep_markdown_and_export_relative_verified_attachments() {
         asset.file_name().display()
     )));
     assert!(markdown.contains(&format!("[文献](<#reference-{}>)", reference.id)));
+    assert!(markdown.contains("[附件引用][资料]"));
+    assert!(markdown.contains(&format!(
+        "[资料]: <%E6%96%B9%E5%90%91%20%23%20%E6%8A%A5%E5%91%8A.assets/{}> \"材料说明\"",
+        asset.file_name().display()
+    )));
+    assert!(markdown.contains(&format!("[代码示例](attachment:{})", attachment.id)));
     assert_eq!(
         workspace.export_data(request).unwrap_err().code,
         "OUTPUT_EXISTS"

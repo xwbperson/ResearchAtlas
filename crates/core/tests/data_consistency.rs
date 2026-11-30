@@ -1420,7 +1420,7 @@ fn package_local_markdown_links_are_mapped_and_create_structured_relations() {
     fs::create_dir(package.join("content")).unwrap();
     fs::write(
         package.join("content/overview.md"),
-        "查看[证据](ref:local/source)。",
+        "查看[证据](ref:local/source)。另见 [出处][文献] 和 [同一文献][文献]。\n\n[文献]: <REF:local/source> \"原始出处\"\n\n> ```md\n> [示例](REF:local/not-in-package)\n> ```\n\n`[代码](ref:local/also-not-in-package)`",
     )
     .unwrap();
     let result = commit(&ws, options(&package));
@@ -1431,13 +1431,12 @@ fn package_local_markdown_links_are_mapped_and_create_structured_relations() {
             .len(),
         1
     );
-    assert!(
-        ws.markdown(section)
-            .unwrap()
-            .body
-            .unwrap()
-            .contains(&format!("ref:{reference}"))
-    );
+    let saved = ws.markdown(section).unwrap().body.unwrap();
+    assert!(saved.contains(&format!("[证据](ref:{reference})")));
+    assert!(saved.contains(&format!("[文献]: <REF:{reference}> \"原始出处\"")));
+    assert!(saved.contains("[出处][文献] 和 [同一文献][文献]"));
+    assert!(saved.contains("[示例](REF:local/not-in-package)"));
+    assert!(saved.contains("[代码](ref:local/also-not-in-package)"));
     let records = ws
         .list_records(RecordQuery {
             kind: Some(Kind::Relation),

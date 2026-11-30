@@ -2348,9 +2348,23 @@ impl Importer<'_, '_> {
         let mut from = 0;
         for link in crate::links::logical_links(body) {
             let target = self.resolve(&link.reference, None)?;
-            rewritten.push_str(&body[from..link.token.start]);
+            let range = link
+                .destination
+                .ok_or_else(crate::links::unsupported_destination)?;
+            if range.start < from {
+                return Err(crate::links::unsupported_destination());
+            }
+            let (scheme, token) = body[range.clone()]
+                .split_once(':')
+                .ok_or_else(crate::links::unsupported_destination)?;
+            if matches!(link.reference, WireRef::Id {id} if id == target.id) && token.len() == 36 {
+                continue;
+            }
+            rewritten.push_str(&body[from..range.start]);
+            rewritten.push_str(scheme);
+            rewritten.push(':');
             rewritten.push_str(&target.id.to_string());
-            from = link.token.end;
+            from = range.end;
         }
         rewritten.push_str(&body[from..]);
         Ok(rewritten)

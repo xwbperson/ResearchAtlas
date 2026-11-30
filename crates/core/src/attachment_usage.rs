@@ -3,7 +3,7 @@ use crate::journal::{FileChanges, digest};
 use crate::queries::path_titles;
 use crate::records::{record_by_id, require_record, required_id};
 use crate::{Draft, Error, Kind, Record, Result, Workspace};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, Parser, Tag};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -203,7 +203,7 @@ pub(crate) fn markdown_attachments(body: &str) -> Vec<(usize, Option<Uuid>)> {
     }
     let body = body.trim_start_matches('\u{feff}');
     let newlines: Vec<_> = body.match_indices('\n').map(|(index, _)| index).collect();
-    Parser::new_ext(body, Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES)
+    Parser::new_ext(body, crate::links::MARKDOWN_OPTIONS)
         .into_offset_iter()
         .filter_map(|(event, range)| {
             let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event
