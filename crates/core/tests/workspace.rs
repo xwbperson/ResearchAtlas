@@ -868,6 +868,7 @@ fn direction_counts_each_topics_direct_and_section_references_once() {
     };
     let data = overview(false);
     assert_eq!(data["references"], 0);
+    assert_eq!(data["reference_total"], 2);
     assert_eq!(count(&data, first), 2);
     assert_eq!(count(&data, second), 1);
     let materials = dispatch(
@@ -877,12 +878,18 @@ fn direction_counts_each_topics_direct_and_section_references_once() {
     )
     .unwrap();
     assert_eq!(materials["items"].as_array().unwrap().len(), 4);
+    let second_overview =
+        dispatch(&ws, "workspace research-overview", json!({"id":second})).unwrap();
+    assert_eq!(second_overview["references"], 0);
+    assert_eq!(second_overview["reference_total"], 1);
 
     ws.apply_batch(Uuid::new_v4(), json!({"operations":[
         {"action":"archive","id":archived_section,"expect_revision":ws.record(archived_section).unwrap().revision,"archived":true}
     ]})).unwrap();
     assert_eq!(count(&overview(false), first), 1);
     assert_eq!(count(&overview(true), first), 2);
+    assert_eq!(overview(false)["reference_total"], 1);
+    assert_eq!(overview(true)["reference_total"], 2);
 
     ws.apply_batch(Uuid::new_v4(), json!({"operations":[
         {"action":"archive","id":shared,"expect_revision":ws.record(shared).unwrap().revision,"archived":true},

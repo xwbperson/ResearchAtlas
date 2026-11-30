@@ -10,7 +10,7 @@ interface ChildScore extends EvaluationOverview {
 }
 
 interface Overview {
-  directions:number;topics:number;references:number;resources:number;attachments:number;
+  directions:number;topics:number;references:number;reference_total:number;resources:number;attachments:number;
   current:Omit<EvaluationOverview,"id">|null;child_scores:ChildScore[];
   child_reference_counts:Record<string,number>;
   has_evaluation_history:boolean;
@@ -34,9 +34,10 @@ export function useResearchOverview(token:string,id:string,archived:boolean,epoc
 const verification:Record<string,string>={unverified:"待核验",partially_verified:"部分核验",verified:"已核验"};
 const attentionNames:Record<string,string>={low:"低",normal:"普通",high:"高"};
 
-export function ResearchSnapshot({item,branch,children,data,failure,retry,onSection}: {
+export function ResearchSnapshot({item,branch,children,data,failure,retry,onSection,onReferences}: {
   item:Item;branch:boolean;children:Item[];data:Overview|null;failure:string;retry:()=>void;
   onSection:(id:string)=>void;
+  onReferences:(summary:boolean)=>void;
 }){
   return <>
     {failure&&<div><p role="alert" className="form-error">{failure}</p><Button onClick={retry}>重试概览</Button></div>}
@@ -46,7 +47,12 @@ export function ResearchSnapshot({item,branch,children,data,failure,retry,onSect
         {branch&&<><div><dt>直接子分类</dt><dd>{children.length}</dd></div>
           <div><dt>后代方向</dt><dd>{data.directions}</dd></div></>}
         {item.kind==="category"&&<div><dt>{branch?"后代选题":"直属选题"}</dt><dd>{data.topics}</dd></div>}
-        <div><dt>直接关联文献</dt><dd>{data.references}</dd></div>
+        {item.kind==="category"&&<div><dt>直接关联文献</dt><dd><button type="button" className="record-detail-button"
+          aria-label={`查看直接关联文献，共 ${data.references} 篇`} onClick={()=>onReferences(false)}>{data.references}</button></dd></div>}
+        {!branch&&<div><dt>{item.kind==="topic"?"关联文献（含板块）":"关联文献（含选题与板块）"}</dt><dd>
+          <button type="button" className="record-detail-button" aria-label={`查看文献汇总，共 ${data.reference_total} 篇`}
+            onClick={()=>onReferences(true)}>{data.reference_total}</button>
+        </dd></div>}
         <div><dt>直接关联资源</dt><dd>{data.resources}</dd></div>
         <div><dt>直接关联附件</dt><dd>{data.attachments}</dd></div>
         {!branch&&<div><dt>当前评分</dt><dd>{data.current?displayScore(data.current.summary):"未评分"}</dd>

@@ -134,6 +134,18 @@ pub(crate) struct MaterialLinksQuery {
     direct_only: bool,
 }
 
+pub(crate) const MATERIAL_OWNERS: &str = "WITH research(id) AS (
+    SELECT ?1
+    UNION ALL
+    SELECT id FROM records WHERE NOT ?3 AND kind='topic' AND scope_id=?1 AND deleted_at IS NULL
+        AND (?2 OR archived_at IS NULL)
+), owners(id,research_id) AS (
+    SELECT id,id FROM research
+    UNION ALL
+    SELECT section.id,research.id FROM records section JOIN research ON section.scope_id=research.id
+    WHERE NOT ?3 AND section.kind='section' AND section.deleted_at IS NULL AND (?2 OR section.archived_at IS NULL)
+)";
+
 #[derive(Serialize)]
 struct MaterialLink {
     link: Record,
@@ -331,34 +343,24 @@ impl Workspace {
                 return Err(Error::new("INVALID_PARENT", "请选择支持资料关联的活动对象"));
             }
             let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
-            let mut select = db.prepare_cached(
-                "WITH research(id) AS (
-                    SELECT ?1
-                    UNION ALL
-                    SELECT id FROM records WHERE NOT ?8 AND kind='topic' AND scope_id=?1 AND deleted_at IS NULL
-                    AND (?2 OR archived_at IS NULL)
-                 ), owners(id) AS (
-                    SELECT id FROM research
-                    UNION ALL
-                    SELECT section.id FROM records section JOIN research ON section.scope_id=research.id
-                    WHERE NOT ?8 AND section.kind='section' AND section.deleted_at IS NULL AND (?2 OR section.archived_at IS NULL)
-                 )
+            let mut select = db.prepare_cached(&format!(
+                "{MATERIAL_OWNERS}
                  SELECT link.id, link.scope_id, target.id
                  FROM owners JOIN records link ON link.scope_id=owners.id AND link.kind='relation'
                  JOIN records target ON target.id=json_extract(link.fields,'$.to_id') AND target.deleted_at IS NULL
                  LEFT JOIN records folder ON folder.id=json_extract(link.fields,'$.folder_id')
                      AND folder.kind='attachment_folder' AND json_extract(folder.fields,'$.owner_id')=owners.id
                  WHERE link.deleted_at IS NULL AND (?2 OR (link.archived_at IS NULL AND target.archived_at IS NULL))
-                 AND ((?3 AND target.kind='attachment' AND json_extract(link.fields,'$.relation_type')='attachment_link'
+                 AND ((?4 AND target.kind='attachment' AND json_extract(link.fields,'$.relation_type')='attachment_link'
                        AND (json_extract(link.fields,'$.folder_id') IS NULL OR (folder.id IS NOT NULL AND folder.deleted_at IS NULL)))
-                   OR (?4 AND target.kind='reference' AND json_extract(link.fields,'$.relation_type')='reference_link')
-                   OR (?5 AND target.kind='resource' AND json_extract(link.fields,'$.relation_type')='resource_link'))
-                 AND link.id > ?6 ORDER BY link.id LIMIT ?7",
-            )?;
+                   OR (?5 AND target.kind='reference' AND json_extract(link.fields,'$.relation_type')='reference_link')
+                   OR (?6 AND target.kind='resource' AND json_extract(link.fields,'$.relation_type')='resource_link'))
+                 AND link.id > ?7 ORDER BY link.id LIMIT ?8",
+            ))?;
             let rows = select.query_map(
-                params![root.id.to_string(), query.include_archived, types.contains(&Kind::Attachment),
+                params![root.id.to_string(), query.include_archived, query.direct_only, types.contains(&Kind::Attachment),
                     types.contains(&Kind::Reference), types.contains(&Kind::Resource),
-                    query.cursor.map(|id| id.to_string()).unwrap_or_default(), limit as i64 + 1,query.direct_only],
+                    query.cursor.map(|id| id.to_string()).unwrap_or_default(), limit as i64 + 1],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
             )?.collect::<std::result::Result<Vec<_>, _>>()?;
             let mut items = Vec::with_capacity(rows.len().min(limit));

@@ -128,6 +128,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
   const childViewKey = item.id + ":" + field(item, "role");
   const [childMemory] = useState<ChildListMemory>(() => childViews.get(childViewKey) ?? {});
   const [tab, setTab] = useState<DetailTab>(sectionId ? "content" : childMemory.resume ? "children" : "overview");
+  const [referenceScope,setReferenceScope]=useState<"direct"|"summary"|null>(null);
   const detailBody = useRef<HTMLDivElement>(null);
   const [jumpSection,setJumpSection]=useState(sectionId);
   const [edit, setEdit] = useState(false);
@@ -170,8 +171,9 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
     }
   }, [item.kind, childMemory, childViewKey, childViews, tab]);
 
-  async function changeTab(next: DetailTab) {
+  async function changeTab(next: DetailTab, references: typeof referenceScope = null) {
     if (next === tab || !await guard.check()) return;
+    if (next === "resources") setReferenceScope(references);
     setTab(next);
   }
 
@@ -228,7 +230,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
       {tab === "overview" && <div className="overview">
         <section className="overview-text"><h2>研究概述</h2><p>{field(item, "summary") || "尚未填写简介。"}</p></section>
         <ResearchSnapshot item={item} branch={branch} children={directChildren} {...overview}
-          onSection={id=>void openSection(id)}/>
+          onSection={id=>void openSection(id)} onReferences={summary=>void changeTab("resources",summary?"summary":"direct")}/>
         {directChildren.length > 0 && <section><div className="section-title"><h2>{branch ? "直接子分类" : keyTopics.length?"重点选题":"具体选题"}</h2><Button onClick={() => void changeTab("children")}>查看全部<ArrowDownRight size={15}/></Button></div>
           {branch?<RecordRows records={directChildren.slice(0,5)} onSelect={onSelect}/>:
             <ImportantTopics items={(keyTopics.length?keyTopics:directChildren).slice(0,5)} data={overview.data} onOpen={onSelect}/>}
@@ -243,7 +245,9 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
         onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}
         onImport={()=>onImport(item)} onExport={onExport} onChanged={onChanged}/>}
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
-        guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
+        guard={guard} includeArchived={archived} initialSummary={referenceScope==="summary"}
+        initialMaterialType={referenceScope?"reference":""}
+        onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}
         guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "evaluation" && <EvaluationHistory token={token} owner={item} epoch={epoch} onChanged={onChanged}
@@ -692,11 +696,12 @@ function ReferenceGroup({group,onOpen}:{group:LinkRow[];onOpen:(row:LinkRow)=>vo
   </details>;
 }
 
-export function Links({ token, owner, types, epoch, guard, includeArchived=false, onVisit, onChanged, onError }: {
+export function Links({ token, owner, types, epoch, guard, includeArchived=false, initialSummary=false, initialMaterialType="", onVisit, onChanged, onError }: {
   token: string; owner: Item; types: MaterialKind[]; epoch: number;
-  guard: NavigationGuard; includeArchived?:boolean; onVisit?:(item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
+  guard: NavigationGuard; includeArchived?:boolean; initialSummary?:boolean; initialMaterialType?:string;
+  onVisit?:(item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
 }) {
-  const [summary,setSummary]=useState(false);
+  const [summary,setSummary]=useState(initialSummary);
   const [loaded,setLoaded]=useState<{key:string;rows:LinkRow[];complete:boolean}|null>(null);
   const [loadError,setLoadError]=useState<{key:string;message:string}|null>(null);
   const [loadAttempt,setLoadAttempt]=useState(0);
@@ -712,7 +717,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const [currentFolder, setCurrentFolder] = useState("");
   const [folderDialog,setFolderDialog]=useState<{folder:Item|null}|null>(null);
   const [attachmentQuery,setAttachmentQuery]=useState("");
-  const [materialType,setMaterialType]=useState("");
+  const [materialType,setMaterialType]=useState(initialMaterialType);
   const [attachmentOrder,setAttachmentOrder]=useState<"name"|"size"|"updated">("name");
   const [attachmentLayout,setAttachmentLayout]=useState<"list"|"grid">("list");
   const [checkedLinks,setCheckedLinks]=useState<string[]>([]);

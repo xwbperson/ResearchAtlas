@@ -1,11 +1,12 @@
 use crate::evaluation::{comparison_template, current_evaluation, evaluation_summary};
 use crate::journal::digest;
+use crate::queries::MATERIAL_OWNERS;
 use crate::records::{active_children, describe_markdown, require_record};
 use crate::{Error, Kind, Record, Result, Workspace};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 impl Workspace {
@@ -40,33 +41,33 @@ impl Workspace {
             )?;
             let mut child_scores=Vec::new();
             let mut child_reference_counts = BTreeMap::new();
-            if owner.role()=="direction" {
-                let mut reference_counts = db.prepare(
-                    "WITH topics(id) AS (
-                         SELECT id FROM records WHERE scope_id=?1 AND kind='topic' AND deleted_at IS NULL
-                           AND (?2 OR archived_at IS NULL)
-                     ), owners(topic_id,id) AS (
-                         SELECT id,id FROM topics
-                         UNION ALL
-                         SELECT topics.id,section.id FROM topics JOIN records section ON section.scope_id=topics.id
-                         WHERE section.kind='section' AND section.deleted_at IS NULL
-                           AND (?2 OR section.archived_at IS NULL)
-                     )
-                     SELECT owners.topic_id, count(DISTINCT reference.id)
+            let mut reference_total = references;
+            if matches!(owner.role(), "direction" | "topic") {
+                let root_id = id.to_string();
+                let mut scoped_references = HashSet::new();
+                let mut reference_counts = db.prepare(&format!(
+                    "{MATERIAL_OWNERS}
+                     SELECT DISTINCT owners.research_id, reference.id
                      FROM owners
                      JOIN records link ON link.scope_id=owners.id AND link.kind='relation'
                      JOIN records reference ON reference.id=json_extract(link.fields,'$.to_id')
                      WHERE link.deleted_at IS NULL AND json_extract(link.fields,'$.relation_type')='reference_link'
                        AND reference.kind='reference' AND reference.deleted_at IS NULL
                        AND (?2 OR (link.archived_at IS NULL AND reference.archived_at IS NULL))
-                     GROUP BY owners.topic_id"
-                )?;
-                for result in reference_counts.query_map(params![id.to_string(), archived], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    "
+                ))?;
+                for result in reference_counts.query_map(params![root_id, archived, false], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })? {
-                    let (topic_id, count) = result?;
-                    child_reference_counts.insert(topic_id, count);
+                    let (owner_id, reference_id) = result?;
+                    if owner_id != root_id {
+                        *child_reference_counts.entry(owner_id).or_insert(0) += 1;
+                    }
+                    scoped_references.insert(reference_id);
                 }
+                reference_total = scoped_references.len() as i64;
+            }
+            if owner.role()=="direction" {
                 for child in active_children(db,Kind::Topic,id)?.into_iter().filter(|child|archived||child.archived_at.is_none()) {
                     if let Some(mut score)=score(db,&child)? {
                         score["id"]=json!(child.id);
@@ -96,7 +97,7 @@ impl Workspace {
                 "SELECT EXISTS(SELECT 1 FROM records WHERE scope_id=?1 AND kind='evaluation' AND deleted_at IS NULL)",
                 [id.to_string()], |row| row.get(0),
             )?;
-            Ok(json!({"directions":directions,"topics":topics,"references":references,"resources":resources,
+            Ok(json!({"directions":directions,"topics":topics,"references":references,"reference_total":reference_total,"resources":resources,
                 "attachments":attachments,"current":score(db,&owner)?,"child_scores":child_scores,
                 "child_reference_counts":child_reference_counts,"has_evaluation_history":has_evaluation_history,"summaries":summaries}))
         })
