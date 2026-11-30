@@ -1677,7 +1677,15 @@ impl Importer<'_, '_> {
                 }
             }
             if candidate.is_none() && raw.op != Operation::Update {
-                self.semantic_match(kind, &fields, renamed)?
+                if kind == Kind::Reference
+                    && self.papers.unmatched_references.contains(&raw.record_key)
+                {
+                    // The shared-paper planner has already checked the whole workspace and
+                    // the package; repeating a legacy-index lookup here scales quadratically.
+                    None
+                } else {
+                    self.semantic_match(kind, &fields, renamed)?
+                }
             } else {
                 candidate
             }

@@ -1765,6 +1765,80 @@ fn topic_import_reuses_doi_across_doi_and_identifier_fields() {
 }
 
 #[test]
+fn topic_import_matches_doi_resolver_urls_and_reviews_different_pdf_versions() {
+    let temp = tempfile::tempdir().unwrap();
+    let doi = json!({"title":"同一论文","type":"article","doi":"10.1234/Example/Part"});
+    let url = json!({"title":"同一论文","type":"article",
+        "url":"https://doi.org/10.1234/example%2Fpart#abstract"});
+    for (index, (local, incoming)) in [(doi.clone(), url.clone()), (url, doi)]
+        .into_iter()
+        .enumerate()
+    {
+        let workspace =
+            Workspace::create(temp.path().join(format!("workspace-{index}")), "DOI 链接").unwrap();
+        let direction = add_direction(&workspace);
+        let first = temp.path().join(format!("first-{index}.zip"));
+        paper_zip(
+            &first,
+            "第一个选题",
+            local,
+            "first.pdf",
+            b"%PDF-1.4\nversion one\n%%EOF\n",
+            None,
+        );
+        apply(&workspace, request(&first, direction));
+        let reference = workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Reference),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0);
+        let second = temp.path().join(format!("second-{index}.zip"));
+        paper_zip(
+            &second,
+            "第二个选题",
+            incoming,
+            "second.pdf",
+            b"%PDF-1.4\nversion two\n%%EOF\n",
+            None,
+        );
+        let mut options = request(&second, direction);
+        let conflict = workspace.preview_import(options.clone()).unwrap_err();
+        assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+        assert_eq!(
+            conflict.details["conflicts"][0]["candidates"][0]["id"],
+            json!(reference.id)
+        );
+        assert_eq!(
+            conflict.details["conflicts"][0]["candidates"][0]["pdf_differs"],
+            true
+        );
+        options.reference_choices.insert(
+            "paper".into(),
+            ReferenceChoice::Reuse {
+                id: reference.id,
+                keep_incoming_pdfs: true,
+            },
+        );
+        apply(&workspace, options);
+        assert_eq!(workspace.info().unwrap().reference_count, 1);
+        assert_eq!(
+            workspace
+                .list_records(RecordQuery {
+                    kind: Some(Kind::Attachment),
+                    ..Default::default()
+                })
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
+    }
+}
+
+#[test]
 fn topic_import_reviews_conflicting_reference_type_url_and_abstract() {
     let temp = tempfile::tempdir().unwrap();
     let pdf = b"%PDF-1.4\n% same paper\n%%EOF\n";

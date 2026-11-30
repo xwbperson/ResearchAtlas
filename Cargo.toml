@@ -13,6 +13,7 @@ base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 clap = "4.6.9"
 notify = "8.2.1"
+percent-encoding = "2.3.2"
 rusqlite = { version = "0.43.0", features = ["bundled", "backup"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

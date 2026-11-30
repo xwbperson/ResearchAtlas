@@ -9,6 +9,7 @@ publish.workspace = true
 base64.workspace = true
 biblatex = "0.12.0"
 chrono.workspace = true
+percent-encoding.workspace = true
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 rusqlite.workspace = true
 serde.workspace = true

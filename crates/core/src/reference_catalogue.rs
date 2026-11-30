@@ -1,7 +1,7 @@
 use crate::queries::path_titles_with_archive;
 use crate::records::{
-    LEGACY_DOI_INDEX_CONDITION, normalize, reference_keys, reference_lookup_keys, reference_url,
-    require_record, required_string,
+    DOI_RESOLVER_URL_CONDITION, LEGACY_DOI_INDEX_CONDITION, doi_registrant, normalize,
+    reference_keys, reference_lookup_keys, reference_url, require_record, required_string,
 };
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{OptionalExtension, params};
@@ -65,6 +65,10 @@ impl Workspace {
             .iter()
             .filter_map(|key| key.strip_prefix("doi:"))
             .collect();
+        let doi_registrants: Vec<_> = doi_values
+            .iter()
+            .filter_map(|doi| doi_registrant(doi))
+            .collect();
         let authors = normalized_authors(&query.fields);
         let year = query.fields.get("year").and_then(Value::as_i64);
         let url = reference_url(&query.fields);
@@ -95,10 +99,14 @@ impl Workspace {
                     SELECT record_id FROM reference_identifiers WHERE identifier IN (SELECT value FROM json_each(?1))
                     UNION SELECT record_id FROM search_index WHERE ?2<>'' AND instr(metadata,?2)>0
                     UNION SELECT record_id FROM reference_identifiers WHERE {LEGACY_DOI_INDEX_CONDITION}
-                        AND EXISTS (SELECT 1 FROM json_each(?6) WHERE instr(identifier,value)>0)
-                    UNION SELECT id FROM records WHERE ?3 AND kind='reference' AND deleted_at IS NULL
+                        AND EXISTS (SELECT 1 FROM json_each(?6) WHERE instr(identifier,value)>0
+                            OR instr(identifier,'%')>0 OR instr(identifier,'#')>0)
+                    UNION SELECT id FROM records WHERE kind='reference' AND deleted_at IS NULL
                         AND json_type(fields,'$.url')='text' AND (?4 IS NULL OR id>?4)
                         AND (?5 IS NULL OR id<>?5)
+                        AND (?3 OR (?7<>'[]' AND {DOI_RESOLVER_URL_CONDITION}
+                            AND (instr(json_extract(fields,'$.url'),'%')>0 OR EXISTS
+                                (SELECT 1 FROM json_each(?7) WHERE instr(lower(json_extract(fields,'$.url')),value)>0))))
                  )
                  SELECT ref.id,ref.fields FROM possible JOIN records ref ON ref.id=possible.id
                  WHERE ref.kind='reference' AND ref.deleted_at IS NULL AND (?4 IS NULL OR ref.id>?4)
@@ -110,7 +118,8 @@ impl Workspace {
             })?;
             let rows = statement.query_map(params![serde_json::to_string(&lookup)?,search_title,url.is_some(),
                 query.cursor.map(|id|id.to_string()),query.exclude_id.map(|id|id.to_string()),
-                serde_json::to_string(&doi_values)?], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
+                serde_json::to_string(&doi_values)?,serde_json::to_string(&doi_registrants)?],
+                |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
             let mut items = Vec::new();
             let mut last = None;
             let mut has_more = false;

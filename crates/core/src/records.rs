@@ -404,6 +404,16 @@ fn canonical_doi(value: &str) -> Option<String> {
         .strip_prefix("doi:")
         .map(str::trim)
         .unwrap_or(&canonical);
+    let url = if canonical.starts_with("doi.org/") || canonical.starts_with("dx.doi.org/") {
+        Some(format!("https://{canonical}"))
+    } else if canonical.starts_with("http://") || canonical.starts_with("https://") {
+        Some(canonical.to_owned())
+    } else {
+        None
+    };
+    if let Some(doi) = url.as_deref().and_then(doi_from_resolver_url) {
+        return Some(doi);
+    }
     let doi = [
         "https://doi.org/",
         "http://doi.org/",
@@ -432,6 +442,9 @@ pub(crate) fn reference_keys(fields: &Fields) -> Vec<String> {
         for (kind, value) in values {
             if let Some(value) = value.as_str().filter(|value| !value.trim().is_empty()) {
                 let kind = normalize(kind);
+                if kind.is_empty() {
+                    continue;
+                }
                 if kind == "doi" {
                     if let Some(doi) = canonical_doi(value) {
                         identifiers.insert(format!("doi:{doi}"));
@@ -441,6 +454,13 @@ pub(crate) fn reference_keys(fields: &Fields) -> Vec<String> {
                 }
             }
         }
+    }
+    if let Some(doi) = fields
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(doi_from_resolver_url)
+    {
+        identifiers.insert(format!("doi:{doi}"));
     }
     identifiers.into_iter().collect()
 }
@@ -472,7 +492,12 @@ pub(crate) const LEGACY_DOI_INDEX_CONDITION: &str = "(
     identifier GLOB 'doi:doi:*' OR identifier GLOB 'doi:doi.org/*'
     OR identifier GLOB 'doi:dx.doi.org/*' OR identifier GLOB 'doi:http://doi.org/*'
     OR identifier GLOB 'doi:https://doi.org/*' OR identifier GLOB 'doi:http://dx.doi.org/*'
-    OR identifier GLOB 'doi:https://dx.doi.org/*')";
+    OR identifier GLOB 'doi:https://dx.doi.org/*'
+    OR identifier GLOB 'doi:*%*' OR identifier GLOB 'doi:*#*')";
+
+pub(crate) const DOI_RESOLVER_URL_CONDITION: &str = "(
+    lower(json_extract(fields,'$.url')) GLOB 'http*://doi.org[/:]*'
+    OR lower(json_extract(fields,'$.url')) GLOB 'http*://dx.doi.org[/:]*')";
 
 pub(crate) fn canonical_web_url(value: &str) -> Option<String> {
     if value
@@ -502,6 +527,42 @@ pub(crate) fn reference_url(fields: &Fields) -> Option<String> {
         .and_then(canonical_web_url)
 }
 
+fn doi_from_resolver_url(value: &str) -> Option<String> {
+    let normalized_url = canonical_web_url(value)?;
+    let url = url::Url::parse(&normalized_url).ok()?;
+    if !matches!(url.host_str(), Some("doi.org" | "dx.doi.org"))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+    {
+        return None;
+    }
+    let path = url.path().strip_prefix('/')?;
+    let decoded = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?;
+    let (prefix, suffix) = decoded.split_once('/')?;
+    let registrant = prefix.strip_prefix("10.")?;
+    if registrant.len() < 4
+        || !registrant.bytes().all(|byte| byte.is_ascii_digit())
+        || suffix.is_empty()
+        || decoded
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    Some(normalize(&decoded))
+}
+
+pub(crate) fn doi_registrant(doi: &str) -> Option<&str> {
+    let (prefix, _) = doi.split_once('/')?;
+    let registrant = prefix.strip_prefix("10.")?;
+    (registrant.len() >= 4 && registrant.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(prefix)
+}
+
 pub(crate) fn matching_reference(
     connection: &Connection,
     fields: &Fields,
@@ -519,10 +580,29 @@ pub(crate) fn matching_reference(
     // Legacy identifiers.doi values could include a prefix and arbitrary spaces.
     // Restrict the compatibility lookup to those old DOI key prefixes.
     let mut legacy = connection.prepare_cached(&format!(
-        "SELECT record_id FROM reference_identifiers WHERE {LEGACY_DOI_INDEX_CONDITION} AND instr(identifier, ?1)>0"
+        "SELECT record_id FROM reference_identifiers WHERE {LEGACY_DOI_INDEX_CONDITION}
+           AND (instr(identifier, ?1)>0 OR instr(identifier,'%')>0 OR instr(identifier,'#')>0)"
     ))?;
     for doi in wanted.iter().filter_map(|key| key.strip_prefix("doi:")) {
         for row in legacy.query_map([doi], |row| row.get::<_, String>(0))? {
+            candidates.insert(row?);
+        }
+    }
+    let registrants: Vec<_> = wanted
+        .iter()
+        .filter_map(|key| key.strip_prefix("doi:"))
+        .filter_map(doi_registrant)
+        .collect();
+    if !registrants.is_empty() {
+        let mut urls = connection.prepare_cached(&format!(
+            "SELECT id FROM records WHERE kind='reference' AND deleted_at IS NULL
+               AND {DOI_RESOLVER_URL_CONDITION} AND (instr(json_extract(fields,'$.url'),'%')>0
+                 OR EXISTS (SELECT 1 FROM json_each(?1)
+                     WHERE instr(lower(json_extract(fields,'$.url')),value)>0))"
+        ))?;
+        for row in urls.query_map([serde_json::to_string(&registrants)?], |row| {
+            row.get::<_, String>(0)
+        })? {
             candidates.insert(row?);
         }
     }

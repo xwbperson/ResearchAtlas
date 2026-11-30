@@ -266,6 +266,102 @@ fn doi_matching_supports_legacy_identifier_indexes_without_rewriting_metadata() 
 }
 
 #[test]
+fn doi_resolver_urls_match_identifiers_without_requiring_a_legacy_index_rebuild() {
+    use research_core::dispatch;
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "DOI 链接查重").unwrap();
+    let [
+        url_only,
+        encoded_doi,
+        other_host,
+        query_url,
+        empty_identifier,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"reference","id":url_only,"fields":{"title":"网址书目","type":"article",
+            "url":"https://DOI.ORG:443/10.1234/A%28B%29#intro"}},
+        {"action":"create","kind":"reference","id":encoded_doi,"fields":{"title":"编码书目","type":"article",
+            "doi":"https://doi.org/10.4321/Alpha%2FBeta#part"}},
+        {"action":"create","kind":"reference","id":other_host,"fields":{"title":"其他网站","type":"article",
+            "url":"https://doi.org.example.invalid/10.1234/A%28B%29"}},
+        {"action":"create","kind":"reference","id":query_url,"fields":{"title":"带参数网址","type":"article",
+            "url":"https://doi.org/10.1234/A%28B%29?source=example"}},
+        {"action":"create","kind":"reference","id":empty_identifier,"fields":{"title":"空标识类型","type":"article",
+            "identifiers":{" ":"same"}}}
+    ]})).unwrap();
+    let original = workspace.record(url_only).unwrap();
+    {
+        let db =
+            rusqlite::Connection::open(workspace.root().join("data/workspace.sqlite")).unwrap();
+        db.execute(
+            "DELETE FROM reference_identifiers WHERE record_id IN (?1,?2)",
+            rusqlite::params![url_only.to_string(), encoded_doi.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO reference_identifiers(record_id,identifier) VALUES(?1,?2)",
+            rusqlite::params![encoded_doi.to_string(), "doi:10.4321/alpha%2fbeta#part"],
+        )
+        .unwrap();
+    }
+    let fields = json!({"title":"新题名","doi":"10.1234/a(b)"});
+    let page = dispatch(&workspace, "reference candidates", json!({"fields":fields})).unwrap();
+    let matches = page["items"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["record"]["id"], json!(url_only));
+    assert!(
+        matches[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("identifier"))
+    );
+    assert_eq!(
+        dispatch(&workspace, "reference duplicate", json!({"fields":fields})).unwrap()["id"],
+        json!(url_only)
+    );
+
+    let fields =
+        json!({"title":"另一个题名","url":"https://dx.doi.org/10.4321/alpha%2Fbeta#abstract"});
+    let page = dispatch(&workspace, "reference candidates", json!({"fields":fields})).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["record"]["id"], json!(encoded_doi));
+    assert_eq!(
+        dispatch(&workspace, "reference duplicate", json!({"fields":fields})).unwrap()["id"],
+        json!(encoded_doi)
+    );
+
+    let invalid = json!({"title":"无效的标识","identifiers":{" ":"same"}});
+    assert!(
+        dispatch(
+            &workspace,
+            "reference candidates",
+            json!({"fields":invalid})
+        )
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        dispatch(&workspace, "reference duplicate", json!({"fields":invalid}))
+            .unwrap()
+            .is_null()
+    );
+    workspace.rebuild_index().unwrap();
+    assert_eq!(workspace.record(url_only).unwrap(), original);
+    let db = rusqlite::Connection::open(workspace.root().join("data/workspace.sqlite")).unwrap();
+    let stored: String = db
+        .query_row(
+            "SELECT identifier FROM reference_identifiers WHERE record_id=?1",
+            [url_only.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "doi:10.1234/a(b)");
+}
+
+#[test]
 fn reference_connections_report_archived_paths_and_archived_sections_remain_selectable() {
     use research_core::{Kind, RecordQuery, dispatch};
 

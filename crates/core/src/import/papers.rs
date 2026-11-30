@@ -25,6 +25,7 @@ pub enum ReferenceChoice {
 #[derive(Default)]
 pub(super) struct Plan {
     pub(super) references: BTreeMap<String, Option<Uuid>>,
+    pub(super) unmatched_references: BTreeSet<String>,
     pub(super) attachments: BTreeMap<String, Uuid>,
     pub(super) package_references: BTreeMap<String, String>,
     pub(super) package_attachments: BTreeMap<String, String>,
@@ -816,7 +817,10 @@ pub(super) fn plan(
             Some(_) => return Err(Error::new("INVALID_IMPORT_OPTIONS", "文献处理选项已失效，请重新选择")
                 .with_details(json!({"record_key":key}))),
             None if automatically_reuse.is_some() => (automatically_reuse, true),
-            None if candidates.is_empty() && identifiable => continue,
+            None if candidates.is_empty() && identifiable => {
+                result.unmatched_references.insert(row.record_key.clone());
+                continue;
+            }
             None if candidates.is_empty() => return Err(Error::new("REFERENCE_METADATA_REQUIRED",
                 "带附件的文献需要题名及可核对的标识或出处。没有 DOI 时可填写其他标识、原始链接，或作者与年份、刊物。")
                 .with_details(json!({"record_key":key,"title":title}))),
