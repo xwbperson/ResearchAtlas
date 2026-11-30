@@ -149,6 +149,8 @@ enum ActiveWorkspaceInfo {
 struct RecentWorkspace {
     path: PathBuf,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -389,6 +391,7 @@ mod tests {
         let previous = RecentWorkspace {
             path: parent.clone(),
             name: "ResearchAtlas".into(),
+            workspace_id: Some(Uuid::new_v4()),
         };
         write_app_config(&directory.join("last-workspace.json"), &previous).unwrap();
         write_recents(
@@ -397,11 +400,9 @@ mod tests {
                 RecentWorkspace {
                     path: nested.clone(),
                     name: "ResearchAtlas".into(),
+                    workspace_id: None,
                 },
-                RecentWorkspace {
-                    path: parent.clone(),
-                    name: "ResearchAtlas".into(),
-                },
+                previous.clone(),
             ],
         )
         .unwrap();
@@ -415,6 +416,12 @@ mod tests {
         let rows = read_recents(&config).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].path, nested);
+        let mut upgraded = rows[0].clone();
+        upgraded.workspace_id = Some(Uuid::new_v4());
+        remember_open(&directory, upgraded.clone(), WorkspaceOpen::Startup).unwrap();
+        let rows = read_recents(&config).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].workspace_id, upgraded.workspace_id);
         assert_eq!(fs::read(parent.join("workspace.json")).unwrap(), b"parent");
         assert_eq!(fs::read(nested.join("workspace.json")).unwrap(), b"nested");
         remember_open(&directory, last, WorkspaceOpen::Explicit).unwrap();
@@ -422,6 +429,25 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].path, parent);
         assert_eq!(rows[1].path, nested);
+    }
+
+    #[test]
+    fn saved_locations_require_the_remembered_identity_but_legacy_entries_can_open() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let source = Workspace::create(sandbox.path().join("原库"), "科研工作区").unwrap();
+        let replacement = Workspace::create(sandbox.path().join("当前位置"), "科研工作区").unwrap();
+        let mut entry: RecentWorkspace = serde_json::from_value(json!({
+            "path":replacement.root(),"name":"科研工作区"
+        }))
+        .unwrap();
+        assert!(inspect_saved_workspace(&entry).is_ok());
+        let expected = source.info().unwrap().workspace_id;
+        entry.workspace_id = Some(expected);
+        let error = inspect_saved_workspace(&entry).unwrap_err();
+        assert_eq!(error.code, "SAVED_WORKSPACE_MISMATCH");
+        assert_eq!(error.details["expected_workspace_id"], json!(expected));
+        entry.path = source.root().to_owned();
+        assert!(inspect_saved_workspace(&entry).is_ok());
     }
 
     #[test]
@@ -636,7 +662,17 @@ enum WorkspaceOpen {
 fn remember_open(directory: &Path, last: RecentWorkspace, opened: WorkspaceOpen) -> Result<()> {
     let last_file = directory.join("last-workspace.json");
     if matches!(opened, WorkspaceOpen::Startup) {
-        return write_app_config(&last_file, &last);
+        write_app_config(&last_file, &last)?;
+        let file = directory.join("recent-workspaces.json");
+        let mut recents = read_recents(&file)?;
+        if let Some(entry) = recents
+            .iter_mut()
+            .find(|entry| entry.path == last.path && entry.workspace_id.is_none())
+        {
+            entry.workspace_id = last.workspace_id;
+            write_recents(&file, &recents)?;
+        }
+        return Ok(());
     }
     let file = directory.join("recent-workspaces.json");
     let mut recents = read_recents(&file).unwrap_or_default();
@@ -646,6 +682,30 @@ fn remember_open(directory: &Path, last: RecentWorkspace, opened: WorkspaceOpen)
     let recent_result = write_recents(&file, &recents);
     let last_result = write_app_config(&last_file, &last);
     recent_result.and(last_result)
+}
+
+fn inspect_saved_workspace(entry: &RecentWorkspace) -> Result<Workspace> {
+    let (workspace, workspace_id) =
+        Workspace::inspect_with_identity(&entry.path).map_err(|error| {
+            Error::new(
+                error.code,
+                format!(
+                    "无法打开「{}」的记录位置（{}）。{}",
+                    entry.name,
+                    entry.path.display(),
+                    error.message
+                ),
+            )
+            .with_details(serde_json::json!({"path":entry.path,"cause":error}))
+        })?;
+    if let Some(expected) = entry.workspace_id
+        && workspace_id != expected
+    {
+        return Err(Error::new("SAVED_WORKSPACE_MISMATCH",
+            format!("「{}」的原位置现在是另一个工作区。请手动打开要使用的目录。", entry.name))
+            .with_details(serde_json::json!({"path":entry.path,"expected_workspace_id":expected,"actual_workspace_id":workspace_id})));
+    }
+    Ok(workspace)
 }
 
 fn activate(
@@ -677,13 +737,14 @@ fn activate(
         record_watcher(app, token, workspace.clone()).ok()
     };
     app.state::<Session>().activate(token, workspace, watcher)?;
-    let name = match &info {
-        ActiveWorkspaceInfo::Ready(info) => &info.name,
-        ActiveWorkspaceInfo::Recovery(info) => &info.name,
+    let (name, workspace_id) = match &info {
+        ActiveWorkspaceInfo::Ready(info) => (&info.name, info.workspace_id),
+        ActiveWorkspaceInfo::Recovery(info) => (&info.name, info.workspace_id),
     };
     let last = RecentWorkspace {
         path: root,
         name: name.to_owned(),
+        workspace_id: Some(workspace_id),
     };
     let remembered = (|| {
         let directory = app_config_directory(app)?;
@@ -830,13 +891,15 @@ async fn forget_recent_workspace(app: AppHandle, path: PathBuf) -> Result<()> {
 #[tauri::command]
 async fn open_recent(app: AppHandle, path: PathBuf) -> Result<ActiveWorkspace> {
     worker(move || {
-        if !read_recents(&recent_file(&app)?)?
-            .iter()
-            .any(|entry| entry.path == path)
-        {
-            return Err(Error::new("INVALID_INPUT", "该目录不在最近工作区列表中"));
-        }
-        activate(&app, Workspace::inspect(path)?, WorkspaceOpen::Explicit)
+        let entry = read_recents(&recent_file(&app)?)?
+            .into_iter()
+            .find(|entry| entry.path == path)
+            .ok_or_else(|| Error::new("INVALID_INPUT", "该目录不在最近工作区列表中"))?;
+        activate(
+            &app,
+            inspect_saved_workspace(&entry)?,
+            WorkspaceOpen::Explicit,
+        )
     })
     .await
 }
@@ -855,7 +918,7 @@ async fn open_last_workspace(app: AppHandle) -> Result<Option<ActiveWorkspace>> 
         last.map(|entry| {
             activate(
                 &app,
-                Workspace::inspect(entry.path)?,
+                inspect_saved_workspace(&entry)?,
                 WorkspaceOpen::Startup,
             )
         })

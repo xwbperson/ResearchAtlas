@@ -212,15 +212,20 @@ impl Workspace {
     }
 
     pub fn inspect(path: impl AsRef<Path>) -> Result<Self> {
+        Self::inspect_with_identity(path).map(|(workspace, _)| workspace)
+    }
+
+    pub fn inspect_with_identity(path: impl AsRef<Path>) -> Result<(Self, Uuid)> {
         let workspace = Self {
             root: path.as_ref().canonicalize()?,
         };
-        {
+        let workspace_id = {
             let _lock = workspace.lock(false)?;
             let connection = workspace.connect(false)?;
-            workspace.diagnostic_manifest(&connection)?;
-        }
-        Ok(workspace)
+            let (manifest, _) = workspace.diagnostic_manifest(&connection)?;
+            manifest.workspace_id
+        };
+        Ok((workspace, workspace_id))
     }
 
     pub(crate) fn restored_layout(path: &Path) -> Result<Self> {
