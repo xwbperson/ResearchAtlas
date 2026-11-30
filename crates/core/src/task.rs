@@ -432,7 +432,7 @@ impl Workspace {
             "templates/versions.json".into(),
             serde_json::to_string_pretty(&templates)?,
         );
-        for (name, body) in crate::specifications::task_specifications() {
+        for (name, body) in crate::specifications::task_specifications(target.kind) {
             context.insert(format!("specifications/{name}"), body.into());
         }
         if options.include_constraints {
@@ -830,20 +830,29 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         .iter()
         .any(|rule| rule.kind == Kind::Attachment)
     {
-        "已授权新文献附件：有实际文件时返回 ZIP，附件只能关联本次新建的文献；已有文献及其附件只读。"
+        "携带实际文件时返回 ZIP，根目录放 package.json。附件关联本次新建的文献，填写题名及可核对的标识或出处。已有文献及其附件只读。"
     } else {
         "本任务未授权导入文献附件；如需携带文件，请重新生成任务并授权。"
+    };
+    let topic_guide = if payload.target.kind == Kind::Topic {
+        format!(
+            "- 参阅 specifications/{} 的「回写一个已有选题」，按本任务实际授权填写结果。\n",
+            crate::specifications::TOPIC_RESEARCH_GUIDE,
+        )
+    } else {
+        String::new()
     };
     format!(
         "# {task_type}\n\n研究对象为「{title}」。{focus}请阅读随附的上下文、授权和交换包规范。\n\n\
         - 区分有出处的事实、分析判断和待验证推测。文献列出实际来源和定位。缺少证据时留空。\n\
-        - 使用 ResearchAtlas 交换包 1.0，并返回原任务 ID {task_id} 和工作区 ID {workspace_id}。\n\
+        - 使用 ResearchAtlas 交换包 1.0。将 {task_id} 填入 manifest.source.task_id，将 {workspace_id} 填入 manifest.source_workspace_id。仅新增文献或关联时也须填写。\n\
+        - 无实际附件时返回一个 UTF-8 JSON，顶层为 manifest 和 records，Markdown 放在记录的 body 字段。\n\
         - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
         - 查看 context/existing_records.json 的 target_fields 了解目标的简介和关键词，并核对 child_categories 与 topics，避免重复提出已有方向或选题。\n\
         - 查看 context/existing_records.json 的 sections，将板块 ID 对应到名称和键；只有 allow_update 为 true 且 task.json 中授权的板块可以回写。body_file 为 null 表示未附正文。\n\
         - 回写已有板块时，从 task.json 的 baseline 复制其 revision 和 body_hash，用作 expect_revision 和 expect_body_hash。\n\
         - {attachment_rules}\n\
-        - 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n\n## 评分模板快照\n\n{score_rules}\n",
+        {topic_guide}- 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n\n## 评分模板快照\n\n{score_rules}\n",
         task_type = payload.task_type,
         task_id = payload.task_id,
         workspace_id = payload.workspace_id,

@@ -293,4 +293,27 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
             .code,
         "TASK_CONTEXT_MISSING",
     );
+
+    let topic_task = ws
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({"target_id":topic,"include_references":true})).unwrap(),
+        )
+        .unwrap();
+    let guide = "specifications/AI具体选题调研导入模板.md";
+    assert!(topic_task.prompt.contains(guide));
+    assert!(!files.contains_key(guide));
+    let output = temp.path().join("具体选题调研.zip");
+    ws.export_task(topic_task.payload.task_id, &output).unwrap();
+    let mut archive = zip::ZipArchive::new(fs::File::open(output).unwrap()).unwrap();
+    let mut body = String::new();
+    archive
+        .by_name(guide)
+        .unwrap()
+        .read_to_string(&mut body)
+        .unwrap();
+    assert_eq!(
+        body,
+        include_str!("../../../docs/AI具体选题调研导入模板.md")
+    );
 }

@@ -1,6 +1,6 @@
 use crate::journal::{Bytes, FileChanges, current_hash, digest};
 use crate::workspace::write_new;
-use crate::{Error, Result, Workspace};
+use crate::{Error, Kind, Result, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 const STATE_PATH: &str = "specifications/managed-files.json";
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
+pub(crate) const TOPIC_RESEARCH_GUIDE: &str = "AI具体选题调研导入模板.md";
+const TOPIC_RESEARCH_GUIDE_BYTES: &[u8] = include_bytes!("../../../docs/AI具体选题调研导入模板.md");
 
 const SCHEMAS: &[(&str, &[u8])] = &[
     (
@@ -120,7 +122,9 @@ pub(crate) fn exchange_specifications() -> impl Iterator<Item = (&'static str, &
     )))
 }
 
-pub(crate) fn task_specifications() -> impl Iterator<Item = (String, &'static str)> {
+pub(crate) fn task_specifications(
+    target_kind: Kind,
+) -> impl Iterator<Item = (String, &'static str)> {
     SCHEMAS
         .iter()
         .map(|(name, bytes)| (name.to_string(), *bytes))
@@ -128,6 +132,10 @@ pub(crate) fn task_specifications() -> impl Iterator<Item = (String, &'static st
             "CLI.md".to_owned(),
             include_bytes!("../../../specifications/CLI.md").as_slice(),
         )))
+        .chain(
+            (target_kind == Kind::Topic)
+                .then(|| (TOPIC_RESEARCH_GUIDE.to_owned(), TOPIC_RESEARCH_GUIDE_BYTES)),
+        )
         .chain(
             EXAMPLES
                 .iter()
@@ -167,8 +175,8 @@ fn managed_documents() -> BTreeMap<String, Vec<u8>> {
         task_interface_specification().into_bytes(),
     );
     files.insert(
-        "specifications/AI具体选题调研导入模板.md".into(),
-        include_bytes!("../../../docs/AI具体选题调研导入模板.md").to_vec(),
+        format!("specifications/{TOPIC_RESEARCH_GUIDE}"),
+        TOPIC_RESEARCH_GUIDE_BYTES.to_vec(),
     );
     files
 }
