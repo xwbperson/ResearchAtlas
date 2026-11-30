@@ -689,10 +689,11 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
   </main>;
 }
 
-export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExport, onChanged, onError}: {
+export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExport, onChanged, onError, onOpenItem}: {
   workspace: ActiveWorkspace; onOpen: () => void;
   onRestore: () => void; onClone: () => void; onImport: () => void; onExport: () => void;
   onChanged: () => void; onError: (error: unknown) => void;
+  onOpenItem: (item:Item, revealArchived?:boolean) => Promise<boolean>;
 }) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [details, setDetails] = useState<Template | null>(null);
@@ -748,7 +749,7 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
       onClose={()=>setEditingTemplate(null)} onSaved={()=>{setEditingTemplate(null);setTemplateEpoch(value=>value+1);onChanged();}}/>}
     {trash&&<TrashDialog token={workspace.token} onClose={()=>setTrash(false)} onChanged={onChanged}/>}
     {reclaim&&<AttachmentReclaimDialog token={workspace.token} onClose={()=>setReclaim(false)} onChanged={onChanged}/>}
-    {exchangeHistory&&<ExchangeHistory key={workspace.token} token={workspace.token} onClose={()=>setExchangeHistory(false)} onChanged={onChanged}/>}
+    {exchangeHistory&&<ExchangeHistory key={workspace.token} token={workspace.token} onClose={()=>setExchangeHistory(false)} onChanged={onChanged} onOpenItem={onOpenItem}/>}
     {exchangeHelp&&<Modal title="数据交换格式与命令行" onClose={()=>setExchangeHelp(false)}>
       <dl className="output-result">
         <dt>ZIP 或目录包</dt><dd>导入、回写调研或转移选中的科研记录及依赖。</dd>

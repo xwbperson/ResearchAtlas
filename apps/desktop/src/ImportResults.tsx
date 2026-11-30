@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, FileArchive, RotateCcw } from "lucide-react";
-import { errorCode, errorText, request } from "./api";
+import { errorCode, errorText, request, type SearchHit } from "./api";
 import { Button, Empty, Modal } from "./components";
 import type { BatchPreview } from "./RecordManagement";
 
@@ -23,6 +23,16 @@ const REASONS:Record<string,string>={outside_selection:"选区之外",cross_scop
   reference_conflict_skipped:"按文献处理选项排除",
   excluded_by_selection:"因选区排除",not_exported:"来源包未提供"};
 const OPENABLE=new Set(["category","topic","section","reference","resource","attachment","prompt"]);
+
+export function importResultCanOpen(kind:string) {
+  return OPENABLE.has(kind);
+}
+
+export async function locateImportResult(token:string, id:string) {
+  const location = await request<Pick<SearchHit,"record"|"path"|"archived">>(token,"record location",{id});
+  if (location.record.deleted_at) throw new Error("该对象当前在回收站中。");
+  return location;
+}
 
 export interface ImportOutcome {
   record_key:string;kind:string;action:string;target:{id:string;version:number|null}|null;
@@ -107,7 +117,7 @@ export function ImportReportView({report,titles,onReview,onOpen}:{
       <div className="page-actions">
         {onReview&&(row.differences.length>0||row.action==="merge")&&
           <Button onClick={()=>onReview(row)}>核对本地与来源</Button>}
-        {onOpen&&OPENABLE.has(row.kind)&&row.target&&<Button icon={ArrowRight} onClick={()=>onOpen(row.target!.id)}>打开对象</Button>}
+        {onOpen&&importResultCanOpen(row.kind)&&row.target&&<Button icon={ArrowRight} onClick={()=>onOpen(row.target!.id)}>打开对象</Button>}
       </div>
     </li>)}</ul>
     {pages>1&&<div className="evaluation-controls">
@@ -212,7 +222,8 @@ export function ImportUndo({token,batchId,onClose,onDone}:{
         expect_workspace_revision:checked.workspace_revision,confirmed:true});
       onDone();
     }catch(error){
-      const applied=await request<unknown>(token,"batch status",{operation_id:operation}).catch(()=>null);
+      const alreadyReverted=errorCode(error)==="BATCH_ALREADY_REVERTED";
+      const applied=alreadyReverted||await request<unknown>(token,"batch status",{operation_id:operation}).catch(()=>null);
       if(applied)onDone();
       else setFailure(errorText(error));
     }finally{setBusy(false);}

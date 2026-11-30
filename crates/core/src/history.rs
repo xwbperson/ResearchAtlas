@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
-use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -114,10 +113,7 @@ impl Workspace {
     pub fn preview_undo(&self, batch: Uuid) -> Result<Value> {
         self.read(|db,manifest|{
             let mut clone=Connection::open_in_memory()?;
-            {
-                let snapshot=rusqlite::backup::Backup::new(db,&mut clone)?;
-                snapshot.run_to_completion(256,Duration::ZERO,None)?;
-            }
+            crate::backup::copy_sqlite_snapshot(db, &mut clone, |_, _| Ok(()))?;
             let current:i64=db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1",[],|row|row.get(0))?;
             let simulation=clone.transaction()?;
             let mut files=FileChanges::default();
@@ -207,6 +203,19 @@ pub(crate) fn record_changes(db: &Connection, record: Uuid) -> Result<Vec<Record
     .collect()
 }
 
+pub(crate) fn reversal_receipt(db: &Connection, batch: Uuid) -> Result<Option<(String, String)>> {
+    // Every affected record participates in the undo, so one record's indexed history is sufficient.
+    Ok(db.query_row(
+        "SELECT undo.operation_id, undo.committed_at
+         FROM change_entries candidate JOIN committed_operations undo USING(operation_id)
+         WHERE candidate.record_id = (SELECT record_id FROM change_entries WHERE operation_id=?1 LIMIT 1)
+           AND json_extract(undo.result_json, '$.data.reverted_batch') = ?1
+         LIMIT 1",
+        [batch.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?)
+}
+
 fn decode_entry(before: Option<String>, after: &str, body: Option<String>) -> Result<HistoryEntry> {
     Ok(HistoryEntry {
         before: before.as_deref().map(serde_json::from_str).transpose()?,
@@ -226,6 +235,10 @@ fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
             "NO_UNDO_RECORDS",
             "回收站永久清理后，此批次不可撤销",
         ));
+    }
+    if let Some((operation_id, committed_at)) = reversal_receipt(editor.db, batch)? {
+        return Err(Error::new("BATCH_ALREADY_REVERTED", "此批次已执行撤销")
+            .with_details(json!({"operation_id":operation_id,"committed_at":committed_at})));
     }
     let mut entries = history_records(editor.db, batch)?;
     if entries.is_empty() {

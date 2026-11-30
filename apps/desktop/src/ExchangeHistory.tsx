@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Download, FileArchive, History, RotateCcw } from "lucide-react";
-import { errorText, listExportHistory, request, type ExportReceipt, type List } from "./api";
-import { Button, Empty, Modal } from "./components";
-import { ImportUndo, OUTCOMES } from "./ImportResults";
+import { ArrowRight, Download, FileArchive, History, RotateCcw } from "lucide-react";
+import { errorText, listExportHistory, request, type ExportReceipt, type Item, type List } from "./api";
+import { Button, Empty, Modal, Pagination } from "./components";
+import { ImportUndo, importResultCanOpen, locateImportResult, OUTCOMES } from "./ImportResults";
 
 interface ImportReceipt {
   operation_id: string;
@@ -23,7 +23,11 @@ interface ImportDetails {
     target: { id: string; version: number | null } | null }[];
   total: number;
   changed: boolean;
-  next_offset: number | null;
+  offset: number;
+  page_size: number;
+  purged_history: boolean;
+  targets: Record<string, {title:string; path:string[]; archived:boolean; deleted:boolean}>;
+  reverted: {operation_id:string; committed_at:string} | null;
 }
 
 type Receipt = ImportReceipt | ExportReceipt;
@@ -39,25 +43,29 @@ function loadPage(token: string, mode: Mode, before: string | null = null): Prom
     : listExportHistory(token, before);
 }
 
-export function ExchangeHistory({token,onClose,onChanged}:{token:string;onClose:()=>void;onChanged:()=>void}) {
+interface HistoryProps {
+  token:string; onClose:()=>void; onChanged:()=>void;
+  onOpenItem:(item:Item, revealArchived?:boolean)=>Promise<boolean>;
+}
+
+export function ExchangeHistory({token,onClose,onChanged,onOpenItem}:HistoryProps) {
   const [mode,setMode]=useState<Mode>("imports");
   return <Modal title="数据交换历史" wide onClose={onClose}>
     <div className="segmented" role="group" aria-label="历史类型">
       <button type="button" aria-pressed={mode==="imports"} onClick={()=>setMode("imports")}>导入历史</button>
       <button type="button" aria-pressed={mode==="exports"} onClick={()=>setMode("exports")}>导出历史</button>
     </div>
-    <ReceiptPage key={mode+token} token={token} mode={mode} onChanged={onChanged}/>
+    <ReceiptPage key={mode+token} token={token} mode={mode} onChanged={onChanged} onClose={onClose} onOpenItem={onOpenItem}/>
     <div className="modal-actions"><Button onClick={onClose}>关闭</Button></div>
   </Modal>;
 }
 
-function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()=>void}) {
+function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mode:Mode}) {
   const [page,setPage]=useState<List<Receipt>|null>(null);
   const [selected,setSelected]=useState<ImportReceipt|null>(null);
   const [details,setDetails]=useState<ImportDetails|null>(null);
   const [undo,setUndo]=useState(false);
   const [failure,setFailure]=useState("");
-  const [notice,setNotice]=useState("");
   const [attempt,setAttempt]=useState(0);
   const [busy,setBusy]=useState(false);
 
@@ -80,13 +88,25 @@ function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()
 
   async function detail(row:ImportReceipt, offset=0) {
     setSelected(row); setBusy(true); setFailure("");
-    if (offset===0) { setDetails(null); setUndo(false); setNotice(""); }
+    if (row.operation_id!==selected?.operation_id) setDetails(null);
     try {
       const result=await request<ImportDetails>(token,"history import-detail",{operation_id:row.operation_id,offset});
-      setDetails({...result,items:offset&&details?[...details.items,...result.items]:result.items});
+      setDetails(result);
     } catch(error) { setFailure(errorText(error)); }
     finally { setBusy(false); }
   }
+
+  async function open(id:string) {
+    if(busy)return;
+    setBusy(true);setFailure("");
+    try {
+      const {record,archived}=await locateImportResult(token,id);
+      if(await onOpenItem(record,archived))onClose();
+    } catch(error){setFailure(errorText(error));}
+    finally{setBusy(false);}
+  }
+
+  const parent=selected?.target_parent_id?details?.targets[selected.target_parent_id]:null;
 
   return <>
     {!page && !failure && <p role="status">正在读取交换历史</p>}
@@ -112,24 +132,43 @@ function ReceiptPage({token,mode,onChanged}:{token:string;mode:Mode;onChanged:()
         <dt>包编号</dt><dd>{selected.package_id}</dd>
         <dt>批次</dt><dd>{selected.operation_id} · 工作区修订 {selected.workspace_revision}</dd>
         {selected.source_name&&<><dt>来源文件</dt><dd>{selected.source_name}</dd></>}
-        {(selected.target_parent_id||selected.mounted_at_root)&&<><dt>导入目标</dt><dd>{selected.target_parent_id||"工作区根目录"}</dd></>}
+        {(selected.target_parent_id||selected.mounted_at_root)&&<><dt>导入目标</dt><dd>
+          {parent?.path.join(" / ")||selected.target_parent_id||"工作区根目录"}
+          {parent?.deleted?" · 回收站":parent?.archived?" · 已归档":""}
+          {parent&&!parent.deleted&&selected.target_parent_id&&<Button icon={ArrowRight} disabled={busy}
+            onClick={()=>void open(selected.target_parent_id!)}>打开导入位置</Button>}
+        </dd></>}
         {selected.task_id&&<><dt>回写任务</dt><dd>{selected.task_id}</dd></>}
       </dl>
+      {!details&&busy&&<p role="status" className="muted">正在读取批次详情</p>}
       {details&&<>
         <p>{details.total.toLocaleString()} 条处理结果 · {details.changed?"已更新工作区":"本次无需写入业务变更"}</p>
-        {selected.purged_history&&<p className="quiet-note">此批次部分对象已永久清理，剩余结果仍可查看，但不能整体撤销。</p>}
-        <div className="task-list">{details.items.map(row=><div className="diagnostic-row" key={row.record_key}>
-          <strong>{row.record_key} · {OUTCOMES[row.action]??row.action}</strong>
-          {row.target&&<small>目标 {row.target.id}{row.target.version==null?"":` · 版本 ${row.target.version}`}</small>}
-          {row.differences.length>0&&<small>差异 {row.differences.join("、")}</small>}
-        </div>)}</div>
-        {details.next_offset!==null&&<Button disabled={busy} onClick={()=>void detail(selected,details.next_offset??0)}>加载更多记录</Button>}
-        {details.changed&&!selected.purged_history&&!notice&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>撤销导入</Button>}
+        {details.purged_history&&<p className="quiet-note">已有对象永久清理。可查看剩余结果。</p>}
+        {details.reverted&&<p className="quiet-note" role="status">
+          此批次已撤销 · {new Date(details.reverted.committed_at).toLocaleString()}
+        </p>}
+        <div className="task-list">{details.items.map(row=>{
+          const id=row.target?.id;
+          const target=id?details.targets[id]:null;
+          const state=target?.deleted?"回收站":target?.archived?"已归档":id&&!target&&importResultCanOpen(row.kind)?"对象不可用":"";
+          return <div className="diagnostic-row" key={row.record_key}>
+            <div><strong>{target?.title||row.record_key} · {OUTCOMES[row.action]??row.action}{state?` · ${state}`:""}</strong>
+              {target&&<small>{target.path.join(" / ")}</small>}
+              {target&&<small>包内键名 {row.record_key}</small>}
+              {row.target?.version!=null&&<small>版本 {row.target.version}</small>}
+              {row.differences.length>0&&<small>差异 {row.differences.join("、")}</small>}
+            </div>
+            {id&&target&&!target.deleted&&importResultCanOpen(row.kind)&&<Button icon={ArrowRight} disabled={busy}
+              onClick={()=>void open(id)}>打开对象</Button>}
+          </div>;
+        })}</div>
+        <Pagination page={Math.floor(details.offset/details.page_size)} pages={Math.ceil(details.total/details.page_size)}
+          label="导入结果分页" disabled={busy} onChange={index=>void detail(selected,index*details.page_size)}/>
+        {details.changed&&!details.purged_history&&!details.reverted&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>撤销导入</Button>}
       </>}
     </section>}
     {undo&&selected&&<ImportUndo token={token} batchId={selected.operation_id} onClose={()=>setUndo(false)}
-      onDone={()=>{setUndo(false);setNotice("已撤销此导入批次");onChanged();}}/>}
-    {notice&&<p role="status">{notice}</p>}
+      onDone={()=>{setUndo(false);setDetails(null);onChanged();void detail(selected,details?.offset??0);}}/>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     {!page && failure && <Button onClick={()=>{setFailure("");setAttempt(value=>value+1);}}>重试读取</Button>}
   </>;

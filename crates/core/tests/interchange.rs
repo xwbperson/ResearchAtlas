@@ -1449,6 +1449,39 @@ fn imports_the_supplied_direction_example_under_a_chosen_parent_and_replays_it()
     assert_eq!(details["items"], result["data"]["report"]["records"]);
     assert_eq!(details["total"], 3);
     assert_eq!(details["changed"], true);
+    assert_eq!(details["reverted"], Value::Null);
+    let target = direction.id.to_string();
+    assert_eq!(details["targets"][&target]["title"], direction.title());
+    assert_eq!(
+        details["targets"][&target]["path"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let location =
+        research_core::dispatch(&reopened, "record location", json!({"id":direction.id})).unwrap();
+    assert_eq!(location["path"], details["targets"][&target]["path"]);
+    assert_eq!(location["archived"], false);
+
+    let preview = reopened.preview_undo(operation).unwrap();
+    let undo_id = Uuid::new_v4();
+    reopened
+        .apply_undo(
+            undo_id,
+            operation,
+            preview["workspace_revision"].as_i64().unwrap(),
+            true,
+        )
+        .unwrap();
+    let after = Workspace::open(&root).unwrap();
+    let details = after.import_history_details(operation, 0).unwrap();
+    assert_eq!(details["reverted"]["operation_id"], json!(undo_id));
+    assert_eq!(details["targets"][&target]["deleted"], true);
+    assert_eq!(
+        after.preview_undo(operation).unwrap_err().code,
+        "BATCH_ALREADY_REVERTED"
+    );
 }
 
 #[test]

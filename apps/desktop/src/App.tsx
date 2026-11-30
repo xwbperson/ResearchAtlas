@@ -324,6 +324,7 @@ export function App() {
           onSelect={(item,archived)=>void openItem(item,archived)} />}
         {screen === "settings" && <Settings workspace={workspace}
           onOpen={() => void changeWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)}
+          onOpenItem={openItem}
           onImport={() => setImporting(true)} onExport={() => setExporting(true)} onChanged={changed} onError={report}/>}
       </div>}
     <footer className="statusbar">
@@ -342,7 +343,7 @@ export function App() {
     {search && workspace && <GlobalSearch key={workspace.token} token={workspace.token} epoch={epoch} tree={tree} onClose={() => setSearch(false)} onChanged={changed}
       onSelect={hit => void openItem(hit.record,hit.archived)} />}
     {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)}
-      onChanged={changed} onOpen={item=>void openItem(item)} />}
+      onChanged={changed} onOpen={openItem} />}
     {exporting && workspace && <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
       tree={tree} item={screen!=="settings"&&selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
       onClose={() => setExporting(false)} />}

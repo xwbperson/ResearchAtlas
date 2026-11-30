@@ -1,8 +1,12 @@
+use crate::history::reversal_receipt;
+use crate::queries::RecordLocation;
+use crate::records::record_by_id;
 use crate::workspace::now;
 use crate::{Result, Workspace};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,6 +14,7 @@ use uuid::Uuid;
 
 const IMPORTS: &str = "json_type(result_json, '$.data.report.records') = 'array'
                        AND json_type(result_json, '$.data.package_id') = 'text'";
+const IMPORT_DETAIL_PAGE: u32 = 50;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,25 +69,44 @@ impl Workspace {
             let key = operation.to_string();
             let sql = format!(
                 "SELECT json_array_length(result_json, '$.data.report.records'),
-                        json_extract(result_json, '$.changed')
+                        json_extract(result_json, '$.changed'),
+                        coalesce(json_extract(result_json, '$.data.purged_history'), 0),
+                        json_extract(result_json, '$.data.target_parent_id')
                  FROM committed_operations WHERE operation_id=?1 AND {IMPORTS}"
             );
-            let (total, changed): (u32, bool) = db
-                .query_row(&sql, [&key], |row| Ok((row.get(0)?, row.get(1)?)))
+            let (total, changed, purged, parent): (u32, bool, bool, Option<String>) = db
+                .query_row(&sql, [&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
                 .optional()?
                 .ok_or_else(|| crate::Error::new("RECORD_NOT_FOUND", "找不到已提交的导入批次"))?;
             let mut statement = db.prepare(
                 "SELECT outcome.value FROM committed_operations op,
                          json_each(op.result_json, '$.data.report.records') outcome
-                 WHERE op.operation_id=?1 AND outcome.key>=?2 ORDER BY outcome.key LIMIT 50",
+                 WHERE op.operation_id=?1 AND outcome.key>=?2 ORDER BY outcome.key LIMIT ?3",
             )?;
             let items = statement
-                .query_map(params![key, offset], |row| row.get::<_, String>(0))?
+                .query_map(params![key, offset, IMPORT_DETAIL_PAGE], |row| row.get::<_, String>(0))?
                 .map(|row| Ok(serde_json::from_str::<Value>(&row?)?))
                 .collect::<Result<Vec<_>>>()?;
+            let mut targets = BTreeMap::new();
+            for id in items.iter().filter_map(|row| row["target"]["id"].as_str()).chain(parent.as_deref()) {
+                if targets.contains_key(id) { continue; }
+                let id = crate::diagnostics::parse_id(id)?;
+                if let Some(record) = record_by_id(db, id)? {
+                    let location = RecordLocation::new(db, record)?;
+                    targets.insert(id.to_string(), json!({
+                        "title":location.record.title(), "path":location.path,
+                        "archived":location.archived, "deleted":location.record.deleted_at.is_some(),
+                    }));
+                }
+            }
+            let reverted = if changed && !purged {
+                reversal_receipt(db, operation)?.map(|(id, at)| json!({"operation_id":id,"committed_at":at}))
+            } else { None };
             let next = offset.saturating_add(items.len() as u32);
             Ok(json!({
-                "items":items,"total":total,"changed":changed,
+                "items":items,"total":total,"changed":changed,"purged_history":purged,
+                "targets":targets, "reverted":reverted,
+                "offset":offset, "page_size":IMPORT_DETAIL_PAGE,
                 "next_offset": (next < total).then_some(next)
             }))
         })

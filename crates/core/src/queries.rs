@@ -45,6 +45,24 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Serialize)]
+pub(crate) struct RecordLocation {
+    pub(crate) record: Record,
+    pub(crate) path: Vec<String>,
+    pub(crate) archived: bool,
+}
+
+impl RecordLocation {
+    pub(crate) fn new(db: &Connection, record: Record) -> Result<Self> {
+        let (path, archived) = path_titles_with_archive(db, &record)?;
+        Ok(Self {
+            record,
+            path,
+            archived,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct SearchResult {
     pub items: Vec<SearchHit>,
     pub next_cursor: Option<Uuid>,

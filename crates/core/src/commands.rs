@@ -118,6 +118,15 @@ fn dispatch_inner(
             }),
         ),
         ("record", "path") => Ok(json!(workspace.path_titles(id(&payload, "id")?)?)),
+        ("record", "location") => {
+            let id = id(&payload, "id")?;
+            workspace.read(|db, _| {
+                Ok(json!(crate::queries::RecordLocation::new(
+                    db,
+                    crate::records::require_record(db, id)?
+                )?))
+            })
+        }
         ("record", "list") => Ok(json!(workspace.list_records(decode(payload)?)?)),
         ("record", "get") => Ok(json!(workspace.record(id(&payload, "id")?)?)),
         ("section" | "resource" | "prompt", "get") => get_markdown(workspace, group, &payload),

@@ -4,7 +4,7 @@ import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
 import { beginExchangeJob, cancelExchangeJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endExchangeJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
 import { Button, Modal, Pagination, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
-import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
+import { ImportReportView, ImportReviewDialog, ImportUndo, locateImportResult, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
 import { ReferenceImportReview, type ArchivedReferenceRecord, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
 import { isUnclassifiedRoot, UNCLASSIFIED_PARENT } from "./TreeOperations";
 import { treePathLabels } from "./treePaths";
@@ -70,7 +70,7 @@ function selectablePaths(records: PackageRecord[]) {
 export function ImportDialog({token, tree, expectedTaskId, context, unclassifiedContext = false, onClose, onChanged, onOpen}: {
   token: string; tree: TreeEntry[]; expectedTaskId?: string; context?: Item; unclassifiedContext?: boolean;
   onClose: () => void; onChanged: () => void;
-  onOpen?: (item:Item)=>void;
+  onOpen?: (item:Item, revealArchived?:boolean)=>void;
 }) {
   const [source, setSource] = useState<Source | null>(null);
   const [details, setDetails] = useState<PackageDetails | null>(null);
@@ -497,9 +497,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     if(!onOpen||busy)return;
     setBusy("正在定位工作区对象");setFailure("");
     try {
-      const item=await request<Item>(token,"record get",{id});
-      if(item.deleted_at)throw new Error("该对象当前在回收站中。");
-      onClose();onOpen(item);
+      const {record,archived}=await locateImportResult(token,id);
+      onClose();onOpen(record,archived);
     }catch(error){setFailure(errorText(error));}
     finally{setBusy("");}
   }
