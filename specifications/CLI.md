@@ -8,7 +8,7 @@
 | --- | --- |
 | 创建、查看或检查工作区 | workspace create、workspace info、workspace home-activity、workspace doctor |
 | 分类、方向和具体选题的范围统计与概览 | workspace research-overview --id <UUID> |
-| 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create |
+| 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create、topic similar |
 | 正文 | section list、section get、section set-content |
 | 搜索 | search query |
 | 文献和科研资源 | reference add、reference catalogue、reference candidates、reference connections、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
@@ -26,6 +26,8 @@
 `workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。方向概览还返回各直属选题的当前评分、维度原始值及文献数量：每个选题统计其自身和所属板块关联的不同文献，同一文献多处引用只计一次。默认排除归档的选题、板块、关联及文献。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 
 `category tree` 按层级顺序返回记录，父节点紧接其完整子树，同级按排序值和规范化名称排列。可用 JSON 中的 `root` 和 `depth` 限制范围，`include_archived: true` 纳入归档节点。
+
+`topic similar` 接收 JSON 中的 `title`、可选 `exclude_id` 和 `limit`，也可用 `--title` 指定名称，只读返回名称相同或字面相近的现有选题、完整路径、归档标记及总数；结果还包含检查时的 `workspace_revision`。名称比较包含 Unicode 规范化和大小写处理；去除标点及空白后不足 4 个字符或超过 256 个字符的名称只检查规范化后的完全相同。近似匹配是字面提示，并非语义去重。不会自动合并或阻止跨方向创建，同方向同名仍由写入校验拒绝。
 
 `reference candidates` 接收 `fields`（至少包含题名，可包含 DOI、`identifiers`、URL、作者及年份），按标准标识、来源链接或题名与作者/年份查找可能重复的文献。编辑已有文献时可用 `exclude_id` 排除该文献自身。响应提供匹配原因、候选记录、可选 `owner_id` 下已有的关联、`workspace_revision` 和分页 `next_cursor`；归档记录也会列出。候选仅供人工判断，不会自动修改书目。后续写入可用 `reference update` 或 `batch apply` 和该工作区修订共同检查并发变化。
 

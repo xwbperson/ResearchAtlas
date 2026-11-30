@@ -58,6 +58,56 @@ pub(crate) struct HomeActivityQuery {
     limit: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SimilarTopicQuery {
+    title: String,
+    exclude_id: Option<Uuid>,
+    limit: Option<u32>,
+}
+
+// Similarity is a local spelling hint, not a claim that two research questions
+// are equivalent. Cap the work for unusually long names and still allow exact
+// identity matching for them.
+fn title_characters(value: &str) -> Option<Vec<char>> {
+    let mut chars = Vec::new();
+    for character in value
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+    {
+        if chars.len() == 256 {
+            return None;
+        }
+        chars.push(character);
+    }
+    Some(chars)
+}
+
+fn title_bigrams(chars: &[char]) -> HashMap<(char, char), usize> {
+    let mut counts = HashMap::new();
+    for pair in chars.windows(2) {
+        *counts.entry((pair[0], pair[1])).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn similar_title_score(
+    query: &[char],
+    query_pairs: &HashMap<(char, char), usize>,
+    candidate: &[char],
+) -> Option<f64> {
+    if query.len() < 4 || candidate.len() < 4 {
+        return None;
+    }
+    let candidate_pairs = title_bigrams(candidate);
+    let shared: usize = candidate_pairs
+        .iter()
+        .map(|(pair, count)| count.min(query_pairs.get(pair).unwrap_or(&0)))
+        .sum();
+    let score = 2.0 * shared as f64 / (query.len() + candidate.len() - 2) as f64;
+    (score >= 0.75).then_some(score)
+}
+
 #[derive(Serialize)]
 struct ActivityItem {
     record: Record,
@@ -101,6 +151,47 @@ pub(crate) struct MaterialLinksPage {
 }
 
 impl Workspace {
+    pub(crate) fn similar_topics(&self, query: SimilarTopicQuery) -> Result<Value> {
+        let title = normalize(&query.title);
+        if title.is_empty() {
+            return Err(Error::new("INVALID_INPUT", "请输入选题名称"));
+        }
+        let fingerprint = title_characters(&title);
+        let pairs = fingerprint.as_ref().map(|chars| title_bigrams(chars));
+        let limit = query.limit.unwrap_or(8).clamp(1, 25) as usize;
+        self.read(|db, _| {
+            let mut statement = db.prepare(
+                "SELECT id, identity_key FROM records WHERE kind='topic' AND deleted_at IS NULL AND identity_key IS NOT NULL",
+            )?;
+            let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            let mut matches = Vec::new();
+            for row in rows {
+                let (id, candidate) = row?;
+                let id = Uuid::parse_str(&id).map_err(|_| Error::new("WORKSPACE_CORRUPT", "选题 ID 无效"))?;
+                if query.exclude_id == Some(id) { continue; }
+                let exact = candidate == title;
+                let score = if exact { Some(1.0) } else {
+                    fingerprint.as_ref().zip(pairs.as_ref()).and_then(|(chars, pairs)| {
+                        title_characters(&candidate).and_then(|other| similar_title_score(chars, pairs, &other))
+                    })
+                };
+                if let Some(score) = score { matches.push((id, exact, score)); }
+            }
+            matches.sort_by(|left, right| right.1.cmp(&left.1)
+                .then_with(|| right.2.total_cmp(&left.2)).then_with(|| left.0.cmp(&right.0)));
+            let total = matches.len();
+            let mut items = Vec::new();
+            for (id, exact, _) in matches.into_iter().take(limit) {
+                let record = require_record(db, id)?;
+                let (path, archived) = path_titles_with_archive(db, &record)?;
+                items.push(serde_json::json!({"record":record,"path":path,"archived":archived,
+                    "match":if exact {"exact"} else {"similar"}}));
+            }
+            let revision: i64 = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
+            Ok(serde_json::json!({"items":items,"total":total,"workspace_revision":revision}))
+        })
+    }
+
     pub fn tree(&self, query: TreeQuery) -> Result<Vec<TreeEntry>> {
         self.read(|db, _| {
             let mut stack = Vec::new();

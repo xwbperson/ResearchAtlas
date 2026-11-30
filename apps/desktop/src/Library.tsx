@@ -17,6 +17,7 @@ import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import { MaterialPicker, type MaterialKind } from "./MaterialPicker";
 import { treePathLabels } from "./treePaths";
+import { SimilarTopicNotice, useSimilarTopics } from "./TopicSimilarity";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 export type CreateKind = "branch" | "direction" | "topic";
@@ -559,7 +560,8 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
   const hasParentMatch = !term || candidates.some(({record}) =>
     (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
   const parentLabel = kind === "topic" ? "主方向" : "上级分类";
-  const canCreate = Boolean(!busy && title.trim() && (unclassified || chosen || (!fixedParent && kind !== "topic")));
+  const similar = useSimilarTopics(token, title, kind === "topic");
+  const canCreate = Boolean(!busy && !similar.pending && title.trim() && (unclassified || chosen || (!fixedParent && kind !== "topic")));
   async function create() {
     if (!canCreate) return;
     setBusy(true); setError("");
@@ -585,6 +587,7 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
         {Object.entries(CREATE_LABELS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>}
       <label>名称<input required value={title} disabled={busy} onChange={event => setTitle(event.target.value)} autoFocus /></label>
+      <SimilarTopicNotice check={similar} directionId={chosen?.id}/>
       {!fixedParent && !target?.unclassified && (candidates.length > 20 || parentQuery) && <label>查找{parentLabel}
         <input type="search" value={parentQuery} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
       </label>}
@@ -620,7 +623,9 @@ function EditItem({ token, item, onCancel, onSaved }: {
   const [researchDate, setResearchDate] = useState(field(item, "research_as_of"));
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
+  const similar = useSimilarTopics(token, title, item.kind === "topic" && title.trim() !== label(item).trim(), item.id);
   async function save() {
+    if (busy || similar.pending) return;
     setBusy(true); setFailure("");
     const fields: Record<string, unknown> = { title, title_en: english || null, summary: summary || null,
       keywords: keywords.split(/[、，,\n]/).map(word => word.trim()).filter(Boolean), research_status: status,
@@ -638,6 +643,7 @@ function EditItem({ token, item, onCancel, onSaved }: {
   return <Modal title="编辑属性" onClose={onCancel}>
     <form onSubmit={event => { event.preventDefault(); void save(); }}>
       <label>名称<input value={title} onChange={event => setTitle(event.target.value)} required autoFocus /></label>
+      <SimilarTopicNotice check={similar} directionId={item.scope_id}/>
       <label>英文名称<input value={english} onChange={event => setEnglish(event.target.value)} /></label>
       <label>简介<textarea value={summary} onChange={event => setSummary(event.target.value)} rows={3}/></label>
       <label>关键词<input value={keywords} onChange={event => setKeywords(event.target.value)} placeholder="以逗号或顿号分隔"/></label>
@@ -655,7 +661,7 @@ function EditItem({ token, item, onCancel, onSaved }: {
       </select></label>}
       {failure && <p className="form-error" role="alert">{failure}</p>}
       <div className="modal-actions"><Button onClick={onCancel}>取消</Button>
-        <Button variant="primary" type="submit" disabled={busy}>保存属性</Button></div>
+        <Button variant="primary" type="submit" disabled={busy || similar.pending}>保存属性</Button></div>
     </form>
   </Modal>;
 }

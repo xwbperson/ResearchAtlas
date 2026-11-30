@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { errorText, label, request, type Item, type TreeEntry } from "./api";
 import { Button, Modal } from "./components";
 import { treePathLabels } from "./treePaths";
+import { SimilarTopicNotice, useSimilarTopics } from "./TopicSimilarity";
 
 export const UNCLASSIFIED_PARENT = "unclassified";
 
@@ -115,8 +116,9 @@ export function TreeRenameDialog({token, item, onClose, onChanged}: {
   const [busy,setBusy] = useState(false);
   const [failure,setFailure] = useState("");
   const valid = title.trim() && title.trim() !== label(item);
+  const similar = useSimilarTopics(token, title, item.kind === "topic" && Boolean(valid), item.id);
   async function save() {
-    if (!valid || busy) return;
+    if (!valid || busy || similar.pending) return;
     setBusy(true);setFailure("");
     try {
       await request(token,"batch apply",{operations:[{action:"update",id:item.id,expect_revision:item.revision,fields:{title:title.trim()}}]});
@@ -127,9 +129,10 @@ export function TreeRenameDialog({token, item, onClose, onChanged}: {
     <form onSubmit={event=>{event.preventDefault();void save();}}>
       <label>名称<input value={title} autoFocus onFocus={event=>event.target.select()}
         disabled={busy} onChange={event=>setTitle(event.target.value)}/></label>
+      <SimilarTopicNotice check={similar} directionId={item.scope_id}/>
       {failure && <p className="form-error" role="alert">{failure}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
-        <Button type="submit" variant="primary" disabled={!valid||busy}>保存名称</Button></div>
+        <Button type="submit" variant="primary" disabled={!valid||busy||similar.pending}>保存名称</Button></div>
     </form>
   </Modal>;
 }

@@ -52,6 +52,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "具体选题",
         &[
             "list", "get", "create", "update", "move", "archive", "delete", "restore", "search",
+            "similar",
         ],
     ),
     (
@@ -422,6 +423,12 @@ fn payload(arguments: &ArgMatches, group: &str, action: &str) -> Result<Value> {
             };
             map.insert(option.replace('-', "_"), value);
         }
+    }
+    if group == "topic"
+        && action == "similar"
+        && let Some(title) = arguments.get_one::<String>("title")
+    {
+        map.insert("title".into(), json!(title));
     }
     if let Some(file) = arguments.get_one::<PathBuf>("body-file") {
         let bytes = fs::read(file)?;

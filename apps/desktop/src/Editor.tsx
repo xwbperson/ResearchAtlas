@@ -115,6 +115,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const [properties, setProperties] = useState(false);
   const [history, setHistory] = useState(false);
   const [fileBusy, setFileBusy] = useState(false);
+  const fileBusyRef = useRef(false);
   const [findOpen, setFindOpen] = useState(false);
   const active = useRef(true);
   const latestText = useRef("");
@@ -338,7 +339,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   }
 
   async function discardChanges() {
-    if (discardingRef.current || savedPromise.current || fileBusy) return;
+    if (discardingRef.current || savedPromise.current || fileBusyRef.current) return;
     if (!window.confirm("放弃当前草稿并重新读取磁盘正文？")) return;
     const discardedBody = latestText.current;
     discardingRef.current = true;
@@ -380,24 +381,33 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   }
 
   async function importBody() {
-    if (dirty && !await save(true)) return;
+    if (fileBusyRef.current) return;
+    fileBusyRef.current = true;
     setFileBusy(true);
     try {
+      if (dirty && !await save(true)) return;
+      const baseline = latestText.current;
       const body = await chooseMarkdown(token);
       if (body === null || !active.current) return;
-      setDraftText(body); setMode("edit"); setFailure(""); setNote("正文已读入编辑区");
+      if (latestText.current !== baseline) {
+        setFailure("选择文件期间编辑内容发生变化，当前内容已保留。请确认后重新导入文件。");
+        return;
+      }
+      setDraftText(body); setDraftStored(false); setMode("edit"); setFailure(""); setNote("正文已读入编辑区");
     } catch (error) { if (active.current) setFailure(errorText(error)); }
-    finally { if (active.current) setFileBusy(false); }
+    finally { fileBusyRef.current = false; if (active.current) setFileBusy(false); }
   }
 
   async function exportBody() {
-    if (dirty && !await save(true)) return;
+    if (fileBusyRef.current) return;
+    fileBusyRef.current = true;
     setFileBusy(true);
     try {
+      if (dirty && !await save(true)) return;
       const result = await exportResearch(token, "markdown", {roots: [id], personal: true}, null);
       if (result && active.current) setNote("已导出到 " + result.path);
     } catch (error) { if (active.current) setFailure(errorText(error)); }
-    finally { if (active.current) setFileBusy(false); }
+    finally { fileBusyRef.current = false; if (active.current) setFileBusy(false); }
   }
 
   function openFindReplace() {
@@ -435,7 +445,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     <div className="editor-heading">
       <div>
         <h2>{label(loaded.record)}</h2>
-        <div className="editor-meta">修订 {loaded.record.revision} · {loaded.record.fields.verification_status === "verified" ? "已核验" : "待核验"}</div>
+        <div className="editor-meta">修订 {loaded.record.revision} · {VERIFICATION_STATUS[field(loaded.record,"verification_status") as keyof typeof VERIFICATION_STATUS] ?? "待核验"}</div>
       </div>
       <div className="segmented" aria-label="正文视图">
         {([["read", "阅读", FileText], ["edit", "编辑", FilePenLine], ["split", "分栏", Columns2]] as const)

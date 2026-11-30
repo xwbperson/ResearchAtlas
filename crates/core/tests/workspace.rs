@@ -4,6 +4,66 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn similar_topics_report_paths_and_archived_candidates_without_merging() {
+    use research_core::dispatch;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("科研"), "选题提示").unwrap();
+    let [
+        first_direction,
+        second_direction,
+        first_topic,
+        same_topic,
+        similar_topic,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":first_direction,"kind":"category","fields":{"title":"方向一","role":"direction"}},
+        {"action":"create","id":second_direction,"kind":"category","fields":{"title":"方向二","role":"direction"}},
+        {"action":"create","id":first_topic,"kind":"topic","fields":{"title":"跨域无线性能评估","direction_id":first_direction}},
+        {"action":"create","id":same_topic,"kind":"topic","fields":{"title":"跨域无线性能评估","direction_id":second_direction}},
+        {"action":"create","id":similar_topic,"kind":"topic","fields":{"title":"跨域无线性能评估方法","direction_id":second_direction}}
+    ]})).unwrap();
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"archive","id":second_direction,"expect_revision":workspace.record(second_direction).unwrap().revision,"archived":true}
+    ]})).unwrap();
+    let revision = workspace.info().unwrap().workspace_revision;
+    let found = dispatch(
+        &workspace,
+        "topic similar",
+        json!({"title":"跨域无线性能评估","limit":10}),
+    )
+    .unwrap();
+    assert_eq!(found["total"], 3);
+    assert_eq!(found["workspace_revision"], revision);
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items[0]["match"], "exact");
+    assert_eq!(items[1]["match"], "exact");
+    let other = items
+        .iter()
+        .find(|row| row["record"]["id"] == json!(similar_topic))
+        .unwrap();
+    assert_eq!(other["match"], "similar");
+    assert_eq!(other["archived"], true);
+    assert_eq!(other["path"], json!(["方向二", "跨域无线性能评估方法"]));
+    let limited = dispatch(
+        &workspace,
+        "topic similar",
+        json!({"title":"跨域无线性能评估","exclude_id":first_topic,"limit":1}),
+    )
+    .unwrap();
+    assert_eq!(limited["total"], 2);
+    assert_eq!(limited["items"].as_array().unwrap().len(), 1);
+    assert_eq!(limited["items"][0]["record"]["id"], json!(same_topic));
+    assert_eq!(workspace.info().unwrap().workspace_revision, revision);
+    assert_eq!(
+        dispatch(&workspace, "topic similar", json!({"title":"  "}))
+            .unwrap_err()
+            .code,
+        "INVALID_INPUT"
+    );
+}
+
+#[test]
 fn specification_updates_preserve_custom_files_and_full_backup_restores_them() {
     use std::fs;
 
