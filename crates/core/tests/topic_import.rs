@@ -929,6 +929,73 @@ fn paper_zip(path: &Path, topic: &str, fields: Value, name: &str, pdf: &[u8], sh
 }
 
 #[test]
+fn reusing_a_reference_without_pdf_can_exclude_or_include_the_incoming_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "复用无附件文献").unwrap();
+    let direction = add_direction(&workspace);
+    let paper = Uuid::new_v4();
+    let doi = "10.1234/optional-pdf";
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"reference","id":paper,"fields":{"title":"本地文献题名","type":"article","doi":doi}}
+    ]})).unwrap();
+    let metadata = json!({"title":"来源文献题名","type":"article","doi":doi});
+    let pdf = b"%PDF-1.4\n% incoming attachment\n%%EOF\n";
+
+    for (index, keep_incoming_pdfs) in [false, true].into_iter().enumerate() {
+        let source = temp.path().join(format!("paper-{index}.zip"));
+        paper_zip(
+            &source,
+            &format!("引用选题 {index}"),
+            metadata.clone(),
+            "paper.pdf",
+            pdf,
+            None,
+        );
+        let mut request = request(&source, direction);
+        let conflict = workspace.preview_import(request.clone()).unwrap_err();
+        assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+        let candidate = &conflict.details["conflicts"][0]["candidates"][0];
+        assert_eq!(candidate["id"], json!(paper));
+        assert_eq!(candidate["pdfs"], json!([]));
+        assert_eq!(candidate["adds_incoming_files"], true);
+        request.reference_choices.insert(
+            "paper".into(),
+            ReferenceChoice::Reuse {
+                id: paper,
+                keep_incoming_pdfs,
+            },
+        );
+        let result = apply(&workspace, request);
+        assert_eq!(workspace.info().unwrap().reference_count, 1);
+        assert_eq!(workspace.record(paper).unwrap().title(), "本地文献题名");
+        assert!(
+            result["data"]["report"]["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["record_key"] == "paper" && row["target"]["id"] == json!(paper))
+        );
+        let attachments = workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Attachment),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(attachments.len(), usize::from(keep_incoming_pdfs));
+        if let Some(attachment) = attachments.first() {
+            let info = workspace.attachment_info(attachment.id).unwrap();
+            assert_eq!(
+                fs::read(workspace.root().join(info.relative_path)).unwrap(),
+                pdf
+            );
+        }
+    }
+    assert_eq!(workspace.info().unwrap().topic_count, 2);
+    assert!(workspace.doctor().unwrap().healthy);
+}
+
+#[test]
 fn papers_without_doi_match_by_bytes_and_pdf_version_choices_are_explicit() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "文献冲突验收").unwrap();

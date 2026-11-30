@@ -33,8 +33,8 @@ export interface ReferenceConflict {
   pdfs: Pdf[];
   can_separate: boolean;
   read_only_reuse?: boolean;
-  candidates: {id: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; differences?: string[]; archived_records?: ArchivedReferenceRecord[]}[];
-  package_candidates?: {record_key: string; reference: Citation; pdfs: Pdf[]; pdf_differs: boolean; differences?: string[]; read_only_reuse: boolean}[];
+  candidates: {id: string; reference: Citation; pdfs: Pdf[]; adds_incoming_files: boolean; differences?: string[]; archived_records?: ArchivedReferenceRecord[]}[];
+  package_candidates?: {record_key: string; reference: Citation; pdfs: Pdf[]; adds_incoming_files: boolean; differences?: string[]; read_only_reuse: boolean}[];
 }
 
 export type ReferenceChoice =
@@ -62,8 +62,11 @@ function Publication({title, citation, pdfs, onRestore, disabled}: {
     {citation.url && <p className="muted">{citation.url}</p>}
     {citation.abstract_excerpt && <details><summary>摘要{citation.abstract_truncated ? "（前 1200 字）" : ""}</summary>
       <p style={{whiteSpace:"pre-wrap"}}>{citation.abstract_excerpt}</p></details>}
-    {pdfs.map((file,index) => <div key={file.name + file.sha256 + index} title={"SHA-256 " + file.sha256}>
-      <p>{file.name} <small>SHA-256 {file.sha256.slice(0, 12)}…{file.archived_records?.length ? " · 附件或关联已归档" : ""}</small></p>
+    {pdfs.map((file,index) => <div key={file.name + file.sha256 + index}>
+      <details>
+        <summary>{file.name} <small>SHA-256 {file.sha256.slice(0, 12)}…{file.archived_records?.length ? " · 附件或关联已归档" : ""}</small></summary>
+        <p className="path-hint"><code>{file.sha256}</code></p>
+      </details>
       {!!file.archived_records?.length && onRestore && <Button disabled={disabled} onClick={()=>onRestore(file.archived_records!)}>取消归档此附件</Button>}
     </div>)}
   </div>;
@@ -123,15 +126,15 @@ export function ReferenceImportReview({conflicts, choices, onChange, onRestore, 
           <option value="">请选择</option>
           {conflict.candidates.map((row, index) => <optgroup key={row.id} disabled={!!row.archived_records?.length}
             label={"本地候选 " + (index + 1) + " · " + row.reference.title + (row.archived_records?.length ? "（需先取消归档）" : "")}>
-            {conflict.read_only_reuse ? <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option> : row.pdf_differs ? <>
+            {conflict.read_only_reuse ? <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option> : row.adds_incoming_files ? <>
               <option value={"reuse:" + row.id}>复用文献，只保留已有附件</option>
-              <option value={"versions:" + row.id}>复用文献，保留双方附件</option>
+              <option value={"versions:" + row.id}>{row.pdfs.length ? "复用文献，保留双方附件" : "复用文献，添加来源附件"}</option>
             </> : <option value={"versions:" + row.id}>{conflict.pdfs.length ? "复用文献及其附件" : "复用文献，保留本地资料"}</option>}
           </optgroup>)}
           {(conflict.package_candidates ?? []).map((row, index) => <optgroup key={row.record_key} label={"包内候选 " + (index + 1) + " · " + row.reference.title}>
-            {row.read_only_reuse ? <option value={"package_reuse:" + row.record_key}>复用文献，只保留已有附件</option> : row.pdf_differs ? <>
+            {row.read_only_reuse ? <option value={"package_reuse:" + row.record_key}>复用文献，只保留已有附件</option> : row.adds_incoming_files ? <>
               <option value={"package_reuse:" + row.record_key}>复用包内文献，只保留候选附件</option>
-              <option value={"package_versions:" + row.record_key}>复用包内文献，保留双方附件</option>
+              <option value={"package_versions:" + row.record_key}>{row.pdfs.length ? "复用包内文献，保留双方附件" : "复用包内文献，添加来源附件"}</option>
             </> : <option value={"package_versions:" + row.record_key}>{conflict.pdfs.length ? "复用包内文献及其附件" : "复用文件中的文献"}</option>}
           </optgroup>)}
           {conflict.can_separate && <option value="separate">另建文献条目</option>}

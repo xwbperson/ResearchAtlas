@@ -90,13 +90,15 @@ fn package_conflict(
         "candidates": [],
         "package_candidates": candidates.iter().map(|key| {
             let source = sources[key.as_str()];
+            let candidate_hashes = incoming_hashes(files.get(key.as_str()));
             let is_existing = imported.contains_key(key)
                 || matches!(request.reference_choices.get(key), Some(ReferenceChoice::Reuse { .. }));
             json!({
                 "record_key": key,
                 "reference": paper_details(&source.fields),
                 "pdfs": files.get(key.as_str()).into_iter().flatten().map(|f| &f.file).collect::<Vec<_>>(),
-                "pdf_differs": incoming_hashes(files.get(key.as_str())) != hashes,
+                "pdf_differs": candidate_hashes != hashes,
+                "adds_incoming_files": hashes.iter().any(|hash| !candidate_hashes.contains(hash)),
                 "differences": metadata_differences(&row.fields, &source.fields),
                 "read_only_reuse": read_only_reuse && is_existing,
             })
@@ -398,13 +400,16 @@ impl LibraryIndex {
     }
 
     fn pdf_differs(&self, id: Uuid, files: &[&IncomingPdf]) -> bool {
+        !self.file_list(id).is_empty() && self.adds_incoming_files(id, files)
+    }
+
+    fn adds_incoming_files(&self, id: Uuid, files: &[&IncomingPdf]) -> bool {
         let known_files = self.file_list(id);
-        !known_files.is_empty()
-            && files.iter().any(|incoming| {
-                !known_files
-                    .iter()
-                    .any(|(_, local)| local.sha256 == incoming.file.sha256)
-            })
+        files.iter().any(|incoming| {
+            !known_files
+                .iter()
+                .any(|(_, local)| local.sha256 == incoming.file.sha256)
+        })
     }
 }
 
@@ -424,6 +429,7 @@ fn local_conflict(
             "id":id,"reference":paper_details(&known.fields[id]),
             "pdfs":known.file_list(*id).iter().map(|(_, pdf)| pdf).collect::<Vec<_>>(),
             "pdf_differs":known.pdf_differs(*id, files),
+            "adds_incoming_files":known.adds_incoming_files(*id, files),
             "differences":metadata_differences(&row.fields, &known.fields[id]),
             "archived_records":known.required_restore(*id,files)
         })).collect::<Vec<_>>()
@@ -814,14 +820,7 @@ pub(super) fn plan(
             exact = candidates.clone();
         }
         let pdf_differs = |id: Uuid| known.pdf_differs(id, &files_to_review);
-        let adds_pdf = |id: Uuid| {
-            let known_files = known.file_list(id);
-            files.iter().any(|incoming| {
-                !known_files
-                    .iter()
-                    .any(|(_, local)| local.sha256 == incoming.file.sha256)
-            })
-        };
+        let adds_pdf = |id| known.adds_incoming_files(id, &files);
         let automatically_reuse = candidates.first().copied().filter(|id| {
             candidates.len() == 1
                 && exact.contains(id)
@@ -883,7 +882,7 @@ pub(super) fn plan(
                         .attachments
                         .entry(incoming.attachment.clone())
                         .or_insert(*attachment_id);
-                } else if !keep_pdfs && (read_only_reuse || !local_files.is_empty()) {
+                } else if !keep_pdfs {
                     result.skipped.insert(incoming.relation.clone());
                 }
             }
