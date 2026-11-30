@@ -384,7 +384,13 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(parent.join("workspace.json"), b"parent").unwrap();
         fs::write(nested.join("workspace.json"), b"nested").unwrap();
-        let config = sandbox.path().join("config").join("recent-workspaces.json");
+        let directory = sandbox.path().join("config");
+        let config = directory.join("recent-workspaces.json");
+        let previous = RecentWorkspace {
+            path: parent.clone(),
+            name: "ResearchAtlas".into(),
+        };
+        write_app_config(&directory.join("last-workspace.json"), &previous).unwrap();
         write_recents(
             &config,
             &[
@@ -401,11 +407,21 @@ mod tests {
         .unwrap();
         forget_recent(&config, &parent).unwrap();
         forget_recent(&config, &parent).unwrap();
+        let last: RecentWorkspace =
+            serde_json::from_slice(&fs::read(directory.join("last-workspace.json")).unwrap())
+                .unwrap();
+        assert_eq!(last.path, parent);
+        remember_open(&directory, last.clone(), WorkspaceOpen::Startup).unwrap();
         let rows = read_recents(&config).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].path, nested);
         assert_eq!(fs::read(parent.join("workspace.json")).unwrap(), b"parent");
         assert_eq!(fs::read(nested.join("workspace.json")).unwrap(), b"nested");
+        remember_open(&directory, last, WorkspaceOpen::Explicit).unwrap();
+        let rows = read_recents(&config).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].path, parent);
+        assert_eq!(rows[1].path, nested);
     }
 
     #[test]
@@ -611,18 +627,20 @@ fn forget_recent(file: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
-    let file = recent_file(app)?;
-    let last_file = last_workspace_file(app)?;
-    let session = app.state::<Session>();
-    let _lock = session.recent_updates.lock().map_err(|_| session_error())?;
+#[derive(Clone, Copy)]
+enum WorkspaceOpen {
+    Explicit,
+    Startup,
+}
+
+fn remember_open(directory: &Path, last: RecentWorkspace, opened: WorkspaceOpen) -> Result<()> {
+    let last_file = directory.join("last-workspace.json");
+    if matches!(opened, WorkspaceOpen::Startup) {
+        return write_app_config(&last_file, &last);
+    }
+    let file = directory.join("recent-workspaces.json");
     let mut recents = read_recents(&file).unwrap_or_default();
-    let canonical = workspace.root().to_path_buf();
-    recents.retain(|entry| entry.path != canonical);
-    let last = RecentWorkspace {
-        path: canonical,
-        name: name.to_owned(),
-    };
+    recents.retain(|entry| entry.path != last.path);
     recents.insert(0, last.clone());
     recents.truncate(12);
     let recent_result = write_recents(&file, &recents);
@@ -630,7 +648,11 @@ fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
     recent_result.and(last_result)
 }
 
-fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
+fn activate(
+    app: &AppHandle,
+    workspace: Workspace,
+    opened: WorkspaceOpen,
+) -> Result<ActiveWorkspace> {
     let (info, blocked) = match workspace.info() {
         Ok(info) => (ActiveWorkspaceInfo::Ready(info), None),
         Err(error)
@@ -648,7 +670,7 @@ fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
     let recovery_required = blocked.is_some();
     let path = workspace.root().display().to_string();
     let token = Uuid::new_v4();
-    let remembered = workspace.clone();
+    let root = workspace.root().to_path_buf();
     let watcher = if recovery_required {
         None
     } else {
@@ -659,7 +681,17 @@ fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
         ActiveWorkspaceInfo::Ready(info) => &info.name,
         ActiveWorkspaceInfo::Recovery(info) => &info.name,
     };
-    if let Err(error) = remember(app, &remembered, name) {
+    let last = RecentWorkspace {
+        path: root,
+        name: name.to_owned(),
+    };
+    let remembered = (|| {
+        let directory = app_config_directory(app)?;
+        let session = app.state::<Session>();
+        let _lock = session.recent_updates.lock().map_err(|_| session_error())?;
+        remember_open(&directory, last, opened)
+    })();
+    if let Err(error) = remembered {
         eprintln!("{}", error.message);
     }
     Ok(ActiveWorkspace {
@@ -804,7 +836,7 @@ async fn open_recent(app: AppHandle, path: PathBuf) -> Result<ActiveWorkspace> {
         {
             return Err(Error::new("INVALID_INPUT", "该目录不在最近工作区列表中"));
         }
-        activate(&app, Workspace::inspect(path)?)
+        activate(&app, Workspace::inspect(path)?, WorkspaceOpen::Explicit)
     })
     .await
 }
@@ -820,8 +852,14 @@ async fn open_last_workspace(app: AppHandle) -> Result<Option<ActiveWorkspace>> 
             }
             Err(error) => return Err(error.into()),
         };
-        last.map(|entry| activate(&app, Workspace::inspect(entry.path)?))
-            .transpose()
+        last.map(|entry| {
+            activate(
+                &app,
+                Workspace::inspect(entry.path)?,
+                WorkspaceOpen::Startup,
+            )
+        })
+        .transpose()
     })
     .await
 }
@@ -856,7 +894,7 @@ async fn select_workspace(
             Some(name) => Workspace::create(path.join(name), name)?,
             None => Workspace::inspect(path)?,
         };
-        activate(&app, workspace).map(Some)
+        activate(&app, workspace, WorkspaceOpen::Explicit).map(Some)
     })
     .await
 }
@@ -1428,7 +1466,7 @@ async fn restore_workspace(
                 .map(|observe| observe as &research_core::BackupObserver<'_>),
         )?;
         session.selected_restore(ticket)?;
-        activate(&app, workspace)
+        activate(&app, workspace, WorkspaceOpen::Explicit)
     })
     .await
 }
@@ -1458,7 +1496,7 @@ async fn clone_workspace(
         session.selected(token)?;
         let cloned = workspace.clone_to(&target)?;
         session.selected(token)?;
-        activate(&app, cloned).map(Some)
+        activate(&app, cloned, WorkspaceOpen::Explicit).map(Some)
     })
     .await
 }

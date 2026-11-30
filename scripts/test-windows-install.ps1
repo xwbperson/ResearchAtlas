@@ -458,23 +458,24 @@ try {
         Set-Content -LiteralPath $lastWorkspace -Encoding utf8NoBOM
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
     $webview = $null
+    $opened = $null
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         if ($desktopProcess.HasExited) { throw '桌面程序在初始化期间退出。' }
         if (!$webview) {
             $webview = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($desktopProcess.Id) AND Name='msedgewebview2.exe'" |
                 Select-Object -First 1
         }
-        if ($webview -and (Test-Path -LiteralPath $recentWorkspaces -PathType Leaf)) { break }
+        $last = Get-Content -LiteralPath $lastWorkspace -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($last.name -eq 'Windows 安装验收') { $opened = $last }
+        if ($webview -and $opened) { break }
         Start-Sleep -Milliseconds 500
     }
     if (!$webview) { throw '未检测到安装版桌面程序的 WebView2。' }
     if (!$webview.CommandLine.Contains('--proxy-server=http://127.0.0.1:9')) { throw '测试 WebView2 未使用指定代理。' }
-    if (!(Test-Path -LiteralPath $recentWorkspaces -PathType Leaf)) { throw '桌面程序未打开隔离配置指定的工作区。' }
-    $opened = @(Get-Content -LiteralPath $recentWorkspaces -Raw -Encoding UTF8 | ConvertFrom-Json)
-    if ($opened.Count -ne 1 -or ($opened[0].path -replace '^\\\\\?\\', '') -ine $workspace -or
-        $opened[0].name -ne 'Windows 安装验收') {
+    if (!$opened -or ($opened.path -replace '^\\\\\?\\', '') -ine $workspace) {
         throw '桌面启动后登记的工作区与测试工作区不一致。'
     }
+    if (Test-Path -LiteralPath $recentWorkspaces) { throw '自动打开工作区后重新添加了最近工作区记录。' }
 
     $hashBefore = (Get-FileHash -LiteralPath (Join-Path $workspace 'workspace.json')).Hash
     $dbBefore = (Get-FileHash -LiteralPath (Join-Path $workspace 'data\workspace.sqlite')).Hash
@@ -531,6 +532,7 @@ if ($reopened.workspace_id -ne $created.workspace_id) { throw '卸载后无法�
     ResearchOverviewVerified = $true
     WebView2Started = $true
     DesktopOpenedTestWorkspace = $true
+    StartupPreservedRecentList = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true
 } | ConvertTo-Json -Compress
