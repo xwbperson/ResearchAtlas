@@ -22,6 +22,95 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
 }
 
 #[test]
+fn prompt_template_transfer_keeps_source_metadata_and_protects_local_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temp.path().join("source"), "模板来源").unwrap();
+    let target = Workspace::create(temp.path().join("target"), "模板接收").unwrap();
+    let id = Uuid::new_v4();
+    let branch = Uuid::new_v4();
+    let body = "请调研 {{research_goal}}。";
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"prompt","id":id,"fields":{
+            "title":"调研模板","applicable_to":["topic"],"output_mode":"markdown",
+            "variables":[{"key":"research_goal","label":"目标","required":true,"default":"无线网络"}]
+        },"body":body},
+        {"action":"create","kind":"category","id":branch,"fields":{"title":"测试目录","role":"branch"}}
+    ]})).unwrap();
+    let original = source.record(id).unwrap();
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":id,"expect_revision":original.revision,"fields":{"description":"来源版本说明"}}
+    ]})).unwrap();
+    let updated = source.record(id).unwrap();
+    let export = |name: &str, roots: Vec<Uuid>| {
+        let path = temp.path().join(name);
+        source
+            .export_data(ExportRequest {
+                path: path.clone(),
+                format: ExportFormat::Zip,
+                scope: ExportScope {
+                    roots,
+                    ..Default::default()
+                },
+                limits: PackageLimits::default(),
+            })
+            .unwrap();
+        ImportRequest {
+            path,
+            prompts_only: true,
+            ..Default::default()
+        }
+    };
+
+    let request = export("prompt.zip", vec![id]);
+    let inspected = target
+        .inspect_package(&request.path, &request.limits)
+        .unwrap();
+    assert_eq!(inspected["supports_prompt_import"], true);
+    assert_eq!(inspected["records"][0]["source_revision"], updated.revision);
+    let result = apply(&target, request);
+    assert_eq!(result["data"]["report"]["records"][0]["action"], "create");
+    let imported = target.markdown(id).unwrap();
+    assert_eq!(imported.record.fields, updated.fields);
+    assert_eq!(imported.record.revision, 1);
+    assert_eq!(imported.body.as_deref(), Some(body));
+
+    target
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"update","id":id,"expect_revision":imported.record.revision,
+                 "expect_body_hash":imported.record.body_hash,"body":"本地编辑 {{research_goal}}。"}
+            ]}),
+        )
+        .unwrap();
+    let request = export("prompt-again.zip", vec![id]);
+    let forced_merge = ImportRequest {
+        snapshot_fields: [(format!("record_{id}"), vec!["body".into()])].into(),
+        ..request.clone()
+    };
+    assert_eq!(
+        target.preview_import(forced_merge).unwrap_err().code,
+        "INVALID_IMPORT_OPTIONS"
+    );
+    let result = apply(&target, request);
+    assert_eq!(result["data"]["report"]["records"][0]["action"], "reuse");
+    assert_eq!(
+        target.markdown(id).unwrap().body.as_deref(),
+        Some("本地编辑 {{research_goal}}。")
+    );
+
+    let mixed = export("mixed.zip", vec![id, branch]);
+    assert_eq!(
+        target.inspect_package(&mixed.path, &mixed.limits).unwrap()["supports_prompt_import"],
+        false
+    );
+    assert_eq!(
+        target.preview_import(mixed).unwrap_err().code,
+        "PROMPT_IMPORT_SCOPE"
+    );
+}
+
+#[test]
 fn cancelling_export_before_publication_leaves_no_output() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "导出取消").unwrap();

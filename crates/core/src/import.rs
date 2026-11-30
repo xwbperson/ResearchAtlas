@@ -74,6 +74,8 @@ pub struct ImportRequest {
     pub unclassified_kind: Option<Kind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub topics_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompts_only: bool,
     #[serde(default)]
     pub mount_at_root: bool,
     #[serde(default)]
@@ -159,6 +161,10 @@ impl Workspace {
                 "title": record.fields.get("title").or_else(|| record.fields.get("display_name")),
                 "role": record.fields.get("role"),
                 "parent": record.fields.get("parent").or_else(|| record.fields.get("direction")),
+                "source_revision": record.provenance.as_ref()
+                    .and_then(|provenance| provenance.get("revision"))
+                    .and_then(Value::as_i64)
+                    .filter(|revision| *revision > 0),
                 "current_evaluation_state": match record.fields.get("current_evaluation") {
                     None => "omitted", Some(Value::Null) => "clear", Some(_) => "selected",
                 },
@@ -170,6 +176,7 @@ impl Workspace {
             "entries": package.entries, "total_bytes": package.total_bytes,
             "only_create": package.only_create(), "contains_update": package.has_update(),
             "supports_topic_import": package.topic_import_roots().is_some(),
+            "supports_prompt_import": package.supports_prompt_import(),
             "records": records
         });
         progress(observer, "finishing", 0, 0)?;
@@ -399,6 +406,25 @@ fn import_intent(
     request: &ImportRequest,
     workspace: Uuid,
 ) -> Result<ImportIntent> {
+    if request.prompts_only {
+        if !package.supports_prompt_import() {
+            return Err(Error::new(
+                "PROMPT_IMPORT_SCOPE",
+                "此入口仅接收自定义提示词模板的新增包或快照包",
+            ));
+        }
+        if request.topics_only
+            || request.target_parent_id.is_some()
+            || request.unclassified_kind.is_some()
+            || request.mount_at_root
+            || !request.snapshot_fields.is_empty()
+        {
+            return Err(Error::new(
+                "INVALID_IMPORT_OPTIONS",
+                "导入提示词模板时保留已有模板及其内容",
+            ));
+        }
+    }
     let task = package.manifest.source.task_id;
     let intent = request.intent.unwrap_or_else(|| {
         if task.is_some() {
@@ -1765,7 +1791,7 @@ impl Importer<'_, '_> {
                 .transpose()?;
             let diff = differences(&existing, &fields, incoming_body.as_deref());
             self.capture_review(raw, &existing, &fields, incoming_body.as_deref(), &diff)?;
-            if raw.op == Operation::Create {
+            if raw.op == Operation::Create || self.request.prompts_only {
                 return Ok((Mapping { id, version: None }, "reuse", diff));
             }
             let selected = self

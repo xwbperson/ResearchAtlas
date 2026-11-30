@@ -66,12 +66,13 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   token: string; workspaceId: string; item?: { id: string; name: string; kind?: string; scopeId?: string | null }; tree: TreeEntry[];
   initialRoots?: string[]; onClose: () => void;
 }) {
+  const promptTemplate = item?.kind === "prompt" ? item : null;
   const [format, setFormat] = useState<ExportFormat>("zip");
   const [flags, setFlags] = useState(DEFAULT_EXPORT_FLAGS);
   const [range, setRange] = useState<ExportRange>(initialRoots?.length ? "multiple" : item ? "selected" : "workspace");
   const [roots, setRoots] = useState<string[]>(initialRoots ?? []);
   const [limits, setLimits] = useState(DEFAULT_PACKAGE_LIMITS);
-  const [directory, setDirectory] = useState("科研数据包");
+  const [directory, setDirectory] = useState(promptTemplate ? "提示词模板包" : "科研数据包");
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ExportProgressEvent | null>(null);
@@ -85,7 +86,9 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   const splitMarkdown = format === "markdown_objects" || format === "markdown_sections";
   const directoryOutput = format === "directory" || splitMarkdown;
   const supportsAssetBytes=format!=="csv"&&format!=="json";
-  const scope = incremental ? {roots,update_bodies:true,personal:flags.personal,archived:false}
+  const scope = promptTemplate ? {roots:[promptTemplate.id],title:promptTemplate.name,prompts:true,archived:true,
+    descendants:false,sections:false,references:false,resources:false,attachments:false,evaluations:false}
+    : incremental ? {roots,update_bodies:true,personal:flags.personal,archived:false}
     : {...flags,history:exchange&&flags.history===true,specifications:exchange&&flags.specifications===true,
       asset_bytes:supportsAssetBytes&&flags.attachments===true&&flags.asset_bytes===true,
       roots:range === "selected" && item ? [item.id] : range === "multiple" ? roots : []};
@@ -162,7 +165,8 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       if (activeJob.current === job) {setFailure(errorText(error));setCancelPending(false);}
     }
   }
-  return <Modal title="导出科研资料" wide onClose={() => { if (!busy) onClose(); }}>
+  return <Modal title={promptTemplate ? "导出提示词模板" : "导出科研资料"} wide onClose={() => { if (!busy) onClose(); }}>
+    {promptTemplate ? <p className="quiet-note">{promptTemplate.name}</p> : <>
     <label>内置导出配置<select value="" disabled={busy} onChange={event => {
       const preset = BUILT_IN_EXPORTS.find(entry => entry.name === event.target.value);
       if (!preset) return;
@@ -199,6 +203,7 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       selected={roots} includePersonal={flags.personal===true} includeArchived={flags.archived===true}
       disabled={busy} onChange={ids=>{setRoots(ids);invalidate();}}/>}
     </>}
+    </>}
     <label>格式<select value={format} disabled={busy} onChange={event => {
       const next = event.target.value as ExportFormat;
       if ((next === "markdown_objects" || next === "markdown_sections") && directory === "科研数据包") {
@@ -208,10 +213,10 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       }
       setFormat(next); invalidate();
     }}>
-      {FORMATS.filter(([value])=>!incremental||value==="zip"||value==="directory").map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      {FORMATS.filter(([value])=>!(incremental||promptTemplate)||value==="zip"||value==="directory").map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label>
     {directoryOutput && <label>新目录名称<input value={directory} disabled={busy} onChange={event => setDirectory(event.target.value)}/></label>}
-    {!incremental&&<div className="export-options">{(exchange?[...EXPORT_FLAGS,...PACKAGE_EXTRAS]:EXPORT_FLAGS).map(([key, title]) => (
+    {!incremental&&!promptTemplate&&<div className="export-options">{(exchange?[...EXPORT_FLAGS,...PACKAGE_EXTRAS]:EXPORT_FLAGS).map(([key, title]) => (
       <label className="check-field" key={key}><input type="checkbox" checked={flags[key]&&(key!=="asset_bytes"||supportsAssetBytes&&flags.attachments)}
         disabled={busy || (key === "asset_bytes" && (!flags.attachments||!supportsAssetBytes))
           || (key === "evaluation_details" && (!flags.evaluations

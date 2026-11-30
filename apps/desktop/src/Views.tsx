@@ -74,6 +74,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   const [previewing, setPreviewing] = useState(false);
   const [history, setHistory] = useState(false);
   const [promptProperties,setPromptProperties]=useState<Item|null>(null);
+  const [importingPrompts, setImportingPrompts] = useState(false);
   const [promptGroup,setPromptGroup]=useState("");
   const [promptRole,setPromptRole]=useState("");
   const [promptArchived,setPromptArchived]=useState(false);
@@ -180,7 +181,10 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   return <main className="general-page catalogue">
     <header className="page-header"><div><h1>{name}库</h1></div>
       <div className="page-actions">
-        {group === "prompt" && <Button icon={History} onClick={() => setHistory(true)}>调研任务历史</Button>}
+        {group === "prompt" && <>
+          <Button icon={Upload} onClick={() => void afterDraft(() => setImportingPrompts(true))}>导入模板</Button>
+          <Button icon={History} onClick={() => setHistory(true)}>调研任务历史</Button>
+        </>}
         {group === "reference" && <>
           <Button onClick={() => void openBibliography("import")}>批量导入文献</Button>
           <Button onClick={() => void openBibliography("export")}>导出文献</Button>
@@ -274,10 +278,9 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
               <Button onClick={()=>void editPrompt(active)}>模板属性</Button>
               <Button icon={History} onClick={()=>setRecordHistory(true)}>历史</Button>
               <Button onClick={()=>void afterDraft(()=>setRecordManagement(active))}>管理</Button>
+              <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此模板</Button>
             </>}
             <Button icon={Clipboard} onClick={() => setPreviewing(true)}>预览和复制提示词</Button>
-            <Button icon={Upload} onClick={()=>void openExchange("import",active)}>导入数据包</Button>
-            <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此模板</Button>
           </div>
           {field(active,"description")&&<p className="quiet-note">{field(active,"description")}</p>}
           {promptVariables(active).length>0&&<details className="task-sections"><summary>模板变量</summary>
@@ -312,6 +315,8 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
       onClose={()=>setRecordManagement(null)} onChanged={()=>refreshManagedRecord(recordManagement)}/>}
     {exchange?.mode==="import"&&<ImportDialog token={token} tree={tree} context={exchange.item}
       onClose={()=>setExchange(null)} onChanged={onChanged} onOpen={onOpenItem}/>}
+    {importingPrompts && <ImportDialog token={token} tree={tree} promptsOnly
+      onClose={() => setImportingPrompts(false)} onChanged={onChanged} onOpen={onOpenItem}/>}
     {exchange?.mode==="export"&&<ExportDialog token={token} workspaceId={workspaceId} tree={tree}
       item={{id:exchange.item.id,name:label(exchange.item),kind:exchange.item.kind,scopeId:exchange.item.scope_id}}
       onClose={()=>setExchange(null)}/>}

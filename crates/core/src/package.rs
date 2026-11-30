@@ -135,8 +135,8 @@ pub(crate) struct ExchangeRecord {
     pub(crate) expect_body_hash: BodyBaseline,
     pub(crate) body: Option<String>,
     pub(crate) fields: Fields,
-    #[serde(default, rename = "provenance")]
-    _provenance: Option<Value>,
+    #[serde(default)]
+    pub(crate) provenance: Option<Value>,
 }
 
 impl ExchangeRecord {
@@ -199,7 +199,7 @@ impl Package {
                 expect_body_hash: BodyBaseline::default(),
                 body: None,
                 fields,
-                _provenance: None,
+                provenance: None,
             })
             .collect();
         let manifest = ExchangeManifest {
@@ -503,14 +503,26 @@ impl Package {
         {
             return None;
         }
-        let topics: Vec<_> = self
-            .records
-            .iter()
-            .filter(|row| row.kind == "topic")
-            .collect();
-        let by_key: HashSet<_> = topics.iter().map(|row| row.record_key.as_str()).collect();
-        let by_id: BTreeMap<_, _> = topics
-            .iter()
+        self.exact_roots(self.records.iter().filter(|row| row.kind == "topic"))
+    }
+
+    pub(crate) fn supports_prompt_import(&self) -> bool {
+        matches!(
+            self.manifest.package_type,
+            PackageType::Selection | PackageType::WorkspaceExchange
+        ) && self.manifest.source.task_id.is_none()
+            && self.records.iter().all(|row| {
+                row.kind == "prompt" && matches!(row.op, Operation::Create | Operation::Snapshot)
+            })
+            && self.exact_roots(self.records.iter()).is_some()
+    }
+
+    fn exact_roots<'a>(
+        &self,
+        records: impl Iterator<Item = &'a ExchangeRecord> + Clone,
+    ) -> Option<HashSet<&'a str>> {
+        let by_key: HashSet<_> = records.clone().map(|row| row.record_key.as_str()).collect();
+        let by_id: BTreeMap<_, _> = records
             .filter_map(|row| row.id.map(|id| (id, row.record_key.as_str())))
             .collect();
         let roots: HashSet<_> = self

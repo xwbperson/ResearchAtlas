@@ -13,6 +13,7 @@ type Source = { ticket: string; name: string };
 type WireRoot = { local: string } | { id: string };
 type PackageRecord = { key: string; id: string | null; kind: string; title: string | null; role: string | null; operation: string;
   parent?: WireRoot | null;
+  source_revision: number | null;
   current_evaluation_state: "clear" | "selected" | "omitted" };
 type PackageDetails = {
   manifest: { title: string; package_type: string; source: {kind: string; task_id?: string}; roots: WireRoot[]; source_workspace_id: string | null };
@@ -20,6 +21,7 @@ type PackageDetails = {
   records: PackageRecord[];
   only_create: boolean;
   supports_topic_import: boolean;
+  supports_prompt_import: boolean;
   total_bytes: number;
 };
 type Preview = { plan: string; report: ImportReport; entries:number;bytes:number;package_id:string;workspace_revision:number };
@@ -67,8 +69,9 @@ function selectablePaths(records: PackageRecord[]) {
   });
 }
 
-export function ImportDialog({token, tree, expectedTaskId, context, unclassifiedContext = false, onClose, onChanged, onOpen}: {
+export function ImportDialog({token, tree, expectedTaskId, context, unclassifiedContext = false, promptsOnly = false, onClose, onChanged, onOpen}: {
   token: string; tree: TreeEntry[]; expectedTaskId?: string; context?: Item; unclassifiedContext?: boolean;
+  promptsOnly?: boolean;
   onClose: () => void; onChanged: () => void;
   onOpen?: (item:Item, revealArchived?:boolean)=>void;
 }) {
@@ -252,6 +255,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       if (topicTarget && !result.supports_topic_import) {
         setFailure("此入口接收以具体选题为根的新增包。请用右上角「导入」处理目录、方向或快照。"); return;
       }
+      if (promptsOnly && !result.supports_prompt_import) {
+        setFailure("请选择仅含提示词模板的新增包或快照包。"); return;
+      }
       if (unclassifiedEntry && !result.only_create) {
         setFailure("未分类入口只接收纯新增的分类、方向或选题；更新、快照请从右上角「导入」处理。"); return;
       }
@@ -297,6 +303,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             ? snapshotRevision : null,
           intent: portable ? "portable-create" : null,
           topics_only: Boolean(topicTarget),
+          prompts_only: promptsOnly,
           target_parent_id: topicTarget?.id ?? (returning || mountAtRoot || mountUnclassified || externalRoots.length > 0 ? null : parent || null),
           unclassified_kind: !returning && mountUnclassified ? (topicScope ? "topic" : "category") : null,
           mount_at_root: !returning && mountAtRoot,
@@ -505,8 +512,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
 
   const shown = summary?.data.report ?? ready?.plan.report;
   const allowedParent = !topicTarget && parentRole !== null && !returning;
-  return <Modal title={topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
-    {topicTarget ? <p className="quiet-note path-hint">目标方向 · {paths.get(topicTarget.id) ?? label(topicTarget)}</p>
+  return <Modal title={promptsOnly ? "导入提示词模板" : topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
+    {promptsOnly ? <p className="quiet-note">支持提示词库导出的模板包。遇到相同模板 ID 时保留本地版本。</p>
+      : topicTarget ? <p className="quiet-note path-hint">目标方向 · {paths.get(topicTarget.id) ?? label(topicTarget)}</p>
       : unclassifiedContext && !details ? <p className="quiet-note">默认位置 · 未分类</p>
       : context?.kind === "topic" ? <p className="quiet-note">当前选题 · {paths.get(context.id) ?? label(context)}。新增选题默认挂到其主方向，更新目标按包内记录匹配。</p>
       : context && !details && <p className="quiet-note">{context.kind === "category" ? "默认上级分类" : "当前板块"} · {label(context)}</p>}
@@ -601,7 +609,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             <Button disabled={scopePage === scopeLastPage} onClick={()=>setScopePage(page=>page+1)}>下一页</Button>
           </div>}
         </details>}
-        {sourceSnapshot && !returning && <>
+        {sourceSnapshot && !returning && !promptsOnly && <>
           <label className="check-field"><input type="checkbox" checked={adoptTemplate} onChange={event => {
             setAdoptTemplate(event.target.checked); setReady(null);
           }}/> 采用来源内容模板</label>
@@ -661,7 +669,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             if(choice)setRename(current=>{const next={...current};delete next[key];return next;});
             setReady(null);
           }}/>}
-        <details><summary>排除指定记录{skip.length ? `（${skip.length}）` : ""}</summary>
+        <details open={promptsOnly || undefined}><summary>{promptsOnly ? "模板清单" : "排除指定记录"}{skip.length ? `（已排除 ${skip.length} 项）` : ""}</summary>
           <label>查找记录<input type="search" value={skipQuery} onChange={event => {
             setSkipQuery(event.target.value);setSkipPage(0);
           }}/></label>
@@ -673,7 +681,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             <label key={record.key} className="check-field"><input type="checkbox" checked={skipped.has(record.key)}
               onChange={event => {setSkip(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
                 clearSnapshotReview();setReferenceChoices({});setReferenceConflicts([]);}}/>
-              {record.title || record.key} · {record.kind}{record.title?` · ${record.key}`:""}</label>)}</div>
+              {record.title || record.key}
+              {promptsOnly
+                ? record.source_revision !== null && ` · 来源修订 ${record.source_revision}`
+                : ` · ${record.kind}${record.title ? ` · ${record.key}` : ""}`}</label>)}</div>
           {!skipMatches.length&&<p className="muted">没有匹配的记录</p>}
           <Pagination page={skipIndex} pages={skipPages} label="排除记录分页" onChange={setSkipPage}/>
         </details>
