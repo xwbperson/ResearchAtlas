@@ -303,6 +303,17 @@ pub(crate) fn supply_defaults(kind: Kind, fields: &mut Fields) {
 }
 
 pub(crate) fn ensure_structure(connection: &Connection, record: &mut Record) -> Result<()> {
+    validate_structure(connection, record, false)
+}
+
+pub(crate) fn ensure_restored_structure(
+    connection: &Connection,
+    record: &mut Record,
+) -> Result<()> {
+    validate_structure(connection, record, true)
+}
+
+fn validate_structure(connection: &Connection, record: &mut Record, restoring: bool) -> Result<()> {
     let fields = &mut record.fields;
     if let Some(title) = fields.get_mut("title") {
         if let Some(value) = title.as_str() {
@@ -381,7 +392,7 @@ pub(crate) fn ensure_structure(connection: &Connection, record: &mut Record) -> 
                 ensure_no_cycle(connection, record.id, folder)?;
             }
         }
-        Kind::Relation => ensure_relation(connection, fields)?,
+        Kind::Relation => ensure_relation(connection, fields, restoring)?,
         Kind::ReferenceEvidence => {
             required_string(fields, "purpose")?;
             let link = active_kind(
@@ -482,7 +493,7 @@ pub(crate) fn supports_attachments(kind: Kind) -> bool {
     )
 }
 
-fn ensure_relation(connection: &Connection, fields: &mut Fields) -> Result<()> {
+fn ensure_relation(connection: &Connection, fields: &mut Fields, restoring: bool) -> Result<()> {
     let relation = required_string(fields, "relation_type")?.to_owned();
     let from = require_endpoint(
         connection,
@@ -491,9 +502,18 @@ fn ensure_relation(connection: &Connection, fields: &mut Fields) -> Result<()> {
         "from_type",
         supports_attachments,
     )?;
-    let to = require_endpoint(connection, fields, "to_id", "to_type", |kind| {
-        supports_attachments(kind) || kind == Kind::Attachment
-    })?;
+    // A recovered link can remain hidden until its independently deleted target is restored.
+    let target_id = required_id(fields, "to_id")?;
+    let target_kind: Kind = serde_json::from_value(json!(required_string(fields, "to_type")?))
+        .map_err(|_| invalid_field("to_type", "对象类型无效"))?;
+    if !supports_attachments(target_kind) && target_kind != Kind::Attachment {
+        return Err(invalid_parent("目标对象类型不适用于这个操作"));
+    }
+    let to =
+        record_by_id(connection, target_id)?.ok_or_else(|| invalid_parent("目标对象不存在"))?;
+    if to.kind != target_kind || (!restoring && to.deleted_at.is_some()) {
+        return Err(invalid_parent("目标对象类型不符或已删除"));
+    }
     let valid = match relation.as_str() {
         "reference_link" => {
             to.kind == Kind::Reference

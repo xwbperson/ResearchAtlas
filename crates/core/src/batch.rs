@@ -1,5 +1,6 @@
 use crate::domain::{
-    ensure_structure, is_content_owner, supply_defaults, valid_hash, validate_fields,
+    ensure_restored_structure, ensure_structure, is_content_owner, supply_defaults, valid_hash,
+    validate_fields,
 };
 use crate::journal::{Bytes, FileChanges, conflict, current_hash, digest};
 use crate::records::{
@@ -733,7 +734,7 @@ impl<'a> Editor<'a> {
         }
         record.deleted_at = None;
         record.delete_batch_id = None;
-        ensure_structure(self.db, &mut record)?;
+        ensure_restored_structure(self.db, &mut record)?;
         let record = self.save(record, false)?;
         self.touch_owner(&record)?;
         Ok(record)

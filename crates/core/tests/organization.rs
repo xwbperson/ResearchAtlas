@@ -589,6 +589,8 @@ fn a_deleted_topic_can_restore_to_unclassified_with_its_body_and_references() {
     ]})).unwrap();
     let original_body = ws.record(section.id).unwrap().body_path.unwrap();
     soft_delete(&ws, topic);
+    assert!(ws.record(paper).unwrap().deleted_at.is_none());
+    soft_delete(&ws, paper);
     soft_delete(&ws, direction);
     let deleted = ws.record(topic).unwrap();
     let request = json!({"id":topic,"expect_revision":deleted.revision,"descendants":true});
@@ -621,7 +623,8 @@ fn a_deleted_topic_can_restore_to_unclassified_with_its_body_and_references() {
         "未分类"
     );
     assert!(ws.record(direction).unwrap().deleted_at.is_some());
-    assert!(ws.record(paper).unwrap().deleted_at.is_none());
+    let deleted_paper = ws.record(paper).unwrap();
+    assert!(deleted_paper.deleted_at.is_some());
     assert!(ws.record(link).unwrap().deleted_at.is_none());
     assert_eq!(
         ws.record(section.id).unwrap().body_path.as_deref(),
@@ -632,6 +635,18 @@ fn a_deleted_topic_can_restore_to_unclassified_with_its_body_and_references() {
         body
     );
     assert!(!trash_body.exists());
+    assert!(ws.doctor().unwrap().healthy);
+    let materials = || dispatch(&ws, "relation materials", json!({"owner_id":topic})).unwrap();
+    assert_eq!(materials()["items"], json!([]));
+    dispatch(
+        &ws,
+        "reference restore",
+        json!({"id":paper,"expect_revision":deleted_paper.revision,"descendants":true}),
+    )
+    .unwrap();
+    let visible = materials();
+    assert_eq!(visible["items"].as_array().unwrap().len(), 1);
+    assert_eq!(visible["items"][0]["link"]["id"], json!(link));
     assert!(ws.doctor().unwrap().healthy);
 }
 
