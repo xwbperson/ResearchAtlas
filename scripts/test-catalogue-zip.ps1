@@ -62,6 +62,11 @@ function Invoke-CatalogueScenario($SourceRecords, [hashtable]$Options, [string]$
     $preview = Invoke-ResearchCli @('import', 'preview') $Options
     $previewSeconds = $timer.Elapsed.TotalSeconds
     $previewIds = Assert-Mappings $preview.data.report.records $SourceRecords 'create'
+    $expectedRootCount = @($SourceRecords.Values | Where-Object { !$_.fields.parent }).Count
+    if ($preview.data.report.root_count -ne $expectedRootCount -or
+        $preview.data.package_fingerprint -cne $Options.expected_package_fingerprint) {
+        throw '预览中的根节点数或数据包指纹与已检查的范围不一致。'
+    }
     if ($preview.workspace_revision -ne $original.workspace_revision -or
         (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash -ne $baseline) {
         throw '预览改变了目标工作区修订或数据库内容。'
@@ -73,6 +78,11 @@ function Invoke-CatalogueScenario($SourceRecords, [hashtable]$Options, [string]$
     $result = (Invoke-ResearchCli @('import', 'apply') $applyOptions).data
     $applySeconds = $timer.Elapsed.TotalSeconds
     if (!$result.changed) { throw '导入未提交新增目录。' }
+    if ($result.data.package_id -ne $preview.data.package_id -or
+        $result.data.report.root_count -ne $expectedRootCount -or
+        $result.workspace_revision -ne ($original.workspace_revision + 1)) {
+        throw '提交结果的包身份、根节点数或工作区修订不符合预览。'
+    }
     $ids = Assert-Mappings $result.data.report.records $SourceRecords 'create'
     $tree = (Invoke-ResearchCli @('category', 'tree')).data
     $expectedNodes = $original.category_count + $SourceRecords.Count

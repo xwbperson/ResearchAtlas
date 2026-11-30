@@ -17,6 +17,8 @@ cargo test --offline --locked --workspace
 .\scripts\test-windows-install.ps1
 ```
 
+最终安装验收可加上 `-CataloguePackage '<用户提供的 ZIP 路径>'`。脚本将用本次安装的 CLI 在独立工作区验证实际目录包，报告中的 `CatalogueImport` 包含其源文件 SHA-256、全量与选区导入结果。`InstalledCliSha256` 记录执行验收的 CLI 散列。未传入 ZIP 时，`CatalogueImport` 为 `null`。
+
 构建工具为 Rust/Cargo 1.99.1、x64 MSVC 和 Node.js 22.16.0。Rust 常规测试 82 项、前端测试 6 项通过，前端类型检查和 Vite 生产构建通过。大工作区使用独立的压力夹具，常规测试中默认忽略。进入 `apps/desktop` 后可运行 `npm.cmd test` 复测筛选、预设和科研地图图片生成逻辑。
 
 验收时的安装包位于 `target/x86_64-pc-windows-msvc/release/bundle/nsis/ResearchAtlas_0.1.0_x64-setup.exe`，大小 306,415,286 字节（292.22 MiB）。SHA-256 为 `0175247AC27073044B7639AF04DB1394854F43121E3237FC4B2A971B3BD4653D`。该包通过 Windows 安装回归，覆盖导入及历史查询、增量更新底稿预览、标准包的历史清单及接口规范、中文搜索和归档分支筛选、首页活动、方向及选题概览、6 分评分恢复、评分归一和历史排名、分类树批量移动、回收站异地恢复、附件批量另存、文件夹回收时将附件移到上级、方向和直属选题共享附件汇总、共享附件资料更新及受管路径校验、科研资源属性与专属附件目录、附件引用清单及回收恢复、无引用附件空间清理、附件新版本及撤销、Markdown 单文件及两种多文件导出、HTML 报告、BibTeX/RIS 文献往返、WebView2 启动及卸载后工作区散列检查。启动测试为 WebView2 配置了不可达代理。后续源代码修改和当前调试版不包含在这次安装包验收中。

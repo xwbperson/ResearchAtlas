@@ -1,5 +1,8 @@
 #Requires -Version 7.0
-param([string]$Installer)
+param(
+    [string]$Installer,
+    [string]$CataloguePackage
+)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -8,6 +11,9 @@ if (-not $Installer) {
     $Installer = Join-Path $project 'target\x86_64-pc-windows-msvc\release\bundle\nsis\ResearchAtlas_0.1.0_x64-setup.exe'
 }
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
+if ($CataloguePackage) { $CataloguePackage = (Resolve-Path -LiteralPath $CataloguePackage).Path }
+$installerBytes = (Get-Item -LiteralPath $Installer).Length
+$installerSha256 = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash
 $uninstallKeys = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
 $existing = $uninstallKeys | Where-Object { Test-Path -LiteralPath $_ } |
@@ -27,6 +33,7 @@ $postUninstallCli = Join-Path $root 'research-cli.exe'
 $applicationProfile = Join-Path $root 'application-test-profile'
 $uninstaller = Join-Path $application 'uninstall.exe'
 $desktopProcess = $null
+$catalogueResult = $null
 
 function Invoke-ResearchCli([string[]]$Command, [object]$InputData, [string]$ExpectedError) {
     if ($null -eq $InputData) {
@@ -62,7 +69,11 @@ try {
     if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($gui)).Contains('RESEARCHATLAS_APP_CONFIG_DIR')) {
         throw '此安装包不支持隔离应用配置。请从当前源码构建后重新验收。'
     }
+    $installedCliSha256 = (Get-FileHash -LiteralPath $cli -Algorithm SHA256).Hash
     Copy-Item -LiteralPath $cli -Destination $postUninstallCli
+    if ((Get-FileHash -LiteralPath $postUninstallCli -Algorithm SHA256).Hash -ne $installedCliSha256) {
+        throw '卸载后用于复核工作区的 CLI 副本与安装版不同。'
+    }
     $created = Invoke-ResearchCli @('workspace','create','--name','Windows 安装验收')
     $lockPath = Join-Path $workspace '.workspace\locks\write.lock'
     $lock = [IO.File]::Open($lockPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
@@ -448,6 +459,16 @@ try {
         throw '安装版科研概览的资料统计或板块摘要错误。'
     }
 
+    if ($CataloguePackage) {
+        $catalogueJson = & (Join-Path $PSScriptRoot 'test-catalogue-zip.ps1') -Package $CataloguePackage `
+            -Cli $cli -ExpectedRoots 7 -ExpectedBranches 374 -ExpectedDirections 2327
+        $catalogueResult = ConvertFrom-Json -InputObject ($catalogueJson -join "`n")
+        if ($catalogueResult.result -cne 'passed' -or $catalogueResult.nodes_created -ne 2701 -or
+            $catalogueResult.topics -ne 0 -or $catalogueResult.sections -ne 0 -or $catalogueResult.content_files -ne 0) {
+            throw '真实目录 ZIP 的导入结果不符合验收要求。'
+        }
+    }
+
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:9 --disable-quic'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview-test-profile'
     $null = New-Item -ItemType Directory -Path $applicationProfile
@@ -472,7 +493,8 @@ try {
     }
     if (!$webview) { throw '未检测到安装版桌面程序的 WebView2。' }
     if (!$webview.CommandLine.Contains('--proxy-server=http://127.0.0.1:9')) { throw '测试 WebView2 未使用指定代理。' }
-    if (!$opened -or ($opened.path -replace '^\\\\\?\\', '') -ine $workspace) {
+    if (!$opened -or ($opened.path -replace '^\\\\\?\\', '') -ine $workspace -or
+        $opened.workspace_id -ne $created.workspace_id) {
         throw '桌面启动后登记的工作区与测试工作区不一致。'
     }
     if (Test-Path -LiteralPath $recentWorkspaces) { throw '自动打开工作区后重新添加了最近工作区记录。' }
@@ -501,12 +523,17 @@ if ((Get-FileHash -LiteralPath (Join-Path $workspace 'workspace.json')).Hash -ne
     (Get-FileHash -LiteralPath (Join-Path $workspace 'data\workspace.sqlite')).Hash -ne $dbBefore) {
     throw '卸载前后的工作区清单或 SQLite 散列发生变化。'
 }
+if ((Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash -ne $installerSha256) {
+    throw '安装包在验收期间发生变化。'
+}
 $cli = $postUninstallCli
 $reopened = Invoke-ResearchCli @('workspace','info')
 if ($reopened.workspace_id -ne $created.workspace_id) { throw '卸载后无法读取原工作区身份。' }
 [pscustomobject]@{
-    InstallerBytes = (Get-Item -LiteralPath $Installer).Length
-    InstallerSha256 = (Get-FileHash -LiteralPath $Installer).Hash
+    InstallerBytes = $installerBytes
+    InstallerSha256 = $installerSha256
+    InstalledCliSha256 = $installedCliSha256
+    CatalogueImport = $catalogueResult
     Workspace = $workspace
     WorkspaceId = $created.workspace_id
     VerifiedScore = $evaluation.data.score
@@ -535,4 +562,4 @@ if ($reopened.workspace_id -ne $created.workspace_id) { throw '卸载后无法�
     StartupPreservedRecentList = $true
     CrossProcessLockVerified = $true
     UninstallPreservedWorkspace = $true
-} | ConvertTo-Json -Compress
+} | ConvertTo-Json -Depth 6 -Compress
