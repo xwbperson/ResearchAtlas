@@ -407,11 +407,11 @@ impl Workspace {
             &serde_json::json!({"rebuild_index": true}),
             |db, files| {
                 db.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS search_index (
+                    "DROP TABLE IF EXISTS search_index;
+                 CREATE TABLE search_index (
                      record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id) ON DELETE CASCADE,
                      metadata TEXT NOT NULL, body TEXT NOT NULL, body_normalized TEXT NOT NULL
                  ) STRICT;
-                 DELETE FROM search_index;
                  DELETE FROM reference_identifiers;",
                 )?;
                 let mut cursor = None;
@@ -429,15 +429,8 @@ impl Workspace {
                     )?;
                     for record in page.items {
                         index_reference_identifiers(db, &record)?;
-                        if let Err(error) = index_record(db, self, files, &record, true) {
-                            if !matches!(
-                                error.code,
-                                "UNSAFE_PATH" | "IO_ERROR" | "PERMISSION_DENIED"
-                            ) {
-                                return Err(error);
-                            }
+                        if !index_record(db, self, files, &record, true)? {
                             unavailable.push(record.id);
-                            index_record(db, self, files, &record, false)?;
                         }
                         indexed += 1;
                     }
@@ -513,19 +506,52 @@ pub(crate) fn path_titles_with_archive(
     Ok((titles, archived))
 }
 
+pub(crate) fn search_index_available(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='search_index')
+         AND (SELECT count(*) FROM pragma_table_info('search_index', 'main')
+              WHERE (name='record_id' AND pk=1) OR name IN ('metadata','body','body_normalized'))=4",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn require_search_index(db: &Connection) -> Result<()> {
+    if !search_index_available(db)? {
+        return Err(Error::new(
+            "INDEX_UNAVAILABLE",
+            "搜索索引待更新，请在设置的备份与诊断中重建",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn search_index_needs_rebuild(db: &Connection) -> Result<bool> {
+    if !search_index_available(db)? {
+        return Ok(true);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM records r WHERE r.deleted_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM search_index i WHERE i.record_id=r.id))",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// Returns whether the record has no body or its registered body was indexed.
 pub(crate) fn index_record(
     db: &Connection,
     workspace: &Workspace,
     files: &FileChanges,
     record: &Record,
     refresh_body: bool,
-) -> Result<()> {
+) -> Result<bool> {
     if record.deleted_at.is_some() {
         db.execute(
             "DELETE FROM search_index WHERE record_id = ?1",
             [record.id.to_string()],
         )?;
-        return Ok(());
+        return Ok(true);
     }
     let metadata = [
         "title",
@@ -559,24 +585,36 @@ pub(crate) fn index_record(
     .collect::<Vec<_>>()
     .join("\n");
     if refresh_body {
-        let body = match &record.body_path {
-            Some(path) => files.markdown(workspace, path)?,
-            None => String::new(),
+        let body = match record.body_path.as_deref().zip(record.body_hash.as_deref()) {
+            Some((path, hash)) => match files.markdown(workspace, path) {
+                Ok(body) if crate::journal::digest(body.as_bytes()) == hash => Some(body),
+                Ok(_) => None,
+                Err(error)
+                    if matches!(error.code, "UNSAFE_PATH" | "IO_ERROR" | "PERMISSION_DENIED") =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+            },
+            None => Some(String::new()),
         };
+        let indexed = body.is_some();
+        let body = body.as_deref().unwrap_or("");
         db.execute(
             "INSERT INTO search_index (record_id, metadata, body, body_normalized) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(record_id) DO UPDATE SET metadata=excluded.metadata, body=excluded.body,
                 body_normalized=excluded.body_normalized",
-            params![record.id.to_string(), normalize(&metadata), body, normalize(&body)],
+            params![record.id.to_string(), normalize(&metadata), body, normalize(body)],
         )?;
+        Ok(indexed)
     } else {
         db.execute(
             "INSERT INTO search_index (record_id, metadata, body, body_normalized) VALUES (?1, ?2, '', '')
              ON CONFLICT(record_id) DO UPDATE SET metadata=excluded.metadata",
             params![record.id.to_string(), normalize(&metadata)],
         )?;
+        Ok(true)
     }
-    Ok(())
 }
 
 fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
@@ -596,6 +634,7 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
         });
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 500) as usize;
+    require_search_index(db)?;
     let mut statement = db.prepare(
         "WITH RECURSIVE scope_ids(id) AS (
              SELECT id FROM records WHERE id = ?3 AND deleted_at IS NULL
@@ -618,13 +657,7 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
              AND (instr(search_index.metadata, ?5) > 0 OR instr(search_index.body_normalized, ?5) > 0
                   OR (record.kind='reference' AND instr(CAST(json_extract(record.fields,'$.year') AS TEXT),?5)>0))
          ORDER BY record.id LIMIT ?6",
-    ).map_err(|error| {
-        if error.to_string().contains("no such table: search_index") {
-            Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引")
-        } else {
-            error.into()
-        }
-    })?;
+    )?;
     let matches = statement
         .query_map(
             params![

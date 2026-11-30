@@ -745,6 +745,7 @@ impl<'a> Editor<'a> {
         )?;
         let total = self.before.len();
         let mut changes = Vec::with_capacity(total);
+        let maintain_index = total > 0 && crate::queries::search_index_available(self.db)?;
         for (processed, (id, before)) in self.before.into_iter().enumerate() {
             observe(processed, total)?;
             let after = require_record(self.db, id)?;
@@ -777,13 +778,18 @@ impl<'a> Editor<'a> {
                     saved_body,
                 ],
             )?;
-            crate::queries::index_record(
-                self.db,
-                self.workspace,
-                self.files,
-                &after,
-                before.as_ref().map(|record| &record.body_hash) != Some(&after.body_hash),
-            )?;
+            if maintain_index {
+                let refresh_body = before.as_ref().is_none_or(|record| {
+                    record.body_hash != after.body_hash || record.deleted_at.is_some()
+                });
+                crate::queries::index_record(
+                    self.db,
+                    self.workspace,
+                    self.files,
+                    &after,
+                    refresh_body,
+                )?;
+            }
             changes.push(json!({
                 "id": id, "kind": after.kind, "title": after.title(),
                 "previous_revision": before.as_ref().map(|record| record.revision),

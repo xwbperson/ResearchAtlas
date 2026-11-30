@@ -1357,17 +1357,36 @@ fn a_moved_workspace_recovers_its_deep_tree_files_relations_and_search_index() {
 
     rusqlite::Connection::open(moved.root().join("data/workspace.sqlite"))
         .unwrap()
-        .execute_batch("DROP TABLE search_index;")
+        .execute_batch(
+            "DROP TABLE search_index; CREATE TABLE search_index (record_id TEXT PRIMARY KEY);",
+        )
         .unwrap();
-    assert!(
+    assert_eq!(
         moved
             .search(SearchQuery {
                 query: "青石".into(),
                 ..Default::default()
             })
-            .is_err()
+            .unwrap_err()
+            .code,
+        "INDEX_UNAVAILABLE"
     );
+    let report = moved.doctor().unwrap();
+    assert!(report.healthy);
+    assert_eq!(report.search_index_needs_rebuild, Some(true));
+    let revision = moved.record(section.id).unwrap().revision;
+    moved.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":section.id,"expect_revision":revision,"fields":{"title":"待索引的板块名称"}}
+    ]})).unwrap();
+    let before_rebuild = moved.record(section.id).unwrap();
+    assert_eq!(before_rebuild.revision, revision + 1);
+    assert_eq!(before_rebuild.title(), "待索引的板块名称");
     moved.rebuild_index().unwrap();
+    assert_eq!(
+        moved.doctor().unwrap().search_index_needs_rebuild,
+        Some(false)
+    );
+    assert_eq!(moved.record(section.id).unwrap(), before_rebuild);
     let hits = moved
         .search(SearchQuery {
             query: "青石".into(),
@@ -1376,6 +1395,29 @@ fn a_moved_workspace_recovers_its_deep_tree_files_relations_and_search_index() {
         .unwrap();
     assert!(hits.items.iter().any(|hit| hit.record.id == section.id));
     assert_eq!(moved.record(section.id).unwrap().body_hash, body_hash);
+    moved.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"delete","id":section.id,"expect_revision":before_rebuild.revision,"confirmed":true}
+    ]})).unwrap();
+    let deleted = moved.record(section.id).unwrap();
+    moved
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"restore","id":section.id,"expect_revision":deleted.revision}
+            ]}),
+        )
+        .unwrap();
+    assert!(
+        moved
+            .search(SearchQuery {
+                query: "青石".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .iter()
+            .any(|hit| hit.record.id == section.id)
+    );
     let outgoing = temporary.path().join("深层分支.zip");
     moved
         .export_data(research_core::ExportRequest {

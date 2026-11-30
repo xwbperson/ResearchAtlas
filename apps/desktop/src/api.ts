@@ -100,6 +100,7 @@ export interface DoctorReport {
   pending_assets: number;
   registered_bodies: number;
   active_journals: string[];
+  search_index_needs_rebuild?: boolean | null;
   issues: {code: string; record_id: string | null; path: string | null; message: string; details: Record<string, unknown> | null}[];
 }
 export interface RepairPlan {
@@ -133,6 +134,11 @@ export const DEFAULT_PACKAGE_LIMITS: PackageLimits = { entries: 250000, single_b
 
 export function request<T>(token: string, command: string, payload: Record<string, unknown> = {}): Promise<T> {
   return invoke<T>("research_request", { token, command, payload });
+}
+
+export async function rebuildSearchIndex(token: string) {
+  const {data} = await request<{data: {indexed: number; unavailable_bodies: string[]}}>(token, "workspace rebuild-index");
+  return data;
 }
 export interface ImportProgressEvent {
   token: string; job: string; mode: "inspect" | "preview" | "apply";

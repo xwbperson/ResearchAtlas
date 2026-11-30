@@ -92,12 +92,18 @@ impl Workspace {
                 }
             }
             let revision: i64 = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
+            let title_candidates = if crate::queries::search_index_available(db)? {
+                "SELECT record_id FROM search_index WHERE ?2<>'' AND instr(metadata,?2)>0"
+            } else {
+                "SELECT id FROM records WHERE kind='reference' AND deleted_at IS NULL AND ?2<>''
+                    AND (?4 IS NULL OR id>?4) AND (?5 IS NULL OR id<>?5)"
+            };
             // The metadata index folds case and stores the original URL, so it cannot reliably
             // prefilter parsed URLs with equivalent hosts, ports or Unicode representations.
             let mut statement = db.prepare(&format!(
                 "WITH possible(id) AS (
                     SELECT record_id FROM reference_identifiers WHERE identifier IN (SELECT value FROM json_each(?1))
-                    UNION SELECT record_id FROM search_index WHERE ?2<>'' AND instr(metadata,?2)>0
+                    UNION {title_candidates}
                     UNION SELECT record_id FROM reference_identifiers WHERE {LEGACY_DOI_INDEX_CONDITION}
                         AND EXISTS (SELECT 1 FROM json_each(?6) WHERE instr(identifier,value)>0
                             OR instr(identifier,'%')>0 OR instr(identifier,'#')>0)
@@ -112,10 +118,7 @@ impl Workspace {
                  WHERE ref.kind='reference' AND ref.deleted_at IS NULL AND (?4 IS NULL OR ref.id>?4)
                    AND (?5 IS NULL OR ref.id<>?5)
                  ORDER BY ref.id"
-            )).map_err(|error| match error.to_string().contains("no such table: search_index") {
-                true => Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引"),
-                false => error.into(),
-            })?;
+            ))?;
             let rows = statement.query_map(params![serde_json::to_string(&lookup)?,search_title,url.is_some(),
                 query.cursor.map(|id|id.to_string()),query.exclude_id.map(|id|id.to_string()),
                 serde_json::to_string(&doi_values)?,serde_json::to_string(&doi_registrants)?],
@@ -159,6 +162,7 @@ impl Workspace {
             let search_index = if text.is_empty() {
                 ""
             } else {
+                crate::queries::require_search_index(db)?;
                 "LEFT JOIN search_index AS idx ON idx.record_id=ref.id"
             };
             let search_predicate = if text.is_empty() {
@@ -184,10 +188,7 @@ impl Workspace {
                          AND json_extract(link.fields,'$.relation_type')='reference_link'
                          AND json_extract(link.fields,'$.to_id')=ref.id))
                  ORDER BY ref.id LIMIT ?9"
-            )).map_err(|error| match error.to_string().contains("no such table: search_index") {
-                true => Error::new("INDEX_UNAVAILABLE", "搜索索引缺失，请重建索引"),
-                false => error.into(),
-            })?;
+            ))?;
             let ids = statement.query_map(
                 params![query.cursor.map(|id|id.to_string()), query.include_archived, query.reference_type,
                     query.year, query.reading_status, query.verification_status, text, query.owner_id.map(|id|id.to_string()),

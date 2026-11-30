@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
-import { errorText, itemType, label, request, type List, type RecordKind, type SearchHit, type TreeEntry } from "./api";
+import { errorCode, errorText, itemType, label, rebuildSearchIndex, request, type List, type RecordKind, type SearchHit, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { ancestorIds } from "./TreeOperations";
 
@@ -22,10 +22,11 @@ interface SearchState {
   cursor:string|null;
   loading:boolean;
   error:string;
+  indexUnavailable?:boolean;
 }
 
-export function GlobalSearch({token, epoch, tree, onClose, onSelect}: {
-  token:string; epoch:number; tree:TreeEntry[]; onClose:()=>void; onSelect:(hit:SearchHit)=>void;
+export function GlobalSearch({token, epoch, tree, onClose, onSelect, onChanged}: {
+  token:string; epoch:number; tree:TreeEntry[]; onClose:()=>void; onSelect:(hit:SearchHit)=>void; onChanged:()=>void;
 }) {
   const [query,setQuery] = useState("");
   const [type,setType] = useState("all");
@@ -33,6 +34,9 @@ export function GlobalSearch({token, epoch, tree, onClose, onSelect}: {
   const [archived,setArchived] = useState(false);
   const [retry,setRetry] = useState(0);
   const [state,setState] = useState<SearchState|null>(null);
+  const [rebuilding,setRebuilding] = useState(false);
+  const [repairError,setRepairError] = useState("");
+  const [notice,setNotice] = useState("");
   const generation=useRef(0);
   const term=query.trim();
   const {kind,role}=types.find(row=>row.id===type)??{};
@@ -58,7 +62,8 @@ export function GlobalSearch({token, epoch, tree, onClose, onSelect}: {
         .then(page=>{
           if(generation.current===active)setState({key,items:page.items,cursor:page.next_cursor,error:"",loading:false});
         }).catch(error=>{
-          if(generation.current===active)setState({key,items:[],cursor:null,error:errorText(error),loading:false});
+          if(generation.current===active)setState({key,items:[],cursor:null,error:errorText(error),loading:false,
+            indexUnavailable:errorCode(error)==="INDEX_UNAVAILABLE"});
         });
     },180);
     return ()=>{generation.current++;window.clearTimeout(timer);};
@@ -67,13 +72,32 @@ export function GlobalSearch({token, epoch, tree, onClose, onSelect}: {
   async function more() {
     if(!view?.cursor||view.loading)return;
     const active=generation.current;
-    setState({...view,error:"",loading:true});
+    setState({...view,error:"",indexUnavailable:false,loading:true});
     try {
       const page=await request<List<SearchHit>>(token,"search query",{query:term,kind,role,scope_id:scope||null,
         include_archived:archived,limit:50,cursor:view.cursor});
       if(generation.current===active)setState({...view,items:[...view.items,...page.items],cursor:page.next_cursor,error:"",loading:false});
     } catch(error) {
-      if(generation.current===active)setState({...view,error:errorText(error),loading:false});
+      if(generation.current===active)setState({...view,error:errorText(error),loading:false,
+        indexUnavailable:errorCode(error)==="INDEX_UNAVAILABLE"});
+    }
+  }
+
+  async function rebuild() {
+    if (rebuilding) return;
+    setRebuilding(true);
+    setRepairError("");
+    setNotice("");
+    try {
+      const result = await rebuildSearchIndex(token);
+      setNotice(result.unavailable_bodies.length
+        ? `索引已重建，${result.unavailable_bodies.length} 份正文无法索引。请在设置中诊断工作区。`
+        : "搜索索引已重建。");
+      onChanged();
+    } catch(error) {
+      setRepairError(errorText(error));
+    } finally {
+      setRebuilding(false);
     }
   }
 
@@ -95,11 +119,16 @@ export function GlobalSearch({token, epoch, tree, onClose, onSelect}: {
       </select></label>
       <label className="check-field"><input type="checkbox" checked={archived} onChange={event=>setArchived(event.target.checked)}/>包含归档</label>
     </div>
-    <div className="search-results" aria-busy={Boolean(term&&(!view||view.loading))}>
-      {term&&!view && <p className="muted" role="status">正在搜索</p>}
+    {rebuilding&&<p className="muted" role="status">正在重建搜索索引</p>}
+    {!rebuilding&&notice&&<p className="muted" role="status">{notice}</p>}
+    {repairError&&<p className="form-error" role="alert">{repairError}</p>}
+    <div className="search-results" aria-busy={rebuilding || Boolean(term&&(!view||view.loading))}>
+      {term&&!view&&!rebuilding && <p className="muted" role="status">正在搜索</p>}
       {view?.error && <div>
-        <p className="form-error" role="alert">{view.error}</p>
-        {!view.cursor && <Button onClick={()=>setRetry(value=>value+1)}>重试搜索</Button>}
+        <p className="form-error" role="alert">{view.indexUnavailable?"搜索索引待更新。重建后会重新执行当前搜索。":view.error}</p>
+        {view.indexUnavailable
+          ? <Button disabled={rebuilding} onClick={()=>void rebuild()}>重建搜索索引</Button>
+          : !view.cursor && <Button onClick={()=>setRetry(value=>value+1)}>重试搜索</Button>}
       </div>}
       {view && !view.error && !view.items.length && <Empty icon={Search} title="未找到匹配记录"/>}
       {view?.items.map(hit=><button key={hit.record.id} type="button" className="recent-row" onClick={()=>onSelect(hit)}>
@@ -107,7 +136,7 @@ export function GlobalSearch({token, epoch, tree, onClose, onSelect}: {
           <small>{hit.path.join(" / ")}</small>{hit.excerpt&&<small>{hit.excerpt}</small>}</span>
       </button>)}
     </div>
-    {view?.cursor && <div className="modal-actions">
+    {view?.cursor && !view.indexUnavailable && <div className="modal-actions">
       <Button disabled={view.loading} onClick={()=>void more()}>{view.loading?"正在加载":view.error?"重试加载更多":"加载更多"}</Button>
     </div>}
   </Modal>;

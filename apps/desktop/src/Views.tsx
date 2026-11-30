@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Link2, Plus, RefreshCw, Search, Sparkles, Target, Trash2, Upload } from "lucide-react";
+import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Link2, Plus, Search, Sparkles, Target, Trash2, Upload } from "lucide-react";
 import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
@@ -695,8 +695,6 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
   onChanged: () => void; onError: (error: unknown) => void;
 }) {
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [rebuilding, setRebuilding] = useState(false);
-  const [status, setStatus] = useState("");
   const [details, setDetails] = useState<Template | null>(null);
   const [trash,setTrash]=useState(false);
   const [reclaim,setReclaim]=useState(false);
@@ -712,25 +710,14 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
     }).catch(error => { if (active) onError(error); });
     return () => { active = false; };
   }, [workspace.token, workspace.recovery_required, onError,templateEpoch]);
-  async function rebuild() {
-    setRebuilding(true);
-    try {
-      const result = await request<{ data: { indexed: number; unavailable_bodies: string[] } }>(workspace.token, "workspace rebuild-index");
-      setStatus("已索引 " + result.data.indexed.toLocaleString() + " 个对象"
-        + (result.data.unavailable_bodies.length ? "，部分正文不可读" : ""));
-      onChanged();
-    } catch (error) { onError(error); } finally { setRebuilding(false); }
-  }
   return <main className="general-page settings">
     <header className="page-header"><div><h1>设置</h1><p>工作区、模板与界面</p></div></header>
     <section className="surface settings-section">
       <div className="section-title"><h2><HardDrive size={18}/> 工作区</h2><Button icon={FolderOpen} onClick={onOpen}>切换工作区</Button></div>
       <dl className="metadata-grid"><div><dt>显示名称</dt><dd>{workspace.info.name}</dd></div><div><dt>数据版本</dt><dd>{workspace.info.schema_version}</dd></div>
         <div className="path-field"><dt>本地位置</dt><dd>{workspace.path.replace(/^\\\\\?\\/, "")}</dd></div></dl>
-      <Button icon={RefreshCw} onClick={() => void rebuild()} disabled={rebuilding || workspace.recovery_required}>{rebuilding ? "正在重建" : "重建搜索索引"}</Button>
       <Button disabled={workspace.recovery_required} onClick={()=>setTrash(true)}>打开回收站</Button>
       <Button disabled={workspace.recovery_required} onClick={()=>setReclaim(true)}>清理附件空间</Button>
-      {status && <span className="muted settings-result" role="status">{status}</span>}
     </section>
     <WorkspaceMaintenance workspace={workspace} onRestore={onRestore} onClone={onClone} onChanged={onChanged} />
     {!workspace.recovery_required && <ResearchPreferences token={workspace.token} onChanged={onChanged}/>}

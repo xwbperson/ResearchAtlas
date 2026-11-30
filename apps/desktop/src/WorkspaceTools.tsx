@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArchiveRestore, ClipboardCheck, Copy, Download, HardDrive, ScanLine } from "lucide-react";
-import { applyRepair, backupWorkspace, chooseRepair, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, exportResearch, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
+import { ArchiveRestore, ClipboardCheck, Copy, Download, HardDrive, RefreshCw, ScanLine } from "lucide-react";
+import { applyRepair, backupWorkspace, chooseRepair, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, exportResearch, rebuildSearchIndex, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { UpdateTargets } from "./UpdateTargets";
@@ -379,6 +379,19 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
   }
 
+  async function rebuild() {
+    if (busy) return;
+    setBusy("正在重建搜索索引"); setFailure(""); setNotice("");
+    try {
+      const result = await rebuildSearchIndex(token);
+      setReport(previous => previous && {...previous, search_index_needs_rebuild:false});
+      setNotice(`已重建 ${result.indexed.toLocaleString()} 个对象的索引`
+        + (result.unavailable_bodies.length ? `，${result.unavailable_bodies.length} 份正文无法索引。` : "。"));
+      onChanged();
+    } catch (error) { setFailure(errorText(error)); }
+    finally { setBusy(""); }
+  }
+
   async function prepare(id: string | null, hash: string | null) {
     setBusy("正在保全故障现场"); setFailure("");
     try {
@@ -420,6 +433,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     <div className="section-title"><h2><HardDrive size={18}/>备份与诊断</h2></div>
     <div className="maintenance-actions">
       <Button icon={ScanLine} onClick={() => void diagnose()} disabled={Boolean(busy)}>诊断工作区</Button>
+      <Button icon={RefreshCw} onClick={() => void rebuild()} disabled={Boolean(busy) || blocked}>重建搜索索引</Button>
       <Button icon={Download} onClick={() => void backup()} disabled={Boolean(busy) || blocked}>完整备份</Button>
       <Button icon={ArchiveRestore} onClick={onRestore} disabled={Boolean(busy)}>从备份恢复</Button>
       <Button icon={Copy} onClick={onClone} disabled={Boolean(busy) || blocked}>克隆独立副本</Button>
@@ -432,6 +446,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     {report && <div className="diagnostic-results">
       <Status state={report.healthy ? "" : "warning"}>{report.healthy ? "完整性检查通过" : report.issues.length + " 项需要处理"}</Status>
       {!schemaIssue && <p className="muted">已登记正文 {report.registered_bodies.toLocaleString()} · 待补齐附件资产 {report.pending_assets.toLocaleString()}</p>}
+      {report.search_index_needs_rebuild && <p className="form-error" role="status">搜索索引待更新。点击「重建搜索索引」补齐。</p>}
       {report.issues.map((issue, index) => <div className="diagnostic-row" key={issue.code + index}>
         <div><strong>{issue.message}</strong>{issue.path && <small>{issue.path}</small>}</div>
         {issue.code === "WORKSPACE_SCHEMA_INCOMPLETE" && issue.details?.repairable === true &&

@@ -42,6 +42,7 @@ pub struct DoctorReport {
     pub pending_assets: usize,
     pub registered_bodies: usize,
     pub active_journals: Vec<Uuid>,
+    pub search_index_needs_rebuild: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -166,6 +167,7 @@ pub(crate) fn scan(
             pending_assets: 0,
             registered_bodies: 0,
             active_journals,
+            search_index_needs_rebuild: None,
         });
     }
     let mut issues = Vec::new();
@@ -260,6 +262,7 @@ pub(crate) fn scan(
         pending_assets,
         registered_bodies: bodies.len(),
         active_journals,
+        search_index_needs_rebuild: Some(crate::queries::search_index_needs_rebuild(db)?),
     })
 }
 
