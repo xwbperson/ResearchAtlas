@@ -494,7 +494,7 @@ kbd {
 .toolbar-label { flex-direction: row; align-items: center; white-space: nowrap; font-size: .86rem; }
 .toolbar-label select { width: auto; }
 .toolbar-label select.path-select { max-width: min(34rem, 65vw); text-overflow: ellipsis; }
-.search-controls { display:grid; grid-template-columns:minmax(7rem,1fr) minmax(9rem,1.4fr) auto; gap:12px; align-items:end; }
+.search-controls { display:grid; grid-template-columns:minmax(7rem,1fr) auto; gap:12px; align-items:end; }
 .modal .search-controls .check-field { padding:6px 0; }
 .search-results { margin-top: 8px; max-height: 49vh; overflow-y: auto; }
 .search-results strong > small { color: var(--accent); font-size: .78rem; margin-left: 6px; }

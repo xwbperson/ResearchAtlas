@@ -3,6 +3,7 @@ import { ArchiveRestore, ArrowDownToLine, ArrowRight, BookOpen, Compass, FileTex
 import { errorText, field, itemType, label, request, type ActiveWorkspace, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Empty } from "./components";
 import type { CreateKind } from "./Library";
+import { visibleResearchTree } from "./treePaths";
 
 export function Welcome({ rows, opening, onOpen, onRecent, onRemoveRecent, onCreate, onSample, onRestore }: {
   rows: RecentWorkspace[]; onOpen: () => void; onRecent: (path: string) => void;
@@ -46,24 +47,6 @@ type Bucket=keyof typeof BUCKETS;
 type ActivityRow={record:Item;path:string[]};
 type Activity={modified:ActivityRow[];visited:ActivityRow[];reference_count:number};
 const PAGE_SIZE=20;
-
-export function visibleResearchTree(tree:TreeEntry[]) {
-  const known=new Map(tree.map(row=>[row.record.id,row.record]));
-  const hidden=new Set<string>();
-  for(const {record} of tree){
-    if(record.archived_at||record.deleted_at)hidden.add(record.id);
-  }
-  return tree.filter(({record})=>{
-    const seen=new Set<string>();
-    let current:Item|undefined=record;
-    while(current&&!seen.has(current.id)){
-      if(hidden.has(current.id)){hidden.add(record.id);return false;}
-      seen.add(current.id);
-      current=current.scope_id?known.get(current.scope_id):undefined;
-    }
-    return true;
-  });
-}
 
 export function Home({workspace,tree,visitedIds,epoch,loading,onLibrary,onReferences,onSelect,onCreate,onImport,onMap,onPrompts,onSample}: {
   workspace:ActiveWorkspace;tree:TreeEntry[];visitedIds:string[];epoch:number;loading:boolean;

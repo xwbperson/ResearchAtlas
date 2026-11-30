@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
-import { errorCode, errorText, itemType, label, rebuildSearchIndex, request, type List, type RecordKind, type SearchHit, type TreeEntry } from "./api";
+import { errorCode, errorText, itemType, label, readTreeSnapshot, rebuildSearchIndex, request, type List, type RecordKind, type SearchHit, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
-import { ancestorIds } from "./TreeOperations";
+import { LocationPicker } from "./LocationPicker";
+import { treeLocationChoices, treePathLabels, visibleResearchTree } from "./treePaths";
 
 const types: {id:string; title:string; kind?:RecordKind; role?:string}[] = [
   {id:"all",title:"全部类型"},
@@ -25,8 +26,9 @@ interface SearchState {
   indexUnavailable?:boolean;
 }
 
-export function GlobalSearch({token, epoch, tree, onClose, onSelect, onChanged}: {
-  token:string; epoch:number; tree:TreeEntry[]; onClose:()=>void; onSelect:(hit:SearchHit)=>void; onChanged:()=>void;
+export function GlobalSearch({token, epoch, tree, treeIncludesArchived, onClose, onSelect, onChanged}: {
+  token:string; epoch:number; tree:TreeEntry[]; treeIncludesArchived:boolean;
+  onClose:()=>void; onSelect:(hit:SearchHit)=>void; onChanged:()=>void;
 }) {
   const [query,setQuery] = useState("");
   const [type,setType] = useState("all");
@@ -37,22 +39,31 @@ export function GlobalSearch({token, epoch, tree, onClose, onSelect, onChanged}:
   const [rebuilding,setRebuilding] = useState(false);
   const [repairError,setRepairError] = useState("");
   const [notice,setNotice] = useState("");
+  const [archivedTree,setArchivedTree] = useState<{epoch:number;items:TreeEntry[]}|null>(null);
+  const [scopeError,setScopeError] = useState("");
+  const [scopeRetry,setScopeRetry] = useState(0);
   const generation=useRef(0);
   const term=query.trim();
   const {kind,role}=types.find(row=>row.id===type)??{};
   const key=JSON.stringify([token,epoch,term,type,scope,archived,retry]);
   const view=state?.key===key ? state : null;
+  const needsArchivedTree = archived && !treeIncludesArchived && archivedTree?.epoch !== epoch;
+  const scopeTree = archived && !treeIncludesArchived && !needsArchivedTree ? archivedTree?.items ?? tree : tree;
   const scopes=useMemo(()=>{
-    const known=new Map(tree.map(({record})=>[record.id,record]));
-    return tree.flatMap(({record})=>{
-      if(record.kind!=="category")return [];
-      const path=ancestorIds(record.id,known).reverse().flatMap(id=>{
-        const ancestor=known.get(id);
-        return ancestor?[label(ancestor)]:[];
-      });
-      return [{id:record.id,title:[...path,label(record)].join(" / ")}];
-    });
-  },[tree]);
+    const categories = scopeTree.filter(({record}) => record.kind === "category");
+    const visible = !archived && treeIncludesArchived ? visibleResearchTree(categories) : categories;
+    return treeLocationChoices(visible, treePathLabels(visible));
+  },[archived, scopeTree, treeIncludesArchived]);
+
+  useEffect(() => {
+    if (!needsArchivedTree) return;
+    let active = true;
+    setScopeError("");
+    void readTreeSnapshot(token, true, null).then(snapshot => {
+      if (active && snapshot.items) setArchivedTree({epoch, items: snapshot.items});
+    }).catch(error => { if (active) setScopeError(errorText(error)); });
+    return () => { active = false; };
+  }, [epoch, needsArchivedTree, scopeRetry, token]);
 
   useEffect(()=>{
     const active=++generation.current;
@@ -112,13 +123,15 @@ export function GlobalSearch({token, epoch, tree, onClose, onSelect, onChanged}:
       <label>对象类型<select value={type} onChange={event=>setType(event.target.value)}>
         {types.map(option=><option key={option.id} value={option.id}>{option.title}</option>)}
       </select></label>
-      <label>分类范围<select value={scope} onChange={event=>setScope(event.target.value)}>
-        <option value="">整个工作区</option>
-        {scope&&!scopes.some(option=>option.id===scope)&&<option value={scope}>当前所选分类暂不可见</option>}
-        {scopes.map(option=><option key={option.id} value={option.id}>{option.title}</option>)}
-      </select></label>
       <label className="check-field"><input type="checkbox" checked={archived} onChange={event=>setArchived(event.target.checked)}/>包含归档</label>
     </div>
+    <LocationPicker name="分类范围" choices={scopes} value={scope} onChange={setScope}>
+      <option value="">整个工作区</option>
+      {scope&&!scopes.some(option=>option.id===scope)&&<option value={scope}>当前所选分类暂不可见</option>}
+    </LocationPicker>
+    {needsArchivedTree && (scopeError ? <div className="inline-alert" role="alert">
+      <p>{scopeError}</p><Button onClick={()=>setScopeRetry(value=>value+1)}>重试读取归档分类</Button>
+    </div> : <p className="muted" role="status">正在读取归档分类</p>)}
     {rebuilding&&<p className="muted" role="status">正在重建搜索索引</p>}
     {!rebuilding&&notice&&<p className="muted" role="status">{notice}</p>}
     {repairError&&<p className="form-error" role="alert">{repairError}</p>}

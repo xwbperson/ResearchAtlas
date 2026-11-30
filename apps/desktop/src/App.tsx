@@ -5,7 +5,8 @@ import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, 
 import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, pickWorkspace, readTreeSnapshot, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import type { CreateKind } from "./Library";
-import { Home, visibleResearchTree, Welcome } from "./Home";
+import { Home, Welcome } from "./Home";
+import { visibleResearchTree } from "./treePaths";
 import { EDITOR_STATUS, NavigationGuard } from "./NavigationGuard";
 
 const Library = lazy(() => import("./Library").then(module => ({default:module.Library})));
@@ -49,6 +50,7 @@ export function App() {
   const [sectionVisit, setSectionVisit] = useState(0);
   const [epoch, setEpoch] = useState(0);
   const [tree, setTree] = useState<TreeEntry[]>([]);
+  const [treeIncludesArchived, setTreeIncludesArchived] = useState(false);
   const treeStamp = useRef<{token:string;stamp:string}|null>(null);
   const [includeArchived,setIncludeArchived]=useState(false);
   const [loading, setLoading] = useState(false);
@@ -82,6 +84,7 @@ export function App() {
   const report = useCallback((error: unknown) => setError(errorText(error)), []);
   const activate = useCallback((next: ActiveWorkspace) => {
     treeStamp.current = null;
+    setTreeIncludesArchived(false);
     setObservedWorkspace(null);
     setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false); setScreen(next.recovery_required ? "settings" : "home");
     setComparisonOwner(null);
@@ -134,6 +137,7 @@ export function App() {
       if(snapshot.items){
         treeStamp.current={token,stamp:snapshot.stamp};
         setTree(snapshot.items);
+        setTreeIncludesArchived(includeArchived);
       }
     }).catch(error => {
       if (!active) return;
@@ -408,7 +412,8 @@ export function App() {
         onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>
     </DeferredDialog>}
     {search && workspace && <DeferredDialog onClose={()=>setSearch(false)}>
-      <GlobalSearch key={workspace.token} token={workspace.token} epoch={epoch} tree={tree} onClose={()=>setSearch(false)}
+      <GlobalSearch key={workspace.token} token={workspace.token} epoch={epoch} tree={tree} treeIncludesArchived={treeIncludesArchived}
+        onClose={()=>setSearch(false)}
         onChanged={changed} onSelect={hit=>void openItem(hit.record,hit.archived)}/>
     </DeferredDialog>}
     {importing && workspace && <DeferredDialog onClose={()=>setImporting(false)}>
