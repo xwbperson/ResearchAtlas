@@ -115,13 +115,6 @@ CREATE TABLE import_mappings (
 ) STRICT;
 CREATE INDEX import_mappings_by_operation ON import_mappings(operation_id);
 
-CREATE TABLE reference_identifiers (
-    record_id TEXT NOT NULL REFERENCES records(id),
-    identifier TEXT NOT NULL,
-    PRIMARY KEY (record_id, identifier)
-) STRICT;
-CREATE INDEX reference_identifiers_lookup ON reference_identifiers (identifier);
-
 CREATE TABLE research_tasks (
     task_id TEXT PRIMARY KEY NOT NULL,
     workspace_id TEXT NOT NULL,

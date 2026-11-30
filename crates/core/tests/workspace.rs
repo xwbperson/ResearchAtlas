@@ -365,6 +365,71 @@ fn reference_candidates_normalize_url_authority_without_folding_paths_or_queries
 }
 
 #[test]
+fn missing_or_incomplete_reference_index_can_be_rebuilt_without_losing_matches() {
+    use research_core::dispatch;
+
+    for replacement in [
+        "",
+        "CREATE TABLE reference_identifiers(record_id TEXT PRIMARY KEY);",
+        "CREATE VIEW reference_identifiers AS SELECT id AS record_id FROM records;",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("工作区");
+        let workspace = Workspace::create(&root, "文献索引缺失").unwrap();
+        let paper = Uuid::new_v4();
+        workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+            {"action":"create","kind":"reference","id":paper,"fields":{
+                "title":"已有文献","type":"article","identifiers":{"doi":"10.1234/wireless"}}}
+        ]})).unwrap();
+        let database = root.join("data/workspace.sqlite");
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(&format!("DROP TABLE reference_identifiers; {replacement}"))
+            .unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+        let first = workspace.doctor().unwrap();
+        assert!(first.healthy);
+        assert_eq!(first.search_index_needs_rebuild, Some(true));
+        let fields = json!({"title":"核对已有文献","url":"https://doi.org/10.1234/wireless"});
+        let candidates =
+            || dispatch(&workspace, "reference candidates", json!({"fields":fields})).unwrap();
+        let duplicate =
+            || dispatch(&workspace, "reference duplicate", json!({"fields":fields})).unwrap();
+        assert_eq!(candidates()["items"][0]["record"]["id"], json!(paper));
+        assert_eq!(duplicate()["id"], json!(paper));
+
+        let second = Uuid::new_v4();
+        workspace
+            .apply_batch(
+                Uuid::new_v4(),
+                json!({"operations":[
+                    {"action":"create","kind":"reference","id":second,"fields":{
+                        "title":"降级期间新增的文献","type":"article","doi":"10.1234/new-paper"}}
+                ]}),
+            )
+            .unwrap();
+        let before = workspace.info().unwrap();
+        let original = workspace.record(paper).unwrap();
+        workspace.rebuild_index().unwrap();
+        assert_eq!(workspace.info().unwrap(), before);
+        assert_eq!(workspace.record(paper).unwrap(), original);
+        assert_eq!(
+            workspace.doctor().unwrap().search_index_needs_rebuild,
+            Some(false)
+        );
+        assert_eq!(candidates()["items"][0]["record"]["id"], json!(paper));
+        assert_eq!(duplicate()["id"], json!(paper));
+        let last = dispatch(
+            &workspace,
+            "reference duplicate",
+            json!({"fields":{"doi":"10.1234/new-paper"}}),
+        )
+        .unwrap();
+        assert_eq!(last["id"], json!(second));
+    }
+}
+
+#[test]
 fn doi_matching_supports_legacy_identifier_indexes_without_rewriting_metadata() {
     use research_core::dispatch;
 

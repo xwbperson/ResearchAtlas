@@ -512,7 +512,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     {report && <div className="diagnostic-results">
       <Status state={report.healthy ? "" : "warning"}>{report.healthy ? "完整性检查通过" : report.issues.length + " 项需要处理"}</Status>
       {!schemaIssue && <p className="muted">已登记正文 {report.registered_bodies.toLocaleString()} · 待补齐附件资产 {report.pending_assets.toLocaleString()}</p>}
-      {report.search_index_needs_rebuild && <p className="form-error" role="status">搜索索引待更新。点击「重建搜索索引」补齐。</p>}
+      {report.search_index_needs_rebuild && <p className="form-error" role="status">搜索或文献标识索引待更新。点击「重建搜索索引」补齐。</p>}
       {report.issues.map((issue, index) => <div className="diagnostic-row" key={issue.code + index}>
         <div><strong>{issue.message}</strong>{issue.path && <small>{issue.path}</small>}</div>
         {issue.code === "WORKSPACE_SCHEMA_INCOMPLETE" && issue.details?.repairable === true &&

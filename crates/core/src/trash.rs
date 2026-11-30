@@ -159,7 +159,14 @@ impl Workspace {
                      SELECT 'retired_record:' || id, 'true' FROM records WHERE delete_batch_id = ?1",
                     [&batch_key],
                 )?;
-                db.execute(&format!("DELETE FROM reference_identifiers WHERE record_id IN ({batch_filter})"), [&batch_key])?;
+                let reference_index_has_owner: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reference_identifiers')
+                         AND EXISTS(SELECT 1 FROM pragma_table_info('reference_identifiers', 'main') WHERE name='record_id')",
+                    [], |row| row.get(0),
+                )?;
+                if reference_index_has_owner {
+                    db.execute(&format!("DELETE FROM reference_identifiers WHERE record_id IN ({batch_filter})"), [&batch_key])?;
+                }
                 db.execute("DELETE FROM records WHERE delete_batch_id = ?1", [&batch_key])?;
                 Ok((true, json!({"batch_id":batch,"purged_records":records.len()})))
             },

@@ -3,9 +3,7 @@ use crate::domain::{ensure_structure, is_content_owner};
 use crate::journal::{Journal, active_operations, current_hash};
 use crate::records::{record_page, required_string};
 use crate::templates::template_by_version;
-use crate::workspace::{
-    DB_PATH, can_recreate_workspace_settings, incomplete_schema, missing_workspace_tables,
-};
+use crate::workspace::{DB_PATH, can_recreate_workspace_settings, workspace_schema_issue};
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -149,22 +147,27 @@ pub(crate) fn scan_observed(
     observe: impl Fn(&'static str, usize, usize) -> Result<()>,
 ) -> Result<DoctorReport> {
     observe("database", 0, 0)?;
-    let missing = missing_workspace_tables(db)?;
     let active_journals = active_operations(workspace)?;
     let repairs = crate::repair::special_operations(workspace)?;
-    if !missing.is_empty() {
-        let repairable = missing == ["workspace_settings"]
+    if let Some(error) = workspace_schema_issue(db)? {
+        let repairable = error.details["missing_tables"] == json!(["workspace_settings"])
             && active_journals.is_empty()
             && repairs.is_empty()
             && can_recreate_workspace_settings(db)?;
-        let error = incomplete_schema(&missing);
         let message = if repairable {
             "数据库缺少 workspace_settings，可保全数据库后补齐。".to_owned()
+        } else if let Some(missing) = error.details["missing_tables"]
+            .as_array()
+            .filter(|tables| !tables.is_empty())
+        {
+            let names = missing
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("、");
+            format!("数据库缺少必要表 {names}。请从正常完整备份恢复。")
         } else {
-            format!(
-                "数据库缺少必要表 {}。请从正常完整备份恢复。",
-                missing.join("、")
-            )
+            error.message
         };
         let mut issue = Diagnostic::new(error.code, message);
         issue.path = Some(DB_PATH.into());

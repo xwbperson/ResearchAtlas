@@ -275,6 +275,10 @@ fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
         ..Default::default()
     };
     assert!(workspace.preview_import(request.clone()).is_ok());
+    let unchanged = workspace
+        .save_research_constraints(Uuid::new_v4(), Default::default())
+        .unwrap();
+    assert_eq!(unchanged["changed"], false);
     let database = workspace.root().join("data/workspace.sqlite");
     rusqlite::Connection::open(&database)
         .unwrap()
@@ -314,6 +318,37 @@ fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
     let imported = apply(&reopened, request);
     assert_eq!(imported["workspace_revision"], 1);
     assert!(reopened.doctor().unwrap().healthy);
+}
+
+#[test]
+fn malformed_workspace_settings_are_diagnosed_without_replacing_the_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "设置表结构诊断").unwrap();
+    let database = workspace.root().join("data/workspace.sqlite");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE workspace_settings RENAME COLUMN value TO saved_value;
+         INSERT INTO workspace_settings(key,saved_value) VALUES ('legacy','true');",
+        )
+        .unwrap();
+    let before = std::fs::read(&database).unwrap();
+    let error = Workspace::open(workspace.root()).unwrap_err();
+    assert_eq!(error.code, "WORKSPACE_SCHEMA_INCOMPLETE");
+    assert_eq!(
+        error.details["malformed_tables"],
+        json!(["workspace_settings"])
+    );
+    let reopened = Workspace::inspect(workspace.root()).unwrap();
+    assert_eq!(
+        reopened.doctor().unwrap().issues[0].details["repairable"],
+        false
+    );
+    assert_eq!(
+        reopened.repair_schema(true).unwrap_err().code,
+        "WORKSPACE_SCHEMA_INCOMPLETE"
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), before);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use crate::records::{
     require_record, required_string,
 };
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -425,14 +425,24 @@ impl Workspace {
             Uuid::new_v4(),
             &serde_json::json!({"rebuild_index": true}),
             |db, files| {
+                for name in ["search_index", "reference_identifiers"] {
+                    let kind: Option<String> = db.query_row(
+                        "SELECT type FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",
+                        [name], |row| row.get(0),
+                    ).optional()?;
+                    match kind.as_deref() {
+                        Some("view") => db.execute_batch(&format!("DROP VIEW {name}"))?,
+                        Some("table") => db.execute_batch(&format!("DROP TABLE {name}"))?,
+                        _ => {}
+                    }
+                }
                 db.execute_batch(
-                    "DROP TABLE IF EXISTS search_index;
-                 CREATE TABLE search_index (
+                    "CREATE TABLE search_index (
                      record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id) ON DELETE CASCADE,
                      metadata TEXT NOT NULL, body TEXT NOT NULL, body_normalized TEXT NOT NULL
-                 ) STRICT;
-                 DELETE FROM reference_identifiers;",
+                 ) STRICT;",
                 )?;
+                db.execute_batch(crate::records::REFERENCE_IDENTIFIERS_SQL)?;
                 let mut cursor = None;
                 let mut indexed = 0;
                 let mut unavailable = Vec::new();
@@ -546,7 +556,7 @@ pub(crate) fn require_search_index(db: &Connection) -> Result<()> {
 }
 
 pub(crate) fn search_index_needs_rebuild(db: &Connection) -> Result<bool> {
-    if !search_index_available(db)? {
+    if !search_index_available(db)? || !crate::records::reference_identifier_index_available(db)? {
         return Ok(true);
     }
     Ok(db.query_row(

@@ -1,7 +1,8 @@
 use crate::queries::path_titles_with_archive;
 use crate::records::{
-    DOI_RESOLVER_URL_CONDITION, LEGACY_DOI_INDEX_CONDITION, doi_registrant, normalize,
-    reference_keys, reference_lookup_keys, reference_url, require_record, required_string,
+    ACTIVE_REFERENCE_FIELDS, DOI_RESOLVER_URL_CONDITION, LEGACY_DOI_INDEX_CONDITION,
+    doi_registrant, normalize, reference_identifier_index_available, reference_keys,
+    reference_lookup_keys, reference_url, require_record, required_string,
 };
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{OptionalExtension, params};
@@ -100,7 +101,8 @@ impl Workspace {
             };
             // The metadata index folds case and stores the original URL, so it cannot reliably
             // prefilter parsed URLs with equivalent hosts, ports or Unicode representations.
-            let mut statement = db.prepare(&format!(
+            let indexed = reference_identifier_index_available(db)?;
+            let sql = if indexed { format!(
                 "WITH possible(id) AS (
                     SELECT record_id FROM reference_identifiers WHERE identifier IN (SELECT value FROM json_each(?1))
                     UNION {title_candidates}
@@ -118,16 +120,22 @@ impl Workspace {
                  WHERE ref.kind='reference' AND ref.deleted_at IS NULL AND (?4 IS NULL OR ref.id>?4)
                    AND (?5 IS NULL OR ref.id<>?5)
                  ORDER BY ref.id"
-            ))?;
-            let rows = statement.query_map(params![serde_json::to_string(&lookup)?,search_title,url.is_some(),
-                query.cursor.map(|id|id.to_string()),query.exclude_id.map(|id|id.to_string()),
-                serde_json::to_string(&doi_values)?,serde_json::to_string(&doi_registrants)?],
-                |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
+            ) } else { ACTIVE_REFERENCE_FIELDS.to_owned() };
+            let mut statement = db.prepare(&sql)?;
+            let cursor = query.cursor.map(|id| id.to_string());
+            let exclude = query.exclude_id.map(|id| id.to_string());
+            let mut rows = if indexed {
+                statement.query(params![serde_json::to_string(&lookup)?,search_title,url.is_some(),cursor,exclude,
+                    serde_json::to_string(&doi_values)?,serde_json::to_string(&doi_registrants)?])?
+            } else {
+                statement.query(params![cursor,exclude])?
+            };
             let mut items = Vec::new();
             let mut last = None;
             let mut has_more = false;
-            for row in rows {
-                let (id, raw) = row?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let raw: String = row.get(1)?;
                 let fields: Fields = serde_json::from_str(&raw)?;
                 let mut reasons = Vec::new();
                 if reference_keys(&fields).iter().any(|key| identifiers.contains(key)) { reasons.push("identifier"); }

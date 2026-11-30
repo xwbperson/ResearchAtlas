@@ -8,6 +8,10 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 pub type Fields = Map<String, Value>;
+pub(crate) const REFERENCE_IDENTIFIERS_SQL: &str = include_str!("reference-identifiers.sql");
+pub(crate) const ACTIVE_REFERENCE_FIELDS: &str =
+    "SELECT id,fields FROM records WHERE kind='reference' AND deleted_at IS NULL
+       AND (?1 IS NULL OR id>?1) AND (?2 IS NULL OR id<>?2) ORDER BY id";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -403,7 +407,7 @@ pub(crate) fn persist_record(connection: &Connection, record: &Record) -> Result
 }
 
 pub(crate) fn index_reference_identifiers(connection: &Connection, record: &Record) -> Result<()> {
-    if record.kind == Kind::Reference {
+    if record.kind == Kind::Reference && reference_identifier_index_available(connection)? {
         connection.execute(
             "DELETE FROM reference_identifiers WHERE record_id = ?1",
             [record.id.to_string()],
@@ -416,6 +420,15 @@ pub(crate) fn index_reference_identifiers(connection: &Connection, record: &Reco
         }
     }
     Ok(())
+}
+
+pub(crate) fn reference_identifier_index_available(db: &Connection) -> Result<bool> {
+    Ok(db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reference_identifiers')
+         AND (SELECT count(*)=2 AND coalesce(sum(upper(type)='TEXT' AND \"notnull\"=1
+               AND ((name='record_id' AND pk=1) OR (name='identifier' AND pk=2))),0)=2
+              FROM pragma_table_info('reference_identifiers', 'main'))",
+    )?.query_row([], |row| row.get(0))?)
 }
 
 fn canonical_doi(value: &str) -> Option<String> {
@@ -588,6 +601,56 @@ pub(crate) fn matching_reference(
     fields: &Fields,
 ) -> Result<Option<Record>> {
     let wanted: std::collections::BTreeSet<_> = reference_keys(fields).into_iter().collect();
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let candidates = if reference_identifier_index_available(connection)? {
+        indexed_reference_candidates(connection, fields, &wanted)?
+    } else {
+        let mut statement = connection.prepare_cached(ACTIVE_REFERENCE_FIELDS)?;
+        let mut rows = statement.query([rusqlite::types::Null, rusqlite::types::Null])?;
+        let mut candidates = std::collections::HashSet::new();
+        while let Some(row) = rows.next()? {
+            let raw: String = row.get(1)?;
+            let fields: Fields = serde_json::from_str(&raw)?;
+            if reference_keys(&fields)
+                .iter()
+                .any(|key| wanted.contains(key))
+            {
+                candidates.insert(row.get(0)?);
+            }
+        }
+        candidates
+    };
+    let mut matched = None;
+    for id in candidates {
+        let id = Uuid::parse_str(&id)
+            .map_err(|_| Error::new("WORKSPACE_CORRUPT", "文献索引 ID 无效"))?;
+        let record = require_record(connection, id)?;
+        if record.kind != Kind::Reference
+            || record.deleted_at.is_some()
+            || !reference_keys(&record.fields)
+                .iter()
+                .any(|key| wanted.contains(key))
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(Error::new(
+                "REFERENCE_CONFLICT",
+                "文献标识匹配了多个本地记录",
+            ));
+        }
+        matched = Some(record);
+    }
+    Ok(matched)
+}
+
+fn indexed_reference_candidates(
+    connection: &Connection,
+    fields: &Fields,
+    wanted: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::HashSet<String>> {
     let mut candidates = std::collections::HashSet::new();
     let mut statement = connection
         .prepare_cached("SELECT record_id FROM reference_identifiers WHERE identifier = ?1")?;
@@ -626,28 +689,7 @@ pub(crate) fn matching_reference(
             candidates.insert(row?);
         }
     }
-    let mut matched = None;
-    for id in candidates {
-        let id = Uuid::parse_str(&id)
-            .map_err(|_| Error::new("WORKSPACE_CORRUPT", "文献索引 ID 无效"))?;
-        let record = require_record(connection, id)?;
-        if record.kind != Kind::Reference
-            || record.deleted_at.is_some()
-            || !reference_keys(&record.fields)
-                .iter()
-                .any(|key| wanted.contains(key))
-        {
-            continue;
-        }
-        if matched.is_some() {
-            return Err(Error::new(
-                "REFERENCE_CONFLICT",
-                "文献标识匹配了多个本地记录",
-            ));
-        }
-        matched = Some(record);
-    }
-    Ok(matched)
+    Ok(candidates)
 }
 
 pub(crate) fn active_children(

@@ -26,7 +26,6 @@ const REQUIRED_TABLES: &[&str] = &[
     "asset_history",
     "imported_packages",
     "import_mappings",
-    "reference_identifiers",
     "research_tasks",
     "research_task_returns",
     "recovery_audit",
@@ -110,6 +109,7 @@ impl Workspace {
         let tx = connection.transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.execute_batch(SETTINGS_TABLE_SQL)?;
+        tx.execute_batch(crate::records::REFERENCE_IDENTIFIERS_SQL)?;
         let manifest = Manifest {
             format: FORMAT.into(),
             workspace_id: Uuid::new_v4(),
@@ -238,6 +238,7 @@ impl Workspace {
         self.verify(&db)?;
         let missing = missing_workspace_tables(&db)?;
         if missing.is_empty() {
+            require_workspace_tables(&db)?;
             return Ok(json!({"repaired":false,"database_backup":null}));
         }
         if missing != ["workspace_settings"] {
@@ -369,12 +370,37 @@ pub(crate) fn missing_workspace_tables(db: &Connection) -> Result<Vec<&'static s
 }
 
 pub(crate) fn require_workspace_tables(db: &Connection) -> Result<()> {
-    let missing = missing_workspace_tables(db)?;
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(incomplete_schema(&missing))
+    match workspace_schema_issue(db)? {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
+}
+
+pub(crate) fn workspace_schema_issue(db: &Connection) -> Result<Option<Error>> {
+    let missing = missing_workspace_tables(db)?;
+    if !missing.is_empty() {
+        return Ok(Some(incomplete_schema(&missing)));
+    }
+    let valid: bool = db
+        .prepare_cached(
+            "SELECT count(*)=2 AND sum(upper(type)='TEXT'
+                AND ((name='key' AND pk=1) OR (name='value' AND pk=0)))=2
+           FROM pragma_table_info('workspace_settings', 'main')",
+        )?
+        .query_row([], |row| row.get(0))?;
+    if !valid {
+        return Ok(Some(
+            Error::new(
+                "WORKSPACE_SCHEMA_INCOMPLETE",
+                "工作区设置表 workspace_settings 的结构不完整。请从正常完整备份恢复。",
+            )
+            .with_details(
+                json!({"missing_tables":[],"malformed_tables":["workspace_settings"],
+                "schema_version":SCHEMA_VERSION}),
+            ),
+        ));
+    }
+    Ok(None)
 }
 
 pub(crate) fn incomplete_schema(missing: &[&str]) -> Error {
@@ -403,7 +429,8 @@ pub(crate) fn can_recreate_workspace_settings(db: &Connection) -> Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM committed_operations
          WHERE json_type(result_json, '$.data.purged_records') IS NOT NULL
             OR json_extract(result_json, '$.data.purged_history') = 1
-            OR (json_type(result_json, '$.data.goal') = 'text'
+            OR (json_extract(result_json, '$.changed') = 1
+                AND json_type(result_json, '$.data.goal') = 'text'
                 AND json_type(result_json, '$.data.restrictions') = 'text'))",
         [],
         |row| row.get(0),
