@@ -146,17 +146,25 @@ export interface ImportProgressEvent {
     "validating_records" | "validating_files" | "inspecting_records" | "preparing" | "snapshot" | "records" | "finishing" | "history" | "committing";
   processed: number; total: number; cancellable: boolean;
 }
-export function beginImportJob(token: string, job: string) {
-  return invoke<void>("begin_import_job", {token, job});
+export interface ExportProgressEvent {
+  token:string; job:string;
+  stage:"reading"|"selecting"|"gathering"|"history"|"rendering"|"writing"|"finalizing"|"publishing";
+  processed:number; total:number; cancellable:boolean;
 }
-export function cancelImportJob(token: string, job: string) {
-  return invoke<boolean>("cancel_import_job", {token, job});
+export function beginExchangeJob(token:string, job:string, kind:"import"|"export") {
+  return invoke<void>("begin_exchange_job", {token, job, kind});
 }
-export function endImportJob(token: string, job: string) {
-  return invoke<void>("end_import_job", {token, job});
+export function cancelExchangeJob(token:string, job:string) {
+  return invoke<boolean>("cancel_exchange_job", {token, job});
+}
+export function endExchangeJob(token:string, job:string) {
+  return invoke<void>("end_exchange_job", {token, job});
 }
 export function importRequest<T>(token: string, command: "import inspect" | "import preview" | "import apply", payload: Record<string, unknown>, progressId: string) {
   return invoke<T>("research_request", {token, command, payload, progressId});
+}
+export function previewExport<T>(token:string, payload:Record<string, unknown>, progressId:string) {
+  return invoke<T>("research_request", {token, command:"export preview", payload, progressId});
 }
 export function pickWorkspace(name?: string) {
   return invoke<ActiveWorkspace | null>("select_workspace", { createName: name ?? null });
@@ -195,9 +203,9 @@ export function saveAttachment(token: string, attachment: string) {
 export function saveAttachmentLinks(token: string, owner: string, linkIds: string[], directoryName: string) {
   return invoke<{path:string;records:number} | null>("save_attachment_links", {token, owner, linkIds, directoryName});
 }
-export function exportResearch(token: string, format: ExportFormat, scope: Record<string, unknown>, directoryName: string | null, limits: Partial<PackageLimits> = {}, plan?:string) {
+export function exportResearch(token: string, format: ExportFormat, scope: Record<string, unknown>, directoryName: string | null, limits: Partial<PackageLimits> = {}, plan?:string, progressId?:string) {
   return invoke<{path: string; index_path?: string; report_files?: number; attachment_directory?: string | null; attachment_files?: number} | null>(
-    "export_research", { token, format, scope, limits, directoryName, plan:plan??null });
+    "export_research", { token, format, scope, limits, directoryName, plan:plan??null, progressId:progressId??null });
 }
 export function backupWorkspace(token: string) {
   return invoke<{path: string; draft_files: number} | null>("back_up_workspace", { token });

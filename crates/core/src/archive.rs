@@ -10,6 +10,28 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+pub(crate) enum ArchiveProgress {
+    Writing { bytes: u64, total: u64 },
+    Finalizing,
+    Publishing,
+}
+
+struct ArchiveWriter<'a> {
+    written: u64,
+    total: u64,
+    observe: &'a mut dyn FnMut(ArchiveProgress) -> Result<()>,
+}
+
+impl ArchiveWriter<'_> {
+    fn advance(&mut self, bytes: usize) -> Result<()> {
+        self.written += bytes as u64;
+        (self.observe)(ArchiveProgress::Writing {
+            bytes: self.written,
+            total: self.total,
+        })
+    }
+}
+
 pub(crate) struct BundleEntry {
     pub(crate) path: String,
     pub(crate) sha256: String,
@@ -64,9 +86,14 @@ impl BundleEntry {
         }
     }
 
-    fn write_to(&self, target: &mut impl Write) -> Result<()> {
+    fn write_to(&self, target: &mut impl Write, progress: &mut ArchiveWriter<'_>) -> Result<()> {
         match &self.source {
-            Source::Bytes(bytes) => target.write_all(bytes)?,
+            Source::Bytes(bytes) => {
+                for chunk in bytes.chunks(64 * 1024) {
+                    target.write_all(chunk)?;
+                    progress.advance(chunk.len())?;
+                }
+            }
             Source::File(path) => {
                 let mut input = BufReader::new(File::open(path)?);
                 let mut remaining = self.size;
@@ -82,6 +109,7 @@ impl BundleEntry {
                         .ok_or_else(|| self.changed())?;
                     found.update(&buffer[..count]);
                     target.write_all(&buffer[..count])?;
+                    progress.advance(count)?;
                 }
                 if remaining != 0 || format!("{:x}", found.finalize()) != self.sha256 {
                     return Err(self.changed());
@@ -137,6 +165,16 @@ pub(crate) fn write_bundle(
     directory: bool,
     bytes: u64,
 ) -> Result<()> {
+    write_bundle_observed(entries, output, directory, bytes, &mut |_| Ok(()))
+}
+
+pub(crate) fn write_bundle_observed(
+    entries: &[BundleEntry],
+    output: &Path,
+    directory: bool,
+    bytes: u64,
+    observe: &mut dyn FnMut(ArchiveProgress) -> Result<()>,
+) -> Result<()> {
     let parent = output
         .parent()
         .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "找不到可用的输出目录"))?;
@@ -147,43 +185,54 @@ pub(crate) fn write_bundle(
         ));
     }
     available_space(parent, bytes)?;
+    let mut progress = ArchiveWriter {
+        written: 0,
+        total: bytes,
+        observe,
+    };
+    progress.advance(0)?;
     let stage = tempfile::Builder::new()
         .prefix(".researchatlas-export-")
         .tempdir_in(parent)?;
     if directory {
         let root = stage.path().join("directory");
-        write_directory(entries, &root)?;
+        write_directory(entries, &root, &mut progress)?;
+        (progress.observe)(ArchiveProgress::Publishing)?;
         durable_rename(&root, output, false)
     } else {
         let temporary = stage.path().join("output.zip");
         let mut writer = ZipWriter::new(File::create(&temporary)?);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         for entry in entries {
+            progress.advance(0)?;
             writer
                 .start_file(
                     &entry.path,
                     options.large_file(entry.size >= u64::from(u32::MAX)),
                 )
                 .map_err(|error| Error::new("ZIP_WRITE_FAILED", error.to_string()))?;
-            entry.write_to(&mut writer)?;
+            entry.write_to(&mut writer, &mut progress)?;
         }
+        (progress.observe)(ArchiveProgress::Finalizing)?;
         let output_file = writer
             .finish()
             .map_err(|error| Error::new("ZIP_WRITE_FAILED", error.to_string()))?;
         output_file.sync_all()?;
         drop(output_file);
+        (progress.observe)(ArchiveProgress::Publishing)?;
         durable_rename(&temporary, output, false)
     }
 }
 
 pub(crate) fn write_single(entry: &BundleEntry, output: &Path) -> Result<()> {
-    write_report(entry, output, None)
+    write_report_observed(entry, output, None, &mut |_| Ok(()))
 }
 
-pub(crate) fn write_report(
+pub(crate) fn write_report_observed(
     entry: &BundleEntry,
     output: &Path,
     assets: Option<(&Path, &[BundleEntry])>,
+    observe: &mut dyn FnMut(ArchiveProgress) -> Result<()>,
 ) -> Result<()> {
     let parent = output
         .parent()
@@ -207,17 +256,24 @@ pub(crate) fn write_report(
         })?;
     }
     available_space(parent, bytes)?;
+    let mut progress = ArchiveWriter {
+        written: 0,
+        total: bytes,
+        observe,
+    };
+    progress.advance(0)?;
     let stage = tempfile::Builder::new()
         .prefix(".researchatlas-export-")
         .tempdir_in(parent)?;
     let temporary = stage.path().join("output");
     let mut file = File::create(&temporary)?;
-    entry.write_to(&mut file)?;
+    entry.write_to(&mut file, &mut progress)?;
     file.sync_all()?;
     drop(file);
     if let Some((companion, attachments)) = assets {
         let staged_assets = stage.path().join("assets");
-        write_directory(attachments, &staged_assets)?;
+        write_directory(attachments, &staged_assets, &mut progress)?;
+        (progress.observe)(ArchiveProgress::Publishing)?;
         durable_rename(&staged_assets, companion, false)?;
         if let Err(error) = durable_rename(&temporary, output, false) {
             return match durable_rename(companion, &staged_assets, false) {
@@ -228,18 +284,24 @@ pub(crate) fn write_report(
         }
         return Ok(());
     }
+    (progress.observe)(ArchiveProgress::Publishing)?;
     durable_rename(&temporary, output, false)
 }
 
-fn write_directory(entries: &[BundleEntry], root: &Path) -> Result<()> {
+fn write_directory(
+    entries: &[BundleEntry],
+    root: &Path,
+    progress: &mut ArchiveWriter<'_>,
+) -> Result<()> {
     fs::create_dir(root)?;
     for entry in entries {
+        progress.advance(0)?;
         let path = path_below(root, &entry.path)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let mut target = OpenOptions::new().write(true).create_new(true).open(path)?;
-        entry.write_to(&mut target)?;
+        entry.write_to(&mut target, progress)?;
         target.sync_all()?;
     }
     Ok(())

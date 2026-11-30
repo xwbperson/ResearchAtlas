@@ -46,6 +46,13 @@ pub(crate) fn derived_uuid(parts: &[&[u8]]) -> Uuid {
 }
 
 pub(crate) fn file_digest(path: &Path) -> Result<(String, u64)> {
+    file_digest_observed(path, || Ok(()))
+}
+
+pub(crate) fn file_digest_observed(
+    path: &Path,
+    mut checkpoint: impl FnMut() -> Result<()>,
+) -> Result<(String, u64)> {
     let mut input = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0; 32 * 1024];
@@ -57,6 +64,7 @@ pub(crate) fn file_digest(path: &Path) -> Result<(String, u64)> {
         }
         size += read as u64;
         hasher.update(&buffer[..read]);
+        checkpoint()?;
     }
     Ok((format!("{:x}", hasher.finalize()), size))
 }

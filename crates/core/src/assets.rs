@@ -1,7 +1,7 @@
 use crate::archive::{BundleEntry, write_bundle};
 use crate::batch::{Editor, NewRecord, ensure_active, into_fields};
 use crate::domain::valid_hash;
-use crate::journal::{Bytes, copy_new, file_digest};
+use crate::journal::{Bytes, copy_new, file_digest, file_digest_observed};
 use crate::paths::{durable_rename, is_reparse_point, valid_component};
 use crate::records::{normalize, require_record, required_string};
 use crate::{Error, Kind, Record, Result, Workspace};
@@ -54,7 +54,15 @@ pub(crate) fn asset_by_hash(db: &Connection, hash: &str) -> Result<Option<AssetI
     ).optional()?)
 }
 
-pub(crate) fn inspect_asset(workspace: &Workspace, mut asset: AssetInfo) -> Result<AssetInfo> {
+pub(crate) fn inspect_asset(workspace: &Workspace, asset: AssetInfo) -> Result<AssetInfo> {
+    inspect_asset_observed(workspace, asset, || Ok(()))
+}
+
+pub(crate) fn inspect_asset_observed(
+    workspace: &Workspace,
+    mut asset: AssetInfo,
+    checkpoint: impl FnMut() -> Result<()>,
+) -> Result<AssetInfo> {
     let required = asset_path(&asset.sha256)?;
     if asset.relative_path != required {
         return Err(Error::new("WORKSPACE_CORRUPT", "附件存储路径与散列不符"));
@@ -64,7 +72,7 @@ pub(crate) fn inspect_asset(workspace: &Workspace, mut asset: AssetInfo) -> Resu
     if !syntactically_valid {
         return Err(Error::new("WORKSPACE_CORRUPT", "附件大小或修订号无效"));
     }
-    let actual = file_state(&path)?;
+    let actual = file_state_with(&path, |path| file_digest_observed(path, checkpoint))?;
     let expected = (asset.sha256.clone(), asset.size_bytes as u64);
     match (asset.availability.as_str(), actual) {
         ("available", Some(actual)) if actual == expected => {}
@@ -77,9 +85,16 @@ pub(crate) fn inspect_asset(workspace: &Workspace, mut asset: AssetInfo) -> Resu
 }
 
 pub(crate) fn file_state(path: &Path) -> Result<Option<(String, u64)>> {
+    file_state_with(path, file_digest)
+}
+
+fn file_state_with(
+    path: &Path,
+    digest: impl FnOnce(&Path) -> Result<(String, u64)>,
+) -> Result<Option<(String, u64)>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !is_reparse_point(&metadata) => {
-            Ok(Some(file_digest(path)?))
+            Ok(Some(digest(path)?))
         }
         Ok(_) => Err(Error::new("UNSAFE_PATH", "附件位置不是普通文件")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

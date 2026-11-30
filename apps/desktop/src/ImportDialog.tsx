@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
-import { beginImportJob, cancelImportJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endImportJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
+import { beginExchangeJob, cancelExchangeJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endExchangeJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
 import { Button, Modal, Pagination, Status } from "./components";
 import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
@@ -211,14 +211,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       stop = await listen<ImportProgressEvent>("researchatlas-import-progress", event => {
         if (activeJob.current === job && event.payload.token === token && event.payload.job === job) setProgress(event.payload);
       });
-      await beginImportJob(token, job);
+      await beginExchangeJob(token, job, "import");
       registered = true; activeJob.current = job; setImportJob(job);
       return await work(job);
     } finally {
       if (activeJob.current === job) activeJob.current = null;
       setImportJob(null);
       stop?.();
-      if (registered) await endImportJob(token, job).catch(() => {});
+      if (registered) await endExchangeJob(token, job).catch(() => {});
       setProgress(null); setCancelNote(""); setCancelPending(false); setCancelRequested(false);
     }
   }
@@ -414,7 +414,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     if (!job || cancelPending || cancelRequested) return;
     setCancelPending(true);
     try {
-      const accepted = await cancelImportJob(token, job);
+      const accepted = await cancelExchangeJob(token, job);
       if (activeJob.current !== job) return;
       if (accepted) {
         setCancelRequested(true);
@@ -718,7 +718,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     </div>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {notice && <p role="status" className="quiet-note">{notice}</p>}
-    {busy && <div role="status" className="quiet-note import-progress">
+    {busy && <div role="status" className="quiet-note exchange-progress">
       <p>{progressText || busy}</p>
       {progress && progress.total > 0 && <progress max={progress.total} value={progress.processed} aria-label="当前阶段进度"/>}
       {cancelNote && <p>{cancelNote}</p>}

@@ -289,9 +289,9 @@ kbd {
 .section-title { margin-bottom: 12px; }
 .quiet-note { margin: 12px 0 15px; max-width: 28rem; color: var(--muted); line-height: 1.65; }
 .path-hint { max-width: none; overflow-wrap: anywhere; }
-.import-progress { display: grid; gap: 6px; }
-.import-progress p { margin: 0; }
-.import-progress progress { width: 100%; accent-color: var(--accent); }
+.exchange-progress { display: grid; gap: 6px; }
+.exchange-progress p { margin: 0; }
+.exchange-progress progress { width: 100%; accent-color: var(--accent); }
 .empty-state { padding: 58px 18px; text-align: center; margin: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .empty-icon { display: grid; place-items: center; width: 54px; height: 54px; margin-bottom: 3px; border: 1px solid var(--line); background: var(--accent-wash); color: var(--accent); border-radius: 12px; }
 .empty-state .button { margin-top: 4px; }

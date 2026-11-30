@@ -1,6 +1,6 @@
 use research_core::{
-    AttachmentAdd, ExportFormat, ExportHistory, ExportRequest, ExportScope, ImportHistoryQuery,
-    ImportRequest, Kind, PackageLimits, RecordQuery, Workspace,
+    AttachmentAdd, Error, ExportFormat, ExportHistory, ExportProgress, ExportRequest, ExportScope,
+    ImportHistoryQuery, ImportRequest, Kind, PackageLimits, RecordQuery, Workspace,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,85 @@ fn apply(workspace: &Workspace, request: ImportRequest) -> Value {
     workspace
         .apply_import(Uuid::new_v4(), request, token)
         .unwrap()
+}
+
+#[test]
+fn cancelling_export_before_publication_leaves_no_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "导出取消").unwrap();
+    apply(
+        &workspace,
+        ImportRequest {
+            path: fixture("方向快照往返示例"),
+            adopt_current_evaluation: true,
+            adopt_content_template: true,
+            ..Default::default()
+        },
+    );
+    let before = workspace.info().unwrap();
+    let cancelled = || Error::new("EXPORT_CANCELLED", "test observer cancelled export");
+    let cancel_preview = |state| match state {
+        ExportProgress::Gathering { records, .. } if records > 0 => Err(cancelled()),
+        _ => Ok(()),
+    };
+    assert_eq!(
+        workspace
+            .preview_export_observed(
+                ExportFormat::Zip,
+                ExportScope::default(),
+                PackageLimits::default(),
+                Some(&cancel_preview)
+            )
+            .unwrap_err()
+            .code,
+        "EXPORT_CANCELLED"
+    );
+
+    for (format, name) in [
+        (ExportFormat::Zip, "output.zip"),
+        (ExportFormat::Directory, "bundle"),
+        (ExportFormat::Html, "report.html"),
+    ] {
+        let path = temp.path().join(name);
+        let request = ExportRequest {
+            path: path.clone(),
+            format,
+            scope: ExportScope::default(),
+            limits: PackageLimits::default(),
+        };
+        for cancel_when_writing in [true, false] {
+            let written = std::cell::Cell::new(0);
+            let observe = |state| match state {
+                ExportProgress::Writing { bytes, total } => {
+                    assert!(bytes >= written.get() && bytes <= total);
+                    written.set(bytes);
+                    if cancel_when_writing && bytes > 0 {
+                        Err(cancelled())
+                    } else {
+                        Ok(())
+                    }
+                }
+                ExportProgress::Publishing => Err(cancelled()),
+                _ => Ok(()),
+            };
+            let error = workspace
+                .export_observed(request.clone(), None, Some(&observe))
+                .unwrap_err();
+            assert_eq!(error.code, "EXPORT_CANCELLED");
+            assert!(written.get() > 0);
+            assert!(!path.exists());
+            assert!(!temp.path().join("report.html.assets").exists());
+            assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+        }
+        workspace.export_data(request).unwrap();
+        assert!(path.exists());
+        if format == ExportFormat::Directory {
+            std::fs::remove_dir_all(path).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    assert_eq!(workspace.info().unwrap(), before);
 }
 
 #[test]
@@ -62,7 +141,7 @@ fn directory_package_can_be_mounted_under_existing_unclassified_root() {
 
 #[test]
 fn large_category_zip_preserves_only_the_tree_through_preview_and_import() {
-    use research_core::{Error, ImportProgress, TreeQuery, dispatch_with_import_observer};
+    use research_core::{ImportProgress, TreeQuery, dispatch_with_import_observer};
     use std::collections::HashMap;
     use std::fs::File;
     use zip::{ZipWriter, write::SimpleFileOptions};

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { ArchiveRestore, ClipboardCheck, Copy, Download, HardDrive, RefreshCw, ScanLine } from "lucide-react";
-import { applyRepair, backupWorkspace, chooseRepair, DEFAULT_PACKAGE_LIMITS, errorCode, errorText, exportResearch, rebuildSearchIndex, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
+import { applyRepair, backupWorkspace, beginExchangeJob, cancelExchangeJob, chooseRepair, DEFAULT_PACKAGE_LIMITS, endExchangeJob, errorCode, errorText, exportResearch, previewExport, rebuildSearchIndex, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type ExportProgressEvent, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { UpdateTargets } from "./UpdateTargets";
@@ -72,6 +73,10 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   const [directory, setDirectory] = useState("科研数据包");
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<ExportProgressEvent | null>(null);
+  const [cancelPending, setCancelPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const activeJob = useRef<string | null>(null);
   const [output, setOutput] = useState<Awaited<ReturnType<typeof exportResearch>>>(null);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
   const [incremental, setIncremental] = useState(false);
@@ -87,7 +92,7 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   const exportLimits=exchange?limits:DEFAULT_PACKAGE_LIMITS;
   const validRange = (!incremental && range === "workspace") || scope.roots.length > 0;
   const canPreview=validRange&&(!exchange||validLimits);
-  const invalidate = () => { setPreview(null); setOutput(null); };
+  const invalidate = () => { setPreview(null); setOutput(null); setNotice(""); };
 
   function capturePreset(): ExportPreset {
     return {format, flags, range: range === "workspace" ? "workspace" : "multiple", roots: scope.roots,
@@ -111,20 +116,50 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
   }
 
   async function perform(write: boolean) {
-    if (!canPreview || busy) return;
-    setBusy(true); setFailure("");
+    if (!canPreview || busy || activeJob.current) return;
+    const job = crypto.randomUUID();
+    activeJob.current = job;
+    setBusy(true); setFailure(""); setNotice("");
+    let registered = false;
+    let stop: (() => void) | undefined;
     try {
+      stop = await listen<ExportProgressEvent>("researchatlas-export-progress", ({payload}) => {
+        if (activeJob.current === job && payload.job === job && payload.token === token) setProgress(payload);
+      });
+      await beginExchangeJob(token, job, "export");
+      registered = true;
       if (write) {
-        const result = await exportResearch(token, format, scope, directoryOutput ? directory : null, exportLimits, preview?.plan);
+        const result = await exportResearch(token, format, scope, directoryOutput ? directory : null, exportLimits, preview?.plan, job);
         if (result) setOutput(result);
       } else {
         setPreview(null);
-        setPreview(await request<ExportPreview>(token, "export preview", { scope, limits:exportLimits, format }));
+        setPreview(await previewExport<ExportPreview>(token, { scope, limits:exportLimits, format }, job));
       }
+      setNotice("");
     } catch (error) {
-      setFailure(errorText(error));
+      if(errorCode(error)==="EXPORT_CANCELLED") setNotice(write ? "导出已取消，未发布文件。" : "已取消导出预览。");
+      else setFailure(errorText(error));
       if(["PLAN_STALE","FILE_CHANGED","BODY_CONFLICT"].includes(errorCode(error)))setPreview(null);
-    } finally { setBusy(false); }
+    } finally {
+      activeJob.current = null;
+      stop?.();
+      if(registered) await endExchangeJob(token, job).catch(() => {});
+      setBusy(false); setProgress(null); setCancelPending(false);
+    }
+  }
+
+  async function cancel() {
+    const job = activeJob.current;
+    if (!job || !progress?.cancellable || cancelPending) return;
+    setCancelPending(true);
+    try {
+      const accepted = await cancelExchangeJob(token, job);
+      if (activeJob.current === job) {
+        setNotice(accepted ? "正在取消，等待当前步骤结束。" : "文件正在发布。");
+      }
+    } catch(error) {
+      if (activeJob.current === job) {setFailure(errorText(error));setCancelPending(false);}
+    }
   }
   return <Modal title="导出科研资料" wide onClose={() => { if (!busy) onClose(); }}>
     <label>内置导出配置<select value="" disabled={busy} onChange={event => {
@@ -194,11 +229,17 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       <strong>{[target.owner_title,target.title].filter(Boolean).join(" / ")}</strong>
       <small>修订 {target.expect_revision} · {target.expect_body_hash ?? "首次登记正文"}</small>
     </div>)}</div>}
+    {busy && <div className="quiet-note exchange-progress">
+      <p role="status">{progress ? exportProgressText(progress) : "正在准备导出"}</p>
+      {progress && progress.total > 0 && <progress aria-label="当前导出阶段进度" value={progress.processed} max={progress.total}/>}
+    </div>}
+    {notice && <p className="muted" role="status">{notice}</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {output && <div className="output-result"><Status>已完成导出</Status><p>{output.path}</p>
       {output.index_path && <p>目录索引 {output.index_path} · {output.report_files} 份 Markdown</p>}
       {output.attachment_directory && <p>随行附件 {output.attachment_files} 项 · {output.attachment_directory}</p>}</div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>{output ? "完成" : "关闭"}</Button>
+      {busy && progress?.cancellable && <Button disabled={cancelPending} onClick={() => void cancel()}>取消操作</Button>}
       {!output && <>
         <Button onClick={() => void perform(false)} disabled={busy || !canPreview}>预览范围</Button>
         <Button icon={Download} variant="primary" onClick={() => void perform(true)}
@@ -206,6 +247,20 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
       </>}
     </div>
   </Modal>;
+}
+
+function exportProgressText({stage,processed,total}:ExportProgressEvent) {
+  const count = processed.toLocaleString();
+  switch (stage) {
+    case "reading": return `正在读取工作区记录 · ${count} 项`;
+    case "selecting": return "正在筛选导出范围及其依赖";
+    case "gathering": return `正在核对导出记录 · ${count} / ${total.toLocaleString()} 项`;
+    case "history": return `正在整理修订历史 · 已读取 ${count} 个对象`;
+    case "rendering": return "正在生成数据包清单或报告";
+    case "writing": return `正在写入文件 · ${exportSize(processed)} / ${exportSize(total)}`;
+    case "finalizing": return "正在整理输出";
+    case "publishing": return "正在发布导出文件";
+  }
 }
 
 function exportSize(bytes:number) {

@@ -16,6 +16,35 @@ pub fn dispatch_with_import_observer(
     dispatch_inner(workspace, command, payload, Some(observer))
 }
 
+pub fn preview_export_from_payload(
+    workspace: &Workspace,
+    payload: Value,
+    observer: Option<&crate::ExportObserver<'_>>,
+) -> Result<Value> {
+    if !payload.is_object() {
+        return Err(Error::new("INVALID_INPUT", "请求参数必须为 JSON 对象"));
+    }
+    let scope = payload
+        .get("scope")
+        .cloned()
+        .map(decode)
+        .transpose()?
+        .unwrap_or_default();
+    let limits = payload
+        .get("limits")
+        .cloned()
+        .map(decode)
+        .transpose()?
+        .unwrap_or_default();
+    let format = payload
+        .get("format")
+        .cloned()
+        .map(decode)
+        .transpose()?
+        .unwrap_or_default();
+    workspace.preview_export_observed(format, scope, limits, observer)
+}
+
 fn dispatch_inner(
     workspace: &Workspace,
     command: &str,
@@ -195,23 +224,7 @@ fn dispatch_inner(
         ("import", "status") => Ok(json!(
             workspace.operation_status(id(&payload, "operation_id")?)?
         )),
-        ("export", "preview") => {
-            let scope = payload
-                .get("scope")
-                .map(|value| decode(value.clone()))
-                .transpose()?
-                .unwrap_or_default();
-            let limits = payload
-                .get("limits")
-                .map(|value| decode(value.clone()))
-                .transpose()?
-                .unwrap_or_default();
-            if let Some(format) = payload.get("format") {
-                workspace.preview_export_format(decode(format.clone())?, scope, limits)
-            } else {
-                workspace.preview_export(scope, limits)
-            }
-        }
+        ("export", "preview") => preview_export_from_payload(workspace, payload, None),
         (
             "export",
             "package" | "markdown" | "markdown-objects" | "markdown-sections" | "html" | "json"

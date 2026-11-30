@@ -5,10 +5,10 @@ mod window_state;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
-    BackupPreview, BibliographyFormat, Error, ExportFormat, ExportHistory, ExportRequest,
-    ExportScope, PackageLimits, RepairOptions, RepairPlan, RestoreDestination, Result,
-    TrashPurgePreview, Workspace, WorkspaceInfo, WorkspaceRecoveryInfo, dispatch,
-    dispatch_with_import_observer,
+    BackupPreview, BibliographyFormat, Error, ExportFormat, ExportHistory, ExportProgress,
+    ExportRequest, ExportScope, PackageLimits, RepairOptions, RepairPlan, RestoreDestination,
+    Result, TrashPurgePreview, Workspace, WorkspaceInfo, WorkspaceRecoveryInfo, dispatch,
+    dispatch_with_import_observer, preview_export_from_payload,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,33 +31,53 @@ struct Session {
     recent_updates: Mutex<()>,
     active: Mutex<Option<(Uuid, Workspace)>>,
     imports: Mutex<BTreeMap<Uuid, (Uuid, PathBuf)>>,
-    import_jobs: Mutex<BTreeMap<Uuid, (Uuid, Arc<ImportJob>)>>,
+    exchange_jobs: Mutex<BTreeMap<Uuid, (Uuid, Arc<ExchangeJob>)>>,
     repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
     restore: Mutex<Option<RestoreGrant>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     drop_targets: Mutex<Vec<(Uuid, Option<AttachmentDropTarget>)>>,
 }
 
-const IMPORT_RUNNING: u8 = 0;
-const IMPORT_CANCELLED: u8 = 1;
-const IMPORT_COMMITTING: u8 = 2;
+const RUNNING: u8 = 0;
+const CANCELLED: u8 = 1;
+const PUBLISHING: u8 = 2;
 
-#[derive(Default)]
-struct ImportJob {
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ExchangeKind {
+    Import,
+    Export,
+}
+
+struct ExchangeJob {
+    kind: ExchangeKind,
     state: AtomicU8,
     in_use: AtomicBool,
 }
 
-impl ImportJob {
+impl ExchangeJob {
+    fn new(kind: ExchangeKind) -> Self {
+        Self {
+            kind,
+            state: AtomicU8::new(RUNNING),
+            in_use: AtomicBool::new(false),
+        }
+    }
+
+    fn busy_error(&self) -> Error {
+        match self.kind {
+            ExchangeKind::Import => Error::new("IMPORT_JOB_ACTIVE", "导入操作仍在进行"),
+            ExchangeKind::Export => Error::new("EXPORT_JOB_ACTIVE", "导出操作仍在进行"),
+        }
+    }
+
     fn request_cancel(&self) -> Result<bool> {
-        match self.state.compare_exchange(
-            IMPORT_RUNNING,
-            IMPORT_CANCELLED,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        ) {
-            Ok(_) | Err(IMPORT_CANCELLED) => Ok(true),
-            Err(IMPORT_COMMITTING) => Ok(false),
+        match self
+            .state
+            .compare_exchange(RUNNING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) | Err(CANCELLED) => Ok(true),
+            Err(PUBLISHING) => Ok(false),
             Err(_) => Err(session_error()),
         }
     }
@@ -65,28 +85,28 @@ impl ImportJob {
     fn checkpoint(&self, committing: bool) -> Result<()> {
         let state = if committing {
             self.state
-                .compare_exchange(
-                    IMPORT_RUNNING,
-                    IMPORT_COMMITTING,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-                .map(|_| IMPORT_RUNNING)
+                .compare_exchange(RUNNING, PUBLISHING, Ordering::SeqCst, Ordering::SeqCst)
+                .map(|_| RUNNING)
                 .unwrap_or_else(|state| state)
         } else {
             self.state.load(Ordering::SeqCst)
         };
         match state {
-            IMPORT_RUNNING => Ok(()),
-            IMPORT_CANCELLED => Err(Error::new("IMPORT_CANCELLED", "导入已取消，未提交本次变更")),
-            _ => Err(Error::new("IMPORT_JOB_ACTIVE", "导入操作已进入提交")),
+            RUNNING => Ok(()),
+            CANCELLED => Err(match self.kind {
+                ExchangeKind::Import => {
+                    Error::new("IMPORT_CANCELLED", "导入已取消，未提交本次变更")
+                }
+                ExchangeKind::Export => Error::new("EXPORT_CANCELLED", "导出已取消，未发布文件"),
+            }),
+            _ => Err(self.busy_error()),
         }
     }
 }
 
-struct ActiveImportCall(Arc<ImportJob>);
+struct ActiveExchangeCall(Arc<ExchangeJob>);
 
-impl Drop for ActiveImportCall {
+impl Drop for ActiveExchangeCall {
     fn drop(&mut self) {
         self.0.in_use.store(false, Ordering::SeqCst);
     }
@@ -169,7 +189,7 @@ impl Session {
     ) -> Result<()> {
         let mut active = self.active.lock().map_err(|_| session_error())?;
         self.imports.lock().map_err(|_| session_error())?.clear();
-        self.import_jobs
+        self.exchange_jobs
             .lock()
             .map_err(|_| session_error())?
             .clear();
@@ -193,15 +213,41 @@ impl Session {
             .map(|(token, _)| *token))
     }
 
-    fn import_job(&self, token: Uuid, id: Uuid) -> Result<Arc<ImportJob>> {
+    fn with_exchange_job<T>(
+        &self,
+        token: Uuid,
+        id: Uuid,
+        action: impl FnOnce(&Arc<ExchangeJob>) -> Result<T>,
+    ) -> Result<T> {
         self.with_selected(token, |_| {
-            self.import_jobs
-                .lock()
-                .map_err(|_| session_error())?
+            let jobs = self.exchange_jobs.lock().map_err(|_| session_error())?;
+            let job = jobs
                 .get(&id)
                 .filter(|(session, _)| *session == token)
-                .map(|(_, job)| job.clone())
-                .ok_or_else(|| Error::new("IMPORT_JOB_NOT_FOUND", "导入操作已结束，请重新开始"))
+                .map(|(_, job)| job)
+                .ok_or_else(|| Error::new("EXCHANGE_JOB_NOT_FOUND", "操作已结束，请重新开始"))?;
+            action(job)
+        })
+    }
+
+    fn start_exchange(
+        &self,
+        token: Uuid,
+        id: Uuid,
+        kind: ExchangeKind,
+    ) -> Result<ActiveExchangeCall> {
+        self.with_exchange_job(token, id, |job| {
+            if job.kind != kind {
+                return Err(Error::new("INVALID_INPUT", "操作类型与请求不符"));
+            }
+            if job
+                .in_use
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err(job.busy_error());
+            }
+            Ok(ActiveExchangeCall(job.clone()))
         })
     }
 
@@ -280,7 +326,7 @@ mod tests {
     #[test]
     fn import_cancellation_and_commit_boundary_are_mutually_exclusive() {
         for _ in 0..32 {
-            let job = Arc::new(ImportJob::default());
+            let job = Arc::new(ExchangeJob::new(ExchangeKind::Import));
             let barrier = Arc::new(std::sync::Barrier::new(2));
             let (cancelled, committing) = std::thread::scope(|scope| {
                 let a = job.clone();
@@ -772,34 +818,79 @@ async fn select_workspace(
 }
 
 #[tauri::command]
-fn begin_import_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<()> {
+fn begin_exchange_job(
+    state: State<'_, Session>,
+    token: Uuid,
+    job: Uuid,
+    kind: ExchangeKind,
+) -> Result<()> {
     state.with_selected(token, |_| {
-        let mut jobs = state.import_jobs.lock().map_err(|_| session_error())?;
+        let mut jobs = state.exchange_jobs.lock().map_err(|_| session_error())?;
         if jobs.contains_key(&job) {
-            return Err(Error::new("IMPORT_JOB_EXISTS", "导入操作标识已使用"));
+            return Err(Error::new("EXCHANGE_JOB_EXISTS", "操作标识已使用"));
         }
-        jobs.insert(job, (token, Arc::new(ImportJob::default())));
+        jobs.insert(job, (token, Arc::new(ExchangeJob::new(kind))));
         Ok(())
     })
 }
 
 #[tauri::command]
-fn cancel_import_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<bool> {
-    state.import_job(token, job)?.request_cancel()
+fn cancel_exchange_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<bool> {
+    state.with_exchange_job(token, job, |operation| operation.request_cancel())
 }
 
 #[tauri::command]
-fn end_import_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<()> {
+fn end_exchange_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<()> {
     state.with_selected(token, |_| {
-        let mut jobs = state.import_jobs.lock().map_err(|_| session_error())?;
+        let mut jobs = state.exchange_jobs.lock().map_err(|_| session_error())?;
         if let Some((session, operation)) = jobs.get(&job) {
             if *session != token || operation.in_use.load(Ordering::SeqCst) {
-                return Err(Error::new("IMPORT_JOB_ACTIVE", "导入操作仍在进行"));
+                return Err(operation.busy_error());
             }
             jobs.remove(&job);
         }
         Ok(())
     })
+}
+
+fn export_observer<'a>(
+    app: &'a AppHandle,
+    token: Uuid,
+    job: Uuid,
+    active: &'a ActiveExchangeCall,
+) -> impl Fn(ExportProgress) -> Result<()> + 'a {
+    let last = Mutex::new((None, Instant::now() - Duration::from_secs(1)));
+    move |event| {
+        let (stage, processed, total) = match event {
+            ExportProgress::Reading { records } => ("reading", records as u64, 0),
+            ExportProgress::Selecting => ("selecting", 0, 0),
+            ExportProgress::Gathering { records, total } => {
+                ("gathering", records as u64, total as u64)
+            }
+            ExportProgress::History { records } => ("history", records as u64, 0),
+            ExportProgress::Rendering => ("rendering", 0, 0),
+            ExportProgress::Writing { bytes, total } => ("writing", bytes, total),
+            ExportProgress::Finalizing => ("finalizing", 0, 0),
+            ExportProgress::Publishing => ("publishing", 0, 0),
+        };
+        let publishing = matches!(event, ExportProgress::Publishing);
+        let mut previous = last.lock().map_err(|_| session_error())?;
+        let now = Instant::now();
+        let changed = previous.0 != Some(stage)
+            || now.duration_since(previous.1) >= Duration::from_millis(150);
+        if changed || publishing {
+            app.state::<Session>()
+                .with_selected(token, |_| active.0.checkpoint(publishing))?;
+            *previous = (Some(stage), now);
+            let _ = app.emit("researchatlas-export-progress", serde_json::json!({
+                "token": token, "job": job, "stage": stage, "processed": processed, "total": total,
+                "cancellable": !publishing,
+            }));
+        } else {
+            active.0.checkpoint(false)?;
+        }
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -865,25 +956,19 @@ async fn research_request(
         ));
     }
     let running = if let Some(id) = progress_id {
-        if !matches!(
-            command.as_str(),
-            "import inspect" | "import preview" | "import apply"
-        ) {
-            return Err(Error::new("INVALID_INPUT", "此命令不支持导入进度"));
-        }
-        let job = state.import_job(token, id)?;
-        if job
-            .in_use
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err(Error::new("IMPORT_JOB_ACTIVE", "导入操作仍在进行"));
-        }
-        Some((id, ActiveImportCall(job)))
+        let kind = match command.as_str() {
+            "import inspect" | "import preview" | "import apply" => ExchangeKind::Import,
+            "export preview" => ExchangeKind::Export,
+            _ => return Err(Error::new("INVALID_INPUT", "此命令不支持进度跟踪")),
+        };
+        Some((id, state.start_exchange(token, id, kind)?))
     } else {
         None
     };
     worker(move || {
+        if let Some((job, active)) = &running && active.0.kind == ExchangeKind::Export {
+            return preview_export_from_payload(&workspace, payload, Some(&export_observer(&app, token, *job, active)));
+        }
         let result = if let Some((job_id, active)) = &running {
             let last = Mutex::new((None, Instant::now() - Duration::from_secs(1)));
             let observer = |progress: research_core::ImportProgress| {
@@ -1029,10 +1114,14 @@ async fn export_research(
     limits: PackageLimits,
     directory_name: Option<String>,
     plan: Option<String>,
+    progress_id: Option<Uuid>,
 ) -> Result<Option<Value>> {
     worker(move || {
         let session = app.state::<Session>();
         let ws = session.selected(token)?;
+        let running = progress_id
+            .map(|job| session.start_exchange(token, job, ExchangeKind::Export))
+            .transpose()?;
         let output = match format {
             ExportFormat::Directory
             | ExportFormat::MarkdownObjects
@@ -1068,15 +1157,21 @@ async fn export_research(
             return Ok(None);
         };
         session.selected(token)?;
-        let result = ws.export_reviewed(
-            ExportRequest {
-                path,
-                format,
-                scope,
-                limits,
-            },
-            plan.as_deref(),
-        )?;
+        let request = ExportRequest {
+            path,
+            format,
+            scope,
+            limits,
+        };
+        let result = if let Some((job, active)) = progress_id.zip(running.as_ref()) {
+            ws.export_observed(
+                request,
+                plan.as_deref(),
+                Some(&export_observer(&app, token, job, active)),
+            )?
+        } else {
+            ws.export_reviewed(request, plan.as_deref())?
+        };
         remember_export(&app, &ws, token, &result);
         Ok(Some(result))
     })
@@ -1851,9 +1946,9 @@ fn main() {
             forget_recent_workspace,
             open_recent,
             open_last_workspace,
-            begin_import_job,
-            cancel_import_job,
-            end_import_job,
+            begin_exchange_job,
+            cancel_exchange_job,
+            end_exchange_job,
             research_request,
             preview_trash_purge,
             apply_trash_purge,

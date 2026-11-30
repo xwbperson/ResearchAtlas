@@ -1,5 +1,7 @@
-use crate::archive::{BundleEntry, preflight, write_bundle, write_report};
-use crate::assets::{asset_by_hash, inspect_asset, outside_workspace};
+use crate::archive::{
+    ArchiveProgress, BundleEntry, preflight, write_bundle_observed, write_report_observed,
+};
+use crate::assets::{asset_by_hash, inspect_asset_observed, outside_workspace};
 use crate::domain::is_content_owner;
 use crate::history::record_changes;
 use crate::package::{
@@ -98,6 +100,35 @@ pub struct ExportRequest {
     pub scope: ExportScope,
     #[serde(default)]
     pub limits: PackageLimits,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ExportProgress {
+    Reading { records: usize },
+    Selecting,
+    Gathering { records: usize, total: usize },
+    History { records: usize },
+    Rendering,
+    Writing { bytes: u64, total: u64 },
+    Finalizing,
+    Publishing,
+}
+
+pub type ExportObserver<'a> = dyn Fn(ExportProgress) -> Result<()> + 'a;
+
+fn progress(observer: Option<&ExportObserver<'_>>, state: ExportProgress) -> Result<()> {
+    observer.map_or(Ok(()), |notify| notify(state))
+}
+
+fn archive_progress(observer: Option<&ExportObserver<'_>>, state: ArchiveProgress) -> Result<()> {
+    progress(
+        observer,
+        match state {
+            ArchiveProgress::Writing { bytes, total } => ExportProgress::Writing { bytes, total },
+            ArchiveProgress::Finalizing => ExportProgress::Finalizing,
+            ArchiveProgress::Publishing => ExportProgress::Publishing,
+        },
+    )
 }
 
 #[derive(Serialize)]
@@ -199,6 +230,17 @@ impl Workspace {
         scope: ExportScope,
         limits: PackageLimits,
     ) -> Result<Value> {
+        self.preview_export_observed(format, scope, limits, None)
+    }
+
+    pub fn preview_export_observed(
+        &self,
+        format: ExportFormat,
+        scope: ExportScope,
+        limits: PackageLimits,
+        observer: Option<&ExportObserver<'_>>,
+    ) -> Result<Value> {
+        progress(observer, ExportProgress::Reading { records: 0 })?;
         self.read(|db, manifest| {
             let scope = output_scope(scope, format);
             let data = gather(
@@ -208,7 +250,9 @@ impl Workspace {
                 &manifest.name,
                 &scope,
                 format.is_reading_output(),
+                observer,
             )?;
+            progress(observer, ExportProgress::Rendering)?;
             let plan = export_plan(&data, format, &scope, &limits)?;
             let mut preview = if format.is_split_markdown() {
                 markdown_directory(data, format, &limits)?.details
@@ -220,6 +264,7 @@ impl Workspace {
             };
             preview["format"] = json!(format);
             preview["plan"] = json!(plan);
+            progress(observer, ExportProgress::Finalizing)?;
             Ok(preview)
         })
     }
@@ -229,19 +274,31 @@ impl Workspace {
     }
 
     pub fn export_reviewed(&self, request: ExportRequest, plan: Option<&str>) -> Result<Value> {
+        self.export_observed(request, plan, None)
+    }
+
+    pub fn export_observed(
+        &self,
+        request: ExportRequest,
+        plan: Option<&str>,
+        observer: Option<&ExportObserver<'_>>,
+    ) -> Result<Value> {
+        progress(observer, ExportProgress::Reading { records: 0 })?;
         let output = outside_workspace(self, &request.path)?;
         self.read(|db, workspace| {
             let reader_output = request.format.is_reading_output();
             let scope=output_scope(request.scope,request.format);
-            let data = gather(self, db, workspace.workspace_id, &workspace.name, &scope, reader_output)?;
+            let data = gather(self, db, workspace.workspace_id, &workspace.name, &scope, reader_output, observer)?;
+            progress(observer, ExportProgress::Rendering)?;
             if let Some(expected)=plan {
                 if export_plan(&data,request.format,&scope,&request.limits)?!=expected {
                     return Err(Error::new("PLAN_STALE","所选内容或导出配置已变化，请重新预览"));
                 }
             }
+            let mut observe_archive = |state| archive_progress(observer, state);
             if request.format.is_split_markdown() {
                 let report = markdown_directory(data, request.format, &request.limits)?;
-                write_bundle(&report.entries, &output, true, report.bytes)?;
+                write_bundle_observed(&report.entries, &output, true, report.bytes, &mut observe_archive)?;
                 let mut details = report.details;
                 details["path"] = json!(output);
                 details["index_path"] = json!(output.join("index.md"));
@@ -251,11 +308,11 @@ impl Workspace {
                 return Ok(details);
             }
             if reader_output {
-                return export_reading_report(data, &output, request.format);
+                return export_reading_report(data, &output, request.format, &mut observe_archive);
             }
             let package_id = data.manifest.package_id;
             let (files, preview) = package_contents(data, &request.limits)?;
-            write_bundle(&files, &output, request.format == ExportFormat::Directory, preview.bytes)?;
+            write_bundle_observed(&files, &output, request.format == ExportFormat::Directory, preview.bytes, &mut observe_archive)?;
             Ok(json!({"path": output, "format": request.format, "package_id": package_id, "preview": preview}))
         })
     }
@@ -292,7 +349,10 @@ fn export_plan(
     }))?))
 }
 
-fn all_records(db: &Connection) -> Result<BTreeMap<Uuid, Record>> {
+fn all_records(
+    db: &Connection,
+    observer: Option<&ExportObserver<'_>>,
+) -> Result<BTreeMap<Uuid, Record>> {
     let mut records = BTreeMap::new();
     let mut cursor = None;
     loop {
@@ -308,6 +368,12 @@ fn all_records(db: &Connection) -> Result<BTreeMap<Uuid, Record>> {
         for record in page.items {
             records.insert(record.id, record);
         }
+        progress(
+            observer,
+            ExportProgress::Reading {
+                records: records.len(),
+            },
+        )?;
         cursor = page.next_cursor;
         if cursor.is_none() {
             return Ok(records);
@@ -462,6 +528,7 @@ fn gather(
     name: &str,
     scope: &ExportScope,
     for_report: bool,
+    observer: Option<&ExportObserver<'_>>,
 ) -> Result<ExportData> {
     if (scope.history || scope.specifications) && (for_report || scope.update_bodies) {
         return Err(Error::new(
@@ -476,9 +543,10 @@ fn gather(
                 "AI 增量更新包需要使用 ZIP 或目录格式",
             ));
         }
-        return gather_updates(workspace, db, workspace_id, name, scope);
+        return gather_updates(workspace, db, workspace_id, name, scope, observer);
     }
-    let records = all_records(db)?;
+    let records = all_records(db, observer)?;
+    progress(observer, ExportProgress::Selecting)?;
     let selection = select(&records, scope)?;
     let one_root = selection
         .roots
@@ -534,7 +602,13 @@ fn gather(
     let mut templates = BTreeMap::new();
     let mut report = Vec::new();
     let mut includes_personal = false;
-    for &id in &selection.included {
+    let total = selection.included.len();
+    for (index, &id) in selection.included.iter().enumerate() {
+        let gathering = ExportProgress::Gathering {
+            records: index,
+            total,
+        };
+        progress(observer, gathering)?;
         let record = &records[&id];
         let mut fields = wire_fields(record, &selection, scope)?;
         if is_content_owner(record.kind) {
@@ -631,7 +705,7 @@ fn gather(
             let asset = asset_by_hash(db, hash)?
                 .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "附件没有资产登记"))?;
             let asset = if scope.asset_bytes {
-                inspect_asset(workspace, asset)?
+                inspect_asset_observed(workspace, asset, || progress(observer, gathering))?
             } else {
                 asset
             };
@@ -677,14 +751,28 @@ fn gather(
             });
         }
     }
+    progress(
+        observer,
+        ExportProgress::Gathering {
+            records: total,
+            total,
+        },
+    )?;
     for ((id, version), template) in templates {
         wire_records.push(json!({"record_key":format!("template_{id}_{version}"),"kind":"template","op":"snapshot","id":id,
             "fields":{"title":template.title,"kind":template.kind,"applicable_to":template.applicable_to,
               "version":version,"definition":template.definition,"description":template.description}}));
     }
     let history = if scope.history {
-        let (summary, private_history) =
-            append_history(workspace, db, workspace_id, &selection, scope, &mut files)?;
+        let (summary, private_history) = append_history(
+            workspace,
+            db,
+            workspace_id,
+            &selection,
+            scope,
+            &mut files,
+            observer,
+        )?;
         includes_personal |= private_history;
         Some(summary)
     } else {
@@ -717,15 +805,18 @@ fn append_history(
     selection: &Selection,
     scope: &ExportScope,
     files: &mut BTreeMap<String, BundleEntry>,
+    observer: Option<&ExportObserver<'_>>,
 ) -> Result<(HistoryExportSummary, bool)> {
     let mut summary = HistoryExportSummary::default();
     let mut history = Vec::new();
     let mut includes_personal = false;
-    for &record_id in selection
+    for (index, &record_id) in selection
         .included
         .iter()
         .filter(|id| selection.expanded.contains(*id))
+        .enumerate()
     {
+        progress(observer, ExportProgress::History { records: index })?;
         let recorded = record_changes(db, record_id)?;
         // A board can become public without the old body being edited. Its previously private
         // bytes cannot be included in a later public revision's history unless explicitly selected.
@@ -818,6 +909,7 @@ fn gather_updates(
     workspace_id: Uuid,
     name: &str,
     scope: &ExportScope,
+    observer: Option<&ExportObserver<'_>>,
 ) -> Result<ExportData> {
     let included = scope.roots.iter().copied().collect::<BTreeSet<_>>();
     if included.is_empty() {
@@ -827,7 +919,15 @@ fn gather_updates(
     let mut files = BTreeMap::new();
     let mut records = Vec::with_capacity(included.len());
     let mut includes_personal = false;
-    for &id in &included {
+    let total = included.len();
+    for (index, &id) in included.iter().enumerate() {
+        progress(
+            observer,
+            ExportProgress::Gathering {
+                records: index,
+                total,
+            },
+        )?;
         let record = require_record(db, id)?;
         if !matches!(record.kind, Kind::Section | Kind::Resource | Kind::Prompt)
             || record.deleted_at.is_some()
@@ -908,6 +1008,13 @@ fn gather_updates(
             body_file,
         });
     }
+    progress(
+        observer,
+        ExportProgress::Gathering {
+            records: total,
+            total,
+        },
+    )?;
     let baseline = "specifications/update-targets.json";
     files.insert(
         baseline.into(),
@@ -1211,7 +1318,12 @@ fn local_title_path(records: &BTreeMap<Uuid, Record>, record: &Record) -> String
     found.join(" / ")
 }
 
-fn export_reading_report(data: ExportData, output: &Path, format: ExportFormat) -> Result<Value> {
+fn export_reading_report(
+    data: ExportData,
+    output: &Path,
+    format: ExportFormat,
+    observe: &mut dyn FnMut(ArchiveProgress) -> Result<()>,
+) -> Result<Value> {
     let companion_name = match format {
         ExportFormat::Html => output.file_name(),
         _ => output.file_stem(),
@@ -1226,10 +1338,11 @@ fn export_reading_report(data: ExportData, output: &Path, format: ExportFormat) 
         mut details,
     } = reading_artifact(data, format, &companion_uri, false)?;
     let companion = (!assets.is_empty()).then_some(companion);
-    write_report(
+    write_report_observed(
         &entry,
         output,
         companion.as_deref().map(|path| (path, assets.as_slice())),
+        observe,
     )?;
     details["path"] = json!(output);
     details["size_bytes"] = json!(entry.size);
