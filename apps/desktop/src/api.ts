@@ -80,6 +80,19 @@ export function listExportHistory(token: string, before: string | null = null) {
   return invoke<List<ExportReceipt>>("list_export_history", { token, before });
 }
 export interface BatchResult<T = Item> { data: { results: T[] }; workspace_revision: number }
+
+export async function applyRecordFieldBatch(token:string, records:readonly Item[], fields:Record<string,string|null>) {
+  const operationId=crypto.randomUUID();
+  try {
+    return await request<BatchResult>(token,"batch apply",{operation_id:operationId,operations:records.map(record=>({
+      action:"update",id:record.id,expect_revision:record.revision,fields,
+    }))});
+  } catch(error) {
+    const committed=await request<BatchResult|null>(token,"batch status",{operation_id:operationId}).catch(()=>null);
+    if(!committed)throw error;
+    return committed;
+  }
+}
 export interface Markdown {
   record: Item;
   body: string | null;

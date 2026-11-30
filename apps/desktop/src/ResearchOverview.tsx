@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownRight, Download, FileText, FolderTree, Plus, Upload } from "lucide-react";
-import { decisionStatus, errorText, field, itemType, label, request, researchStatus, words, type Item, type TreeEntry } from "./api";
+import { applyRecordFieldBatch, decisionStatus, errorText, field, itemType, label, request, researchStatus, words, type Item, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { ComparisonDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations } from "./evaluationFilters";
@@ -295,16 +295,8 @@ function BatchResearchEdit({token,records,onClose,onChanged}: {
     if(status)fields.research_status=status;
     if(decision)fields.decision_status=decision;
     if(attention)fields.attention=attention==="clear"?null:attention;
-    const operation=crypto.randomUUID();
     try{
-      try{
-        await request(token,"batch apply",{operation_id:operation,operations:records.map(record=>({
-          action:"update",id:record.id,expect_revision:record.revision,fields,
-        }))});
-      }catch(error){
-        const completed=await request<unknown>(token,"batch status",{operation_id:operation}).catch(()=>null);
-        if(!completed)throw error;
-      }
+      await applyRecordFieldBatch(token,records,fields);
       onChanged();
     }catch(error){setFailure(errorText(error));}
     finally{setBusy(false);}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, BookOpen, Link2 } from "lucide-react";
-import { errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
+import { applyRecordFieldBatch, errorCode, errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Pagination } from "./components";
 import { ReferenceView } from "./Materials";
 import type { NavigationGuard } from "./NavigationGuard";
@@ -53,10 +53,11 @@ function columnValue(record: Item, key: typeof COLUMNS[number][0]) {
   return field(record,key)||"—";
 }
 
-export function ReferenceList({rows, active, tree, filters, table, selected, onFilters, onTable, onSelect, onCheck}: {
+export function ReferenceList({rows, active, tree, filters, table, selected, onFilters, onTable, onSelect, onCheck, onCheckPage}: {
   rows:Item[]|null; active:Item|null; tree:TreeEntry[]; filters:ReferenceFilters; table:boolean; selected:ReadonlySet<string>;
   onFilters:(filters:ReferenceFilters)=>void; onTable:(table:boolean)=>void; onSelect:(record:Item)=>void;
   onCheck:(record:Item,checked:boolean)=>void;
+  onCheckPage:(records:Item[],checked:boolean)=>void;
 }) {
   const [columns,setColumns]=useState<ReadonlySet<string>>(()=>new Set(["authors","year","type","doi","reading_status","verification_status"]));
   const [ownerQuery,setOwnerQuery]=useState("");
@@ -74,6 +75,7 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
   ] as const);
   const checkbox=(record:Item)=><input type="checkbox" aria-label={"选择 "+label(record)} checked={selected.has(record.id)}
     onChange={event=>onCheck(record,event.target.checked)}/>;
+  const allOnPage=rows?.every(record=>selected.has(record.id))??false;
 
   return <>
     <div className="evaluation-controls">
@@ -103,6 +105,9 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
         <button type="button" aria-pressed={!table} onClick={()=>onTable(false)}>列表</button>
         <button type="button" aria-pressed={table} onClick={()=>onTable(true)}>表格</button>
       </div>
+      {!!rows?.length&&<Button aria-pressed={allOnPage} onClick={()=>onCheckPage(rows,!allOnPage)}>
+        {allOnPage?"取消选中本页":"选中本页"}
+      </Button>}
       {table&&<details className="research-columns"><summary>显示列</summary>
         <div className="evaluation-controls">{COLUMNS.map(([key,title])=><label key={key}>
           <input type="checkbox" checked={columns.has(key)} onChange={event=>{
@@ -128,6 +133,63 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
       </div>)}
     </div>)}
   </>;
+}
+
+export function BatchReferenceStatus({token,records,onClose,onSaved,onConflict}: {
+  token:string;records:Item[];onClose:()=>void;onSaved:(records:Item[])=>void;onConflict:()=>void;
+}) {
+  const [reading,setReading] = useState("");
+  const [verification,setVerification] = useState("");
+  const [page,setPage] = useState(0);
+  const [busy,setBusy] = useState(false);
+  const [failure,setFailure] = useState("");
+  const [stale,setStale] = useState(false);
+  const submitting=useRef(false);
+  const pageSize=20;
+
+  async function save() {
+    if(submitting.current || stale || !(reading||verification))return;
+    submitting.current=true;
+    setBusy(true);setFailure("");
+    const fields:Record<string,string>={};
+    if(reading)fields.reading_status=reading;
+    if(verification)fields.verification_status=verification;
+    try {
+      const result=await applyRecordFieldBatch(token,records,fields);
+      onSaved(result.data.results);
+    } catch(error) {
+      if(["REVISION_CONFLICT","RECORD_NOT_FOUND","RECORD_DELETED"].includes(errorCode(error))){
+        setStale(true);
+        setFailure("有选中的文献已变更。请返回列表，核对最新记录后重新打开批量修改。");
+        onConflict();
+      }else setFailure(errorText(error));
+    } finally {submitting.current=false;setBusy(false);}
+  }
+
+  return <Modal title={`批量修改文献状态 · ${records.length.toLocaleString()} 篇`} wide onClose={()=>{if(!busy)onClose();}}>
+    <form onSubmit={event=>{event.preventDefault();void save();}}>
+      <div className="form-columns">
+        <label>阅读状态<select value={reading} disabled={busy||stale} onChange={event=>setReading(event.target.value)}>
+          <option value="">保持各自原值</option>
+          {Object.entries(READING_STATUS).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
+        <label>核验状态<select value={verification} disabled={busy||stale} onChange={event=>setVerification(event.target.value)}>
+          <option value="">保持各自原值</option>
+          {Object.entries(VERIFICATION_STATUS).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
+      </div>
+      <div className="compare-table"><table className="data-table">
+        <thead><tr><th scope="col">题名</th><th scope="col">当前阅读状态</th><th scope="col">当前核验状态</th></tr></thead>
+        <tbody>{records.slice(page*pageSize,(page+1)*pageSize).map(record=><tr key={record.id}>
+          <th scope="row">{label(record)}</th><td>{columnValue(record,"reading_status")}</td><td>{columnValue(record,"verification_status")}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <Pagination page={page} pages={Math.ceil(records.length/pageSize)} onChange={setPage} label="已选文献分页" disabled={busy}/>
+      {failure&&<p className="form-error" role="alert">{failure}</p>}
+      <div className="modal-actions"><Button disabled={busy} onClick={onClose}>{stale?"返回列表":"取消"}</Button>
+        <Button type="submit" variant="primary" disabled={busy||stale||!(reading||verification)}>{busy?"正在保存":"保存修改"}</Button></div>
+    </form>
+  </Modal>;
 }
 
 interface Connection {link:Item;owner:Item;path:string[];archived_path:boolean;evidence_count:number}

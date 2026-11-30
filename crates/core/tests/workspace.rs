@@ -4,6 +4,56 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn batch_reference_status_change_checks_all_revisions_and_preserves_other_fields() {
+    use research_core::dispatch;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("workspace"), "文献整理").unwrap();
+    let [first, second] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"reference","id":first,"fields":{
+            "title":"第一篇","type":"article","verification_status":"verified","source_note":"已核对出版页"
+        }},
+        {"action":"create","kind":"reference","id":second,"fields":{
+            "title":"第二篇","type":"article","verification_status":"unverified"
+        }}
+    ]})).unwrap();
+    let before = workspace.record(first).unwrap();
+    let outdated = workspace.record(second).unwrap().revision;
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":second,"expect_revision":outdated,"fields":{"source_note":"同事补充的来源"}}
+    ]})).unwrap();
+
+    let update_reading = |second_revision| {
+        dispatch(
+            &workspace,
+            "batch apply",
+            json!({
+                "operation_id":Uuid::new_v4(),"operations":[
+                    {"action":"update","id":first,"expect_revision":before.revision,"fields":{"reading_status":"read"}},
+                    {"action":"update","id":second,"expect_revision":second_revision,"fields":{"reading_status":"read"}}
+                ]
+            }),
+        )
+    };
+    assert_eq!(
+        update_reading(outdated).unwrap_err().code,
+        "REVISION_CONFLICT"
+    );
+    assert_eq!(workspace.record(first).unwrap(), before);
+    let result = update_reading(workspace.record(second).unwrap().revision).unwrap();
+    assert_eq!(result["data"]["results"].as_array().unwrap().len(), 2);
+    let first = workspace.record(first).unwrap();
+    let second = workspace.record(second).unwrap();
+    assert_eq!(first.fields["reading_status"], "read");
+    assert_eq!(second.fields["reading_status"], "read");
+    assert_eq!(first.fields["verification_status"], "verified");
+    assert_eq!(second.fields["verification_status"], "unverified");
+    assert_eq!(first.fields["source_note"], "已核对出版页");
+    assert_eq!(second.fields["source_note"], "同事补充的来源");
+}
+
+#[test]
 fn sample_workspace_is_usable_and_cannot_replace_an_existing_workspace() {
     let temporary = tempfile::tempdir().unwrap();
     let original_path = temporary.path().join("原工作区");

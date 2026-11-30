@@ -20,7 +20,7 @@ import { candidateReasons, IdentifierFields, identifiersChanged, identifierSumma
   type ReferenceCandidate, type ReferenceCandidatePage } from "./ReferenceIdentifiers";
 import { ImportDialog } from "./ImportDialog";
 import { PROMPT_ROLES, PromptProperties, promptVariables } from "./PromptTools";
-import { DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceType,
+import { BatchReferenceStatus, DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceType,
   REFERENCE_TYPES, READING_STATUS, VERIFICATION_STATUS, type ReferenceFilters } from "./ReferenceCatalogue";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
@@ -52,6 +52,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   const [pages,setPages]=useState<(string|null)[]>([null]);
   const [table,setTable]=useState(false);
   const [checked,setChecked]=useState(()=>new Map<string,Item>());
+  const [editingStatuses,setEditingStatuses]=useState<Item[]|null>(null);
   const [linking,setLinking]=useState<Item[]|null>(null);
   const [recordHistory,setRecordHistory]=useState(false);
   const [recordManagement,setRecordManagement]=useState<Item|null>(null);
@@ -72,6 +73,13 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
         if (!running) return;
         setRecords(page.items); setCursor(page.next_cursor);
         setActive(previous => page.items.find(record => record.id === (previous?.id ?? selected)) ?? previous);
+        if(group==="reference")setChecked(previous=>{
+          const changes=page.items.filter(item=>previous.has(item.id)&&previous.get(item.id)?.revision!==item.revision);
+          if(!changes.length)return previous;
+          const next=new Map(previous);
+          for(const item of changes)next.set(item.id,item);
+          return next;
+        });
       }).catch(error => { if (running) setLoadFailure(errorText(error)); });
     }, query.trim() ? 160 : 0);
     return () => { running = false;window.clearTimeout(timer); };
@@ -126,6 +134,27 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
     setFilters(next);resetReferencePage();
   }
 
+  function updateChecked(items:Item[],included:boolean) {
+    setChecked(previous=>{
+      const next=new Map(previous);
+      for(const item of items){
+        if(included)next.set(item.id,item);
+        else next.delete(item.id);
+      }
+      return next;
+    });
+  }
+
+  function statusesSaved(updated:Item[]) {
+    const byId=new Map(updated.map(item=>[item.id,item]));
+    setChecked(previous=>new Map([...previous].map(([id,item])=>[id,byId.get(id)??item])));
+    setActive(previous=>previous?byId.get(previous.id)??previous:null);
+    setEditingStatuses(null);
+    setNotice(`已更新 ${updated.length.toLocaleString()} 篇文献的状态`);
+    resetReferencePage();
+    onChanged();
+  }
+
   function selectRow(item:Item) {
     void afterDraft(()=>{setActive(item);setReferenceTab("notes");onVisit(item);});
   }
@@ -155,6 +184,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
           <Button onClick={() => void openBibliography("export")}>导出文献</Button>
           {checked.size>0&&<>
             <Button icon={Link2} onClick={()=>void afterDraft(()=>setLinking([...checked.values()]))}>关联已选 {checked.size} 篇</Button>
+            <Button onClick={()=>void afterDraft(()=>setEditingStatuses([...checked.values()]))}>批量修改状态</Button>
             <Button variant="ghost" onClick={()=>setChecked(new Map())}>清空选择</Button>
           </>}
         </>}
@@ -181,11 +211,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
         </div>}
         {group==="reference"?<ReferenceList rows={records} active={active} tree={tree} table={table} filters={filters}
           selected={new Set(checked.keys())} onFilters={applyFilters} onTable={setTable} onSelect={selectRow}
-          onCheck={(item,included)=>setChecked(previous=>{
-            const next=new Map(previous);
-            if(included)next.set(item.id,item);else next.delete(item.id);
-            return next;
-          })}/>
+          onCheck={(item,included)=>updateChecked([item],included)} onCheckPage={updateChecked}/>
           : records?.map(item => <button type="button" className={"recent-row" + (active?.id === item.id ? " selected" : "")}
           key={item.id} onClick={()=>selectRow(item)}>
           <Icon size={17}/><span><strong>{label(item)}</strong><small>
@@ -221,6 +247,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
             <div><dt>其他标识</dt><dd>{identifierSummary(active.fields.identifiers) || "未填写"}</dd></div>
             <div><dt>类型</dt><dd>{referenceType(active)}</dd></div>
             <div><dt>刊物或会议</dt><dd>{field(active,"venue","未填写")}</dd></div>
+            <div><dt>阅读状态</dt><dd>{READING_STATUS[field(active,"reading_status") as keyof typeof READING_STATUS]??READING_STATUS.unread}</dd></div>
             <div><dt>核验状态</dt><dd>{VERIFICATION_STATUS[field(active,"verification_status") as keyof typeof VERIFICATION_STATUS]??VERIFICATION_STATUS.unverified}</dd></div>
           </dl>
           {field(active, "abstract") && <p className="quiet-note">{field(active, "abstract")}</p>}
@@ -277,6 +304,8 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
       chosen={[...checked.values()]} onClose={()=>setBibliography(null)}/>}
     {linking&&<LinkReferences token={token} tree={tree} items={linking} onClose={()=>setLinking(null)}
       onSaved={message=>{setLinking(null);setNotice(message);onChanged();}}/>}
+    {editingStatuses&&<BatchReferenceStatus token={token} records={editingStatuses} onClose={()=>setEditingStatuses(null)}
+      onSaved={statusesSaved} onConflict={onChanged}/>}
     {recordHistory&&active&&<RecordHistory token={token} record={active} onChanged={onChanged} onClose={()=>setRecordHistory(false)}/>}
     {recordManagement&&<RecordManagement token={token} tree={tree} item={recordManagement} initialMode="archive"
       onClose={()=>setRecordManagement(null)} onChanged={()=>refreshManagedRecord(recordManagement)}/>}
