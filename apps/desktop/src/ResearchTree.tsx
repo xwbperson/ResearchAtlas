@@ -79,6 +79,7 @@ export function treeIcon(record:Item) {
 
 type DropPlacement = "inside" | "before" | "after";
 type ActiveDrop = {id:string; placement:DropPlacement};
+type NodeDrag = {items: Item[]; ids: Set<string>; kind: Item["kind"] | null};
 type Menu = {id:string; x:number; y:number; origin:HTMLButtonElement};
 
 export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCreateUnclassified,onImportUnclassified,archived,onArchiveToggle,onMove,onRename,onManage,onImport,onExport}: {
@@ -101,7 +102,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
   const [drop,setDrop]=useState<ActiveDrop|null>(null);
   const [menu,setMenu]=useState<Menu|null>(null);
   const [showEmptyUnclassified,setShowEmptyUnclassified]=useState(false);
-  const drag=useRef<Item[] | null>(null);
+  const drag=useRef<NodeDrag | null>(null);
   const menuRef=useRef<HTMLDivElement>(null);
   const listRef=useRef<HTMLDivElement>(null);
   const rowRefs=useRef(new Map<string,HTMLDivElement>());
@@ -267,12 +268,9 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
 
   function position(event:DragEvent<HTMLDivElement>, target:Item):ActiveDrop|null {
     const moving=drag.current;
-    if(!moving?.length || !event.dataTransfer.types.includes(treeMime) || normalized) return null;
-    const movingIds=new Set(moving.map(item=>item.id));
-    if(movingIds.has(target.id) || ancestorIds(target.id,known).some(id=>movingIds.has(id)))return null;
-    const roots=moveRoots(moving,known);
-    const kind=roots[0]?.kind;
-    if(!kind||roots.some(item=>item.kind!==kind))return null;
+    if(!moving?.kind || !event.dataTransfer.types.includes(treeMime) || normalized) return null;
+    const {ids, kind}=moving;
+    if(ids.has(target.id) || ancestorIds(target.id,known).some(id=>ids.has(id)))return null;
     if(target===unclassified)return {id:target.id,placement:"inside"};
     const {top,height}=event.currentTarget.getBoundingClientRect();
     const ratio=(event.clientY-top)/height;
@@ -283,11 +281,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
   }
 
   function acceptsUnclassified(event:DragEvent<HTMLDivElement>) {
-    const moving=drag.current;
-    if(!moving?.length || !event.dataTransfer.types.includes(treeMime) || normalized)return false;
-    const roots=moveRoots(moving,known);
-    const kind=roots[0]?.kind;
-    return kind!==undefined && roots.every(item=>item.kind===kind);
+    return Boolean(drag.current?.kind && event.dataTransfer.types.includes(treeMime) && !normalized);
   }
 
   const menuItem = menu && known.get(menu.id);
@@ -326,7 +320,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
         }}
         onDrop={event=>{
           const allowed=acceptsUnclassified(event);
-          const source=drag.current;
+          const source=drag.current?.items;
           drag.current=null;setDrop(null);
           if(!allowed||!source)return;
           event.preventDefault();onMove(source,{parent_id:UNCLASSIFIED_PARENT});
@@ -366,7 +360,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
           }}
           onDrop={event=>{
             const target=position(event,record);
-            const source=drag.current;
+            const source=drag.current?.items;
             drag.current=null;setDrop(null);
             if(!target||!source)return;
             event.preventDefault();
@@ -385,7 +379,10 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
             onClick={event=>void select(record,event.ctrlKey||event.metaKey,event.detail===0)} onKeyDown={event=>keyed(event,record)}
             onContextMenu={event=>{event.preventDefault();openMenu(record,event.currentTarget,event.clientX,event.clientY);}}
             draggable={!normalized} onDragStart={event=>{
-              drag.current=checked.has(record.id)?checkedRows:[record];
+              const items=checked.has(record.id)?checkedRows:[record];
+              const roots=moveRoots(items,known);
+              const kind=roots[0]?.kind;
+              drag.current={items,ids:new Set(items.map(item=>item.id)),kind:kind&&roots.every(item=>item.kind===kind)?kind:null};
               event.dataTransfer.setData(treeMime,record.id);event.dataTransfer.effectAllowed="move";
             }} onDragEnd={()=>{drag.current=null;setDrop(null);}}>
             <Icon size={16} className={record.kind==="topic"?"topic-icon":""}/>

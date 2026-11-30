@@ -21,3 +21,7 @@ export function treePathLabels(tree: readonly TreeEntry[]): Map<string, string> 
   }
   return paths;
 }
+
+export function treeLocationChoices(tree: readonly TreeEntry[], paths: ReadonlyMap<string, string>) {
+  return tree.map(({record}) => ({id: record.id, title: paths.get(record.id) ?? label(record)}));
+}

@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Archive, ArrowLeftRight, FolderTree, History, RotateCcw, Trash2 } from "lucide-react";
 import { applyTrashPurge, errorCode, errorText, field, itemType, label, previewTrashPurge, request,
   type BatchResult, type Item, type List, type Markdown, type SearchHit, type TrashPurgePreview, type TreeEntry } from "./api";
-import { Button, Empty, Modal, Pagination } from "./components";
+import { Button, Empty, Modal } from "./components";
 import { ancestorIds, isUnclassifiedRoot, UNCLASSIFIED_PARENT } from "./TreeOperations";
-import { treePathLabels } from "./treePaths";
+import { LocationPicker } from "./LocationPicker";
+import { treeLocationChoices, treePathLabels } from "./treePaths";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
 export interface BatchPreview { workspace_revision:number; changes:Change[] }
@@ -25,7 +26,6 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
 }) {
   const [mode,setMode]=useState<Mode>(initialMode);
   const [parent,setParent]=useState(initialParent??item.scope_id??"");
-  const [parentQuery,setParentQuery]=useState("");
   const [newDirection,setNewDirection]=useState(label(item)+"方向");
   const [order,setOrder]=useState(String(item.fields.sort_order??0));
   const [keepChildren,setKeepChildren]=useState(false);
@@ -35,13 +35,9 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
   const directTopics=tree.some(({record})=>record.kind==="topic"&&record.scope_id===item.id);
   const known = useMemo(()=>new Map(tree.map(({record})=>[record.id,record])),[tree]);
   const paths = useMemo(()=>treePathLabels(tree),[tree]);
-  const parents=tree.filter(({record})=>record.id!==item.id&&record.kind==="category"&&
-    record.fields.role===(item.kind==="topic"?"direction":"branch")&&!ancestorIds(record.id,known).includes(item.id));
-  const term=parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
-  const matchingParents=parents.filter(({record})=>record.id===parent ||
-    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
-  const hasParentMatch=!term || parents.some(({record})=>
-    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
+  const locations = useMemo(() => treeLocationChoices(tree.filter(({record})=>record.id!==item.id&&record.kind==="category"&&
+    record.fields.role===(item.kind==="topic"?"direction":"branch")&&!ancestorIds(record.id,known).includes(item.id)), paths),
+    [item.id, item.kind, known, paths, tree]);
 
   const actionTitle = {
     move:"移动",convert:"转换角色",archive:item.archived_at?"取消归档":"归档",delete:"移到回收站",
@@ -81,18 +77,12 @@ export function RecordManagement({token,item,tree,onClose,onChanged,initialMode=
         </button>)}
     </div>
     {mode==="move"&&<>
-      {(parents.length>20||parentQuery)&&<label>查找{item.kind==="topic"?"目标主方向":"上级分类"}
-        <input type="search" value={parentQuery} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
-      </label>}
-      {!hasParentMatch&&<p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
-      <div className="form-columns">
-      <label>{item.kind==="topic"?"目标主方向":"上级分类"}<select value={parent} disabled={busy} onChange={event=>{setParent(event.target.value);setFailure("");}}>
+      <LocationPicker name={item.kind==="topic"?"目标主方向":"上级分类"} choices={locations} value={parent}
+        disabled={busy} onChange={id=>{setParent(id);setFailure("");}}>
         <option value="">{item.kind==="topic"?"请选择主方向":"工作区根目录"}</option>
         <option value={UNCLASSIFIED_PARENT}>未分类</option>
-        {matchingParents.map(({record})=><option value={record.id} key={record.id}>{paths.get(record.id)??label(record)}</option>)}
-      </select></label>
+      </LocationPicker>
       <label>排序值<input type="number" step="1" value={order} disabled={busy} onChange={event=>{setOrder(event.target.value);setFailure("");}}/></label>
-      </div>
       {parent && parent!==UNCLASSIFIED_PARENT && <p className="quiet-note path-hint">目标位置 · {paths.get(parent)??parent}</p>}
     </>}
     {mode==="convert"&&<>
@@ -313,8 +303,6 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const [locations,setLocations]=useState<RestoreLocation[]|null>(null);
   const [locationsFailure,setLocationsFailure]=useState("");
   const [locationAttempt,setLocationAttempt]=useState(0);
-  const [locationQuery,setLocationQuery]=useState("");
-  const [locationPage,setLocationPage]=useState(0);
   const parentId = selected?.scope_id || (selected?.kind==="attachment_folder" ? field(selected,"owner_id") : null);
   useEffect(()=>{
     let active=true;
@@ -406,14 +394,7 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     finally { setBusy(false); }
   }
   const purgeRoots=purge?.preview.items.filter(item=>item.is_root)??[];
-  const locationTerm=locationQuery.trim().normalize("NFKC").toLocaleLowerCase();
-  const choices=locations?.filter(location=>location.id!==selected?.scope_id)??[];
-  const matches=choices.filter(location=>location.title.normalize("NFKC").toLocaleLowerCase().includes(locationTerm));
-  const locationLimit=100;
-  const locationPages=Math.max(1,Math.ceil(matches.length/locationLimit));
-  const locationIndex=Math.min(locationPage,locationPages-1);
-  const shownLocations=matches.slice(locationIndex*locationLimit,(locationIndex+1)*locationLimit);
-  const currentLocation=shownLocations.some(location=>location.id===destination)?null:choices.find(location=>location.id===destination);
+  const choices=useMemo(() => locations?.filter(location=>location.id!==selected?.scope_id)??[], [locations, selected?.scope_id]);
   const canRestoreUnclassified=!!selected&&(selected.kind==="category"||selected.kind==="topic")&&!isUnclassifiedRoot(selected);
   const originalParentDeleted=originalParent?.record.id===parentId&&!!originalParent?.record.deleted_at;
   return <Modal title="工作区回收站" wide onClose={()=>{if (!busy) onClose();}}>
@@ -421,7 +402,7 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     {loading&&<p role="status">正在读取回收站</p>}
     {!loading&&<div className="task-list">{rows.map(item=><button type="button" key={item.id}
       className={"recent-row"+(selected?.id===item.id?" selected":"")} disabled={busy||!!purge}
-      onClick={()=>{setSelected(item);setDestination("original");setLocationQuery("");setLocationPage(0);setFailure("");setNotice("");}}>
+      onClick={()=>{setSelected(item);setDestination("original");setFailure("");setNotice("");}}>
       <Trash2 size={16}/><span><strong>{label(item)}</strong><small>{itemType(item)} · {item.deleted_at?new Date(item.deleted_at).toLocaleString():""}</small></span>
     </button>)}</div>}
     {!loading&&!rows.length&&!failure&&<Empty icon={Trash2} title="回收站为空"/>}
@@ -430,22 +411,13 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
       <p className="muted">原位置 {originalParent ? originalParent.path.join(" / ")+(originalParentDeleted?"（在回收站）":originalParent.archived?"（已归档）":"")
         : parentId ?? "工作区根目录"}</p>
       {originalParentDeleted&&hasRestoreLocation(selected)&&<p className="quiet-note">原上级在回收站。请先恢复上级，或选择其他恢复位置。</p>}
-      {hasRestoreLocation(selected)&&(choices.length>20||locationQuery)&&<label>查找恢复位置
-        <input type="search" value={locationQuery} disabled={busy} placeholder="名称或上级路径"
-          onChange={event=>{setLocationQuery(event.target.value);setLocationPage(0);}}/>
-      </label>}
-      {hasRestoreLocation(selected)&&<label>恢复位置<select value={destination} disabled={busy}
-        onChange={event=>{setDestination(event.target.value);setFailure("");}}>
+      {hasRestoreLocation(selected)&&<LocationPicker key={selected.id} name="恢复位置" choices={choices} value={destination}
+        disabled={busy} onChange={id=>{setDestination(id);setFailure("");}}>
         <option value="original" disabled={originalParentDeleted}>原位置{originalParentDeleted?"（上级在回收站）":""}</option>
         {selected.kind==="category"&&<option value="root">工作区根目录</option>}
         {selected.kind==="attachment_folder"&&locations&&<option value="root">所属对象的附件根目录</option>}
         {canRestoreUnclassified&&<option value={UNCLASSIFIED_PARENT}>{selected.kind==="topic"?"未分类 / 待归类选题":"未分类"}</option>}
-        {currentLocation&&<option value={currentLocation.id}>{currentLocation.title}</option>}
-        {shownLocations.map(location=>
-          <option value={location.id} key={location.id}>{location.title}</option>)}
-      </select></label>}
-      {locationTerm&&!matches.length&&<p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
-      <Pagination page={locationIndex} pages={locationPages} label="恢复位置分页" onChange={setLocationPage} disabled={busy}/>
+      </LocationPicker>}
       {hasRestoreLocation(selected) && locationsFailure && <div className="inline-actions">
         <span role="alert" className="form-error">{locationsFailure}</span>
         <Button disabled={busy} onClick={()=>setLocationAttempt(value=>value+1)}>重试读取恢复位置</Button>

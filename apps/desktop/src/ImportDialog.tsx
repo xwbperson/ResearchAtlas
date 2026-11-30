@@ -7,7 +7,8 @@ import { PackageLimitFields } from "./WorkspaceTools";
 import { ImportReportView, ImportReviewDialog, ImportUndo, locateImportResult, type ImportOutcome, type ImportReport, type ImportResult } from "./ImportResults";
 import { ReferenceImportReview, type ArchivedReferenceRecord, type ReferenceChoice, type ReferenceConflict } from "./ReferenceImportReview";
 import { isUnclassifiedRoot, UNCLASSIFIED_PARENT } from "./TreeOperations";
-import { treePathLabels } from "./treePaths";
+import { LocationPicker } from "./LocationPicker";
+import { treeLocationChoices, treePathLabels } from "./treePaths";
 
 type Source = { ticket: string; name: string };
 type WireRoot = { local: string } | { id: string };
@@ -78,7 +79,6 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [source, setSource] = useState<Source | null>(null);
   const [details, setDetails] = useState<PackageDetails | null>(null);
   const [chosenParent, setParent] = useState<string|null>(null);
-  const [parentQuery, setParentQuery] = useState("");
   const [portable, setPortable] = useState(false);
   const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
   const [scopeQuery, setScopeQuery] = useState("");
@@ -145,8 +145,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const returning = sourceTask && !portable;
   const parentRole = details && mountRole(details, effectiveRoots);
   const topicScope = parentRole === "direction";
-  const candidates = tree.filter(({record}) => record.kind === "category" && record.fields.role === parentRole);
+  const candidates = useMemo(() => tree.filter(({record}) => record.kind === "category" && record.fields.role === parentRole),
+    [parentRole, tree]);
   const paths = useMemo(() => treePathLabels(tree), [tree]);
+  const locations = useMemo(() => treeLocationChoices(candidates, paths), [candidates, paths]);
   const canUseUnclassified = Boolean(details?.only_create && parentRole && !topicTarget && !returning);
   const contextParent = details?.only_create && context?.kind === "topic" && topicScope
     ? context.scope_id : context?.id;
@@ -160,11 +162,6 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const mountAtRoot = parent === "root";
   const mountUnclassified = parent === UNCLASSIFIED_PARENT;
   const unclassifiedBlocked = unclassifiedEntry && Boolean(details) && (returning || parentRole === null);
-  const parentTerm = parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
-  const matchingParents = candidates.filter(({record}) => record.id === parent ||
-    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(parentTerm));
-  const hasParentMatch = !parentTerm || candidates.some(({record}) =>
-    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(parentTerm));
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
   const scopePaths = useMemo(() => details ? selectablePaths(details.records) : [], [details]);
   const selectTopics = Boolean(topicTarget) || type === "selection" && topicScope;
@@ -236,7 +233,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       if (!selected) return;
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
-      setSelectedRoots([]); setPortable(false); setParent(null); setParentQuery(""); setMapping({}); setMissing(null); setMissingMapped(null);
+      setSelectedRoots([]); setPortable(false); setParent(null); setMapping({}); setMissing(null); setMissingMapped(null);
       setScopeQuery(""); setScopePage(0);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setSkipPage(0); setOnlySkipped(false);
@@ -548,18 +545,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             {task.status !== "open" && " · 任务已关闭或取消"}</p>}
           {taskError && <p className="form-error">{taskError}</p>}
         </div>}
-        {allowedParent && (candidates.length > 20 || parentQuery) && <label>查找{topicScope ? "目标方向" : "上级分类"}
-          <input type="search" value={parentQuery} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
-        </label>}
-        {allowedParent && !hasParentMatch && <p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
-        {allowedParent && <label>{topicScope ? "目标方向" : "上级分类"}<select value={parent} onChange={event => {
-          setParent(event.target.value); clearSnapshotReview();
+        {allowedParent && <LocationPicker key={source?.ticket} name={topicScope ? "目标方向" : "上级分类"}
+          choices={locations} value={parent} disabled={!!busy} onChange={id => {
+          setParent(id); clearSnapshotReview();
         }}>
           <option value="">{topicScope ? "依据包内容或显式映射" : "保留包内层级，根记录可直接挂在工作区"}</option>
           {canMountAtRoot&&<option value="root">把选中根记录挂到工作区根目录</option>}
           {canUseUnclassified&&<option value={UNCLASSIFIED_PARENT}>未分类</option>}
-          {matchingParents.map(({record}) => <option key={record.id} value={record.id}>{paths.get(record.id) ?? label(record)}</option>)}
-        </select></label>}
+        </LocationPicker>}
         {allowedParent && parent && parent !== "root" && <p className="quiet-note path-hint">所选位置 · {mountUnclassified?"未分类":paths.get(parent) ?? parent}</p>}
         {missing && !returning && <div className="output-result">
           <h4>映射包外引用</h4><p className="muted">来源 ID {missing}</p>

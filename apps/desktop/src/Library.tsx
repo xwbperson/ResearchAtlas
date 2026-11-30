@@ -13,10 +13,11 @@ import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
 import { ImportantTopics, ResearchChildren, ResearchSnapshot, useResearchOverview, type ChildListMemory } from "./ResearchOverview";
 import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
 import { isUnclassifiedRoot, TreeMoveDialog, TreeRenameDialog, UNCLASSIFIED_PARENT, type TreeDestination } from "./TreeOperations";
+import { LocationPicker } from "./LocationPicker";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
 import type { MaterialKind } from "./MaterialPicker";
-import { treePathLabels } from "./treePaths";
+import { treeLocationChoices, treePathLabels } from "./treePaths";
 import { SimilarTopicNotice, useSimilarTopics } from "./TopicSimilarity";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
@@ -556,22 +557,17 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
 }) {
   const [selectedKind, setSelectedKind] = useState<CreateKind>("branch");
   const [parentId, setParentId] = useState("");
-  const [parentQuery, setParentQuery] = useState("");
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const kind = target?.kind ?? selectedKind;
   const fixedParent = target?.parent;
   const unclassified = kind === "topic" && (target?.unclassified === true || !fixedParent && parentId === UNCLASSIFIED_PARENT);
-  const candidates = tree.filter(({ record }) => !record.deleted_at && record.kind === "category" &&
-    record.fields.role === (kind === "topic" ? "direction" : "branch"));
+  const candidates = useMemo(() => tree.filter(({ record }) => !record.deleted_at && record.kind === "category" &&
+    record.fields.role === (kind === "topic" ? "direction" : "branch")), [kind, tree]);
   const chosen = candidates.find(({ record }) => record.id === (fixedParent?.id ?? parentId))?.record;
   const paths = useMemo(() => treePathLabels(tree), [tree]);
-  const term = parentQuery.trim().normalize("NFKC").toLocaleLowerCase();
-  const matchingParents = candidates.filter(({record}) => record.id === chosen?.id ||
-    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
-  const hasParentMatch = !term || candidates.some(({record}) =>
-    (paths.get(record.id) ?? label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
+  const locations = useMemo(() => treeLocationChoices(candidates, paths), [candidates, paths]);
   const parentLabel = kind === "topic" ? "主方向" : "上级分类";
   const similar = useSimilarTopics(token, title, kind === "topic");
   const canCreate = Boolean(!busy && !similar.pending && title.trim() && (unclassified || chosen || (!fixedParent && kind !== "topic")));
@@ -595,25 +591,19 @@ export function CreateForm({ token, target, tree, onCancel, onCreated }: {
   return <Modal title={target ? "新建" + CREATE_LABELS[kind] : "新建科研对象"} onClose={()=>{if(!busy)onCancel();}}>
     <form onSubmit={event => { event.preventDefault(); void create(); }}>
       {!target && <label>类型<select value={kind} disabled={busy} onChange={event => {
-        setSelectedKind(event.target.value as CreateKind);setParentId("");setParentQuery("");
+        setSelectedKind(event.target.value as CreateKind);setParentId("");
       }}>
         {Object.entries(CREATE_LABELS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>}
       <label>名称<input required value={title} disabled={busy} onChange={event => setTitle(event.target.value)} autoFocus /></label>
       <SimilarTopicNotice check={similar} directionId={chosen?.id}/>
-      {!fixedParent && !target?.unclassified && (candidates.length > 20 || parentQuery) && <label>查找{parentLabel}
-        <input type="search" value={parentQuery} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>setParentQuery(event.target.value)}/>
-      </label>}
-      {!hasParentMatch && <p className="muted" role="status">没有匹配的位置，已选位置会继续保留。</p>}
       {fixedParent ? <label>{parentLabel}<input value={paths.get(fixedParent.id) ?? label(chosen ?? fixedParent)} readOnly /></label>
       : target?.unclassified ? <label>{parentLabel}<input value="未分类" readOnly /></label>
-      : <label>{parentLabel}<select required={kind === "topic"} disabled={busy} value={unclassified ? UNCLASSIFIED_PARENT : chosen?.id ?? ""} onChange={event => setParentId(event.target.value)}>
+      : <LocationPicker key={kind} name={parentLabel} choices={locations} required={kind === "topic"}
+        disabled={busy} value={unclassified ? UNCLASSIFIED_PARENT : chosen?.id ?? ""} onChange={setParentId}>
         <option value="">{kind === "topic" ? "请选择方向" : "工作区根目录"}</option>
         {kind==="topic" && <option value={UNCLASSIFIED_PARENT}>未分类</option>}
-        {matchingParents.map(({ record }) => <option key={record.id} value={record.id}>
-          {paths.get(record.id) ?? label(record)}
-        </option>)}
-      </select></label>}
+      </LocationPicker>}
       {!fixedParent && chosen && <p className="quiet-note path-hint">所选位置 · {paths.get(chosen.id) ?? label(chosen)}</p>}
       {fixedParent && !chosen && <p className="form-error" role="alert">当前{parentLabel}已不可用，请重新打开新建窗口。</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
