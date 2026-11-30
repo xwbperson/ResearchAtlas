@@ -2254,7 +2254,7 @@ fn workspace_search_filters_roles_scope_and_archived_ancestors_and_centers_excer
         {"action":"create","kind":"category","id":archived,"fields":{"role":"branch","title":"旧分支"}},
         {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"中文对象方向","parent_id":active,"content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
         {"action":"create","kind":"category","id":archived_direction,"fields":{"role":"direction","title":"中文对象旧方向","parent_id":archived,"content_template_id":common::DIRECTION_TEMPLATE,"content_template_version":1}},
-        {"action":"create","kind":"reference","id":reference,"fields":{"type":"article","title":"虚构文献","year":9876}}
+        {"action":"create","kind":"reference","id":reference,"fields":{"type":"article","title":"虚构中文对象文献","year":9876}}
     ]})).unwrap();
     let mut sections = Vec::new();
     for id in [direction, archived_direction] {
@@ -2339,4 +2339,15 @@ fn workspace_search_filters_roles_scope_and_archived_ancestors_and_centers_excer
         })
         .unwrap();
     assert_eq!(year.items[0].record.id, reference);
+    let graph_objects = workspace
+        .search(SearchQuery {
+            query: "中文对象".into(),
+            kinds: Some(vec![Kind::Reference, Kind::Resource]),
+            limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(graph_objects.items.len(), 1);
+    assert_eq!(graph_objects.items[0].record.id, reference);
+    assert!(graph_objects.next_cursor.is_none());
 }

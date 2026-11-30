@@ -567,6 +567,8 @@ kbd {
 .map-detail .section-title { align-items:flex-start; flex-wrap:wrap; }
 .map-detail .quiet-note, .map-detail > p { overflow-wrap:anywhere; white-space:pre-wrap; }
 .map-connection-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; max-height:230px; overflow:auto; }
+.map-search-results { margin-block:10px; }
+.map-search-list { max-height:220px; overflow:auto; }
 .map-options { margin-block:10px; }
 @media (max-width:1100px) {
   .map-workspace.with-inspector { grid-template-columns:minmax(0,1fr); }

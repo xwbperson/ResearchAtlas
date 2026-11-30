@@ -28,6 +28,8 @@ pub struct TreeEntry {
 pub struct SearchQuery {
     pub query: String,
     pub kind: Option<Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<Kind>>,
     pub role: Option<String>,
     pub scope_id: Option<Uuid>,
     pub cursor: Option<Uuid>,
@@ -680,6 +682,7 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
          FROM search_index JOIN records AS record ON search_index.record_id = record.id
          WHERE record.deleted_at IS NULL AND (?1 IS NULL OR record.id > ?1)
              AND (?2 IS NULL OR record.kind = ?2)
+             AND (?8 IS NULL OR record.kind IN (SELECT value FROM json_each(?8)))
              AND (?3 IS NULL OR record.id IN (SELECT id FROM scope_ids))
              AND (?4 OR record.id NOT IN (SELECT id FROM archived_tree))
              AND (?7 IS NULL OR (record.kind='category' AND json_extract(record.fields,'$.role')=?7))
@@ -697,6 +700,11 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
                 text,
                 (limit + 1) as i64,
                 query.role,
+                query
+                    .kinds
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ],
             |row| {
                 Ok((

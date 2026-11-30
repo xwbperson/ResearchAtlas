@@ -39,6 +39,8 @@
 
 `relation graph --root <对象 UUID>` 读取中心节点的 1–3 跳关系。JSON 参数 `node_types` 限制邻域节点类型，省略时使用默认类型。可结合 `relation_types`、`include_attachments` 和 `include_archived` 使用。中心节点始终保留，连线返回关系 ID、说明、来源和修订号。
 
+需要查找图谱中心时，可用 `search query` 并通过 JSON 参数 `kinds` 传入允许的对象类型数组。类型筛选先于分页，继续读取时保持类型和归档选项一致。
+
 `prompt render` 可在 JSON 中传入 `target_id`、临时变量 `values` 和 `include_constraints`。可选 `context` 支持 `include_topics`、非个人板块 ID 数组 `sections`、`include_content_template`、`include_score_template` 及 `include_specifications`。响应的 `text` 是可直接复制的全文，`included_context` 列出已带入的内容。
 
 `task preview` 在不登记任务的情况下返回将使用的授权、提示词和上下文文件清单。将同一份任务参数连同响应中的 `operation_id` 与 `plan` 交给 `task create`，即可确认登记。若实际上下文与预览不一致，需重新预览。

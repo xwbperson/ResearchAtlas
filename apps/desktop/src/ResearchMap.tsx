@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { BookOpen, ChevronDown, ChevronRight, Download, FileText, Folder, GitFork, Hash, LocateFixed, Maximize2, Paperclip, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
-import { errorText, field, label, request, researchStatus, saveMapImage, type GraphEdge, type ResearchGraph, type Item, type TreeEntry } from "./api";
+import { errorCode, errorText, field, label, request, researchStatus, saveMapImage, type GraphEdge, type ResearchGraph,
+  type Item, type List, type SearchHit, type TreeEntry } from "./api";
 import { Button, Empty, Pagination } from "./components";
 import type { EvaluationOverview } from "./Evaluation";
 import { layoutScene, locateTreeNode, projectKeywords, topicTotals } from "./mapScene";
@@ -65,6 +66,8 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const [scale,setScale]=useState(1);
   const [query,setQuery]=useState("");
   const [choicePage,setChoicePage]=useState(0);
+  const [searchCursors,setSearchCursors]=useState<(string|null)[]>([null]);
+  const [searchPage,setSearchPage]=useState<{key:string;data?:List<SearchHit>;error?:string}|null>(null);
   const [relation,setRelation]=useState(initial.relation);
   const [limit,setLimit]=useState(initial.limit);
   const [includeAttachments,setIncludeAttachments]=useState(initial.includeAttachments);
@@ -97,7 +100,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const tree=treeData?.archived===includeArchived?treeData.items:NO_TREE;
   const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const chosenRoot=tree.find(({record})=>record.id===selectedRoot)?.record.id??"";
-  const root=mode==="graph" ? chosenRoot || tree.find(({record})=>record.fields.role==="direction")?.record.id || tree[0]?.record.id || "" : chosenRoot;
+  const root=mode==="graph" ? selectedRoot || tree.find(({record})=>record.fields.role==="direction")?.record.id || tree[0]?.record.id || "" : chosenRoot;
   const workspaceRoot="workspace:"+workspaceId;
   const graphKey=JSON.stringify([root,hops,limit,includeAttachments,relation,includeArchived,nodeKinds,epoch]);
   const layoutKey=JSON.stringify([mode,root,direction]);
@@ -137,9 +140,33 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
       include_archived:includeArchived,node_types:includeAttachments?[...nodeKinds,"attachment"]:nodeKinds,
       relation_types:relation?[relation]:[]}).then(data=>{
       if(active)setGraph({key:graphKey,data});
-    }).catch(error=>{if(active)setGraphFailure(errorText(error));});
+    }).catch(error=>{
+      if(!active)return;
+      if(selectedRoot===root&&["RECORD_NOT_FOUND","INVALID_INPUT"].includes(errorCode(error))){
+        setSelectedRoot("");setFocusedId(null);setEdgeId(null);setLocating(null);
+        setFailure("原中心节点当前不可显示，已返回默认范围。");
+      }else setGraphFailure(errorText(error));
+    });
     return()=>{active=false;};
-  },[graphKey,hops,includeAttachments,includeArchived,nodeKinds,limit,mode,relation,root,token,retry]);
+  },[graphKey,hops,includeAttachments,includeArchived,nodeKinds,limit,mode,relation,root,selectedRoot,token,retry]);
+
+  const term=query.trim();
+  const searchCursor=searchCursors.at(-1)??null;
+  const searchKey=JSON.stringify([token,epoch,term,searchCursor,includeArchived,includeAttachments,retry]);
+  const matchesPage=searchPage?.key===searchKey?searchPage:null;
+  const nextSearchCursor=matchesPage?.data?.next_cursor??null;
+  useEffect(()=>{
+    if(mode!=="graph"||!term)return;
+    let active=true;
+    const timer=window.setTimeout(()=>{
+      void request<List<SearchHit>>(token,"search query",{
+        query:term, kinds:includeAttachments?[...DEFAULT_NODES,"attachment"]:DEFAULT_NODES,
+        cursor:searchCursor, limit:25, include_archived:includeArchived,
+      }).then(data=>{if(active)setSearchPage({key:searchKey,data});})
+        .catch(error=>{if(active)setSearchPage({key:searchKey,error:errorText(error)});});
+    },180);
+    return()=>{active=false;window.clearTimeout(timer);};
+  },[mode,term,token,searchCursor,includeArchived,includeAttachments,searchKey]);
 
   const view=useMemo<MapView>(()=>{
     if(mode==="graph"){
@@ -199,7 +226,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const choicePages=Math.max(1,Math.ceil(choiceMatches.length/200));
   const choiceIndex=Math.min(choicePage,choicePages-1);
   const filteredChoices=choiceMatches.slice(choiceIndex*200,(choiceIndex+1)*200);
-  const rootRecord=tree.find(({record})=>record.id===root)?.record;
+  const rootRecord=records.get(root)??tree.find(({record})=>record.id===root)?.record;
   const currentFocus=focusedId?records.get(focusedId)??null:null;
   const activeEdge=edgeId?view.edges.find(edge=>edge.id===edgeId)??null:null;
   const neighbors=useMemo(()=>{
@@ -228,15 +255,24 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
     setFailure("");
     const match=view.nodes.find(({record})=>matches(record));
     if(match){setLocating(match.record.id);return;}
+    if(mode==="graph"){
+      const target=matchesPage?.data?.items[0];
+      if(target)locateGraphNode(target.record.id);
+      else if(matchesPage?.data)setFailure("未找到匹配节点");
+      return;
+    }
     const target=filteredChoices[0];
     if(!target){setFailure("未找到匹配节点");return;}
-    if(mode==="graph"){
-      setSelectedRoot(target.record.id);setLocating(target.record.id);return;
-    }
     const targetLayout=locateTreeNode(target.record,tree,treeBranches,limit);
     setSelectedRoot(targetLayout.root);
     setExpanded(current=>({...current,...targetLayout.expanded}));
     setLocating(target.record.id);
+  }
+
+  function locateGraphNode(id:string) {
+    setFailure("");
+    if(!records.has(id))chooseRoot(id);
+    setLocating(id);
   }
 
   async function exportImage(){
@@ -256,6 +292,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
 
   function switchMode(next:"tree"|"graph") {
     if(mode===next)return;
+    setSearchCursors([null]);
     setMode(next);setFocusedId(null);setEdgeId(null);setLocating(null);setFailure("");
   }
 
@@ -314,17 +351,17 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
     </header>
     <div className="evaluation-controls">
       <form className="toolbar" onSubmit={event=>{event.preventDefault();locate();}}>
-        <Search size={17}/><input value={query} placeholder="查找节点或分类路径" aria-label="查找图中节点" onChange={event=>{
-          setQuery(event.target.value);setChoicePage(0);
+        <Search size={17}/><input value={query} placeholder={mode==="graph"?"查找文献、资源或科研对象":"查找节点或分类路径"} aria-label="查找图中节点" onChange={event=>{
+          setQuery(event.target.value);setChoicePage(0);setSearchCursors([null]);setFailure("");
         }}/>
         <Button type="submit" disabled={!query.trim()}>定位</Button>
       </form>
       <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select className="path-select" value={root} onChange={event=>chooseRoot(event.target.value)}>
         {mode==="tree"&&<option value="">整个工作区</option>}
-        {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?(paths.get(root)??label(rootRecord)):root}</option>}
+        {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?(paths.get(root)??mapNodeTitle(rootRecord)):root}</option>}
         {filteredChoices.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
-      <div><span className="muted" role="status">匹配 {choiceMatches.length.toLocaleString()} 个节点</span>
+      <div><span className="muted" role="status">匹配 {choiceMatches.length.toLocaleString()} 个分类树节点</span>
         <Pagination page={choiceIndex} pages={choicePages} label="地图范围分页" onChange={setChoicePage}/></div>
       {mode==="tree" ? <label className="toolbar-label">层级<select value={levels} onChange={event=>{setLevels(Number(event.target.value));setExpanded({});}}>
         {LEVELS.map(depth=><option key={depth}>{depth}</option>)}
@@ -338,7 +375,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
             .map(([key,title])=><option value={key} key={key}>{title}</option>)}
         </select></label>
         <label className="check-field"><input type="checkbox" checked={includeAttachments} onChange={event=>{
-          setIncludeAttachments(event.target.checked);
+          setIncludeAttachments(event.target.checked);setSearchCursors([null]);
           if(!event.target.checked&&relation==="attachment_link")setRelation("");
         }}/>显示附件</label>
       </>}
@@ -349,7 +386,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
         onChange={event=>{setDirection(event.target.value==="vertical"?"vertical":"horizontal");canvas.current?.scrollTo(0,0);}}>
         <option value="horizontal">横向</option><option value="vertical">纵向</option></select></label>
       <label className="check-field"><input type="checkbox" checked={includeArchived} onChange={event=>{
-        setIncludeArchived(event.target.checked);setChoicePage(0);setLocating(null);setFailure("");
+        setIncludeArchived(event.target.checked);setChoicePage(0);setSearchCursors([null]);setLocating(null);setFailure("");
       }}/>包含归档</label>
       <Button icon={ZoomOut} aria-label="缩小" onClick={()=>setScale(current=>Math.max(.01,current/1.2))}/>
       <Button icon={ZoomIn} aria-label="放大" onClick={()=>setScale(current=>Math.min(2,current*1.2))}/>
@@ -367,6 +404,22 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
       </select></label>
       <Button icon={Download} disabled={saving||!view.nodes.length} onClick={()=>void exportImage()}>{saving?"正在生成图片":"导出当前范围"}</Button>
     </div>
+    {mode==="graph"&&term&&<section className="surface map-search-results" aria-label="工作区图谱搜索结果">
+      {matchesPage?.error?<div className="inline-alert" role="alert"><p>{matchesPage.error}</p>
+        <Button onClick={()=>setRetry(count=>count+1)}>重试搜索</Button></div>
+        : !matchesPage?.data?<p className="muted" role="status">正在搜索工作区</p>
+        : matchesPage.data.items.length===0?<p className="muted" role="status">工作区中没有匹配的图谱对象</p>
+        : <div className="map-search-list">{matchesPage.data.items.map(({record,path,archived})=>
+          <button type="button" key={record.id} className="recent-row" onClick={()=>locateGraphNode(record.id)}>
+            <Search size={16}/><span><strong>{mapNodeTitle(record)}</strong>
+              <small>{[mapNodeType(record),path.slice(0,-1).join(" / "),archived?"已归档":""].filter(Boolean).join(" · ")}</small></span>
+          </button>)}</div>}
+      {matchesPage?.data&&(searchCursors.length>1||nextSearchCursor)&&<nav className="pagination" aria-label="图谱搜索分页">
+        <Button disabled={searchCursors.length===1} onClick={()=>setSearchCursors(searchCursors.slice(0,-1))}>上一页</Button>
+        <span className="muted">第 {searchCursors.length} 页</span>
+        <Button disabled={!nextSearchCursor} onClick={()=>{if(nextSearchCursor)setSearchCursors([...searchCursors,nextSearchCursor]);}}>下一页</Button>
+      </nav>}
+    </section>}
     <details className="map-options"><summary>可见节点与标签</summary>
       <div className="evaluation-controls">
         {mode==="graph"&&NODE_KINDS.filter(([key])=>key!=="attachment").map(([key,title])=>
@@ -449,7 +502,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
         <p className="muted">{mapNodeType(currentFocus)}{isMapItem(currentFocus)&&currentFocus.archived_at?" · 已归档":""}</p></div>
         <div className="page-actions">
           {isMapItem(currentFocus)&&<Button onClick={()=>openRecord(currentFocus)}>打开详情</Button>}
-          {mode==="graph"&&(currentFocus.kind==="category"||currentFocus.kind==="topic")&&currentFocus.id!==root&&
+          {mode==="graph"&&isMapItem(currentFocus)&&currentFocus.id!==root&&
             <Button onClick={()=>{chooseRoot(currentFocus.id);setLocating(currentFocus.id);}}>设为中心</Button>}
         </div>
       </div>
