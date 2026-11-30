@@ -372,6 +372,13 @@ fn action_command(group: &'static str, action: &'static str) -> Command {
                 .help("恢复到未分类"),
         );
     }
+    if group == "reference" && action == "catalogue" {
+        command = command.arg(
+            Arg::new("source")
+                .long("source")
+                .help("按录入来源筛选，例如 manual、import 或 ai"),
+        );
+    }
     command
 }
 
@@ -445,6 +452,12 @@ fn payload(arguments: &ArgMatches, group: &str, action: &str) -> Result<Value> {
         && let Some(title) = arguments.get_one::<String>("title")
     {
         map.insert("title".into(), json!(title));
+    }
+    if group == "reference"
+        && action == "catalogue"
+        && let Some(source) = arguments.get_one::<String>("source")
+    {
+        map.insert("source".into(), json!(source));
     }
     if let Some(file) = arguments.get_one::<PathBuf>("body-file") {
         let bytes = fs::read(file)?;

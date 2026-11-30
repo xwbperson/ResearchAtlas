@@ -20,7 +20,7 @@ import { candidateReasons, IdentifierFields, identifiersChanged, identifierSumma
   type ReferenceCandidate, type ReferenceCandidatePage } from "./ReferenceIdentifiers";
 import { ImportDialog } from "./ImportDialog";
 import { PROMPT_ROLES, PromptProperties, promptVariables } from "./PromptTools";
-import { BatchReferenceStatus, DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceType,
+import { BatchReferenceStatus, DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceSource, referenceType,
   REFERENCE_TYPES, READING_STATUS, VERIFICATION_STATUS, type ReferenceFilters } from "./ReferenceCatalogue";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
@@ -194,7 +194,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
     {notice&&<p className="muted" role="status">{notice}</p>}
     <div className={group==="reference"&&table?"catalogue-grid reference-table-mode":"catalogue-grid"}>
       <div className="surface catalogue-list">
-        <div className="toolbar"><Search size={16}/><input aria-label={"搜索" + name} placeholder={group === "reference" ? "标题、作者、DOI 或年份" : "搜索提示词"}
+        <div className="toolbar"><Search size={16}/><input aria-label={"搜索" + name} placeholder={group === "reference" ? "题名、作者、关键词、DOI 等" : "搜索提示词"}
           value={query} onChange={event => {setQuery(event.target.value);resetReferencePage();}}/></div>
         {group==="prompt"&&<div className="prompt-filters">
           <label>分组<input list="prompt-groups" value={promptGroup}
@@ -249,6 +249,8 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
             <div><dt>刊物或会议</dt><dd>{field(active,"venue","未填写")}</dd></div>
             <div><dt>阅读状态</dt><dd>{READING_STATUS[field(active,"reading_status") as keyof typeof READING_STATUS]??READING_STATUS.unread}</dd></div>
             <div><dt>核验状态</dt><dd>{VERIFICATION_STATUS[field(active,"verification_status") as keyof typeof VERIFICATION_STATUS]??VERIFICATION_STATUS.unverified}</dd></div>
+            <div><dt>录入来源</dt><dd>{referenceSource(active)}</dd></div>
+            {field(active,"source_note")&&<div><dt>来源说明及核验依据</dt><dd>{field(active,"source_note")}</dd></div>}
           </dl>
           {field(active, "abstract") && <p className="quiet-note">{field(active, "abstract")}</p>}
           {field(active, "url") && <Button icon={ArrowRight} onClick={() => void openResearchLink(field(active, "url")).catch(onError)}>打开来源</Button>}

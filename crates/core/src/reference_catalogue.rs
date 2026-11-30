@@ -20,6 +20,7 @@ pub(crate) struct CatalogueQuery {
     year: Option<i64>,
     reading_status: Option<String>,
     verification_status: Option<String>,
+    source: Option<String>,
     owner_id: Option<Uuid>,
     include_related: bool,
     include_archived: bool,
@@ -192,6 +193,7 @@ impl Workspace {
                    AND (?6 IS NULL OR json_extract(ref.fields,'$.year')=?6)
                    AND (?7 IS NULL OR coalesce(json_extract(ref.fields,'$.reading_status'),'unread')=?7)
                    AND (?8 IS NULL OR coalesce(json_extract(ref.fields,'$.verification_status'),'unverified')=?8)
+                   AND (?11 IS NULL OR ref.source=?11)
                    AND {search_predicate}
                    AND (?1 IS NULL OR ref.id IN (
                        SELECT json_extract(link.fields,'$.to_id') FROM owners
@@ -206,7 +208,7 @@ impl Workspace {
                 params![query.owner_id.map(|id|id.to_string()), query.include_archived, !query.include_related,
                     query.cursor.map(|id|id.to_string()), query.reference_type, query.year,
                     query.reading_status, query.verification_status, text,
-                    (limit+1) as i64],
+                    (limit+1) as i64, query.source],
                 |row| row.get::<_, String>(0),
             )?.collect::<std::result::Result<Vec<_>, _>>()?;
             let items = ids.iter().take(limit).map(|id| read_record(db,id)).collect::<Result<Vec<_>>>()?;

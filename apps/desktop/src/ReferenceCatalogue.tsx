@@ -12,41 +12,51 @@ export const REFERENCE_TYPES = {
 } as const;
 export const READING_STATUS = {unread:"未读", reading:"阅读中", read:"已读"} as const;
 export const VERIFICATION_STATUS = {unverified:"待核验", partially_verified:"部分核验", verified:"已核验"} as const;
+const REFERENCE_SOURCES: Record<string, string> = {manual:"手动录入", import:"数据包或题录导入", ai:"AI 调研导入"};
 
 export interface ReferenceFilters {
   type: string;
   year: string;
   reading_status: string;
   verification_status: string;
+  source: string;
   owner_id: string;
+  include_related: boolean;
   include_archived: boolean;
 }
 
 export const DEFAULT_REFERENCE_FILTERS: ReferenceFilters = {
-  type:"", year:"", reading_status:"", verification_status:"", owner_id:"", include_archived:false,
+  type:"", year:"", reading_status:"", verification_status:"", source:"", owner_id:"", include_related:false, include_archived:false,
 };
 
 export function referenceList(token:string, query:string, filters:ReferenceFilters, cursor:string|null) {
   return request<List<Item>>(token,"reference catalogue",{
     query, type:filters.type||null, year:filters.year?Number(filters.year):null,
     reading_status:filters.reading_status||null, verification_status:filters.verification_status||null,
-    owner_id:filters.owner_id||null, include_archived:filters.include_archived, cursor, limit:40,
+    source:filters.source||null, owner_id:filters.owner_id||null, include_related:filters.include_related,
+    include_archived:filters.include_archived, cursor, limit:40,
   });
 }
 
 const COLUMNS = [
   ["authors","作者"],["year","年份"],["type","类型"],["venue","刊物或会议"],["doi","DOI"],
-  ["reading_status","阅读状态"],["verification_status","核验状态"],["updated","更新时间"],
+  ["keywords","关键词"],["source","录入来源"],["reading_status","阅读状态"],
+  ["verification_status","核验状态"],["updated","更新时间"],
 ] as const;
 
 export function referenceType(record:Item) {
   return REFERENCE_TYPES[field(record,"type") as keyof typeof REFERENCE_TYPES] ?? "其他";
 }
 
+export function referenceSource(record:Item) {
+  return REFERENCE_SOURCES[record.source] ?? record.source;
+}
+
 function columnValue(record: Item, key: typeof COLUMNS[number][0]) {
-  if (key==="authors") return words(record,"authors").join("、") || "—";
+  if (key==="authors"||key==="keywords") return words(record,key).join("、") || "—";
   if (key==="year") return String(record.fields.year??"—");
   if (key==="type") return referenceType(record);
+  if (key==="source") return referenceSource(record);
   if (key==="reading_status") return READING_STATUS[field(record,key) as keyof typeof READING_STATUS] ?? READING_STATUS.unread;
   if (key==="verification_status") return VERIFICATION_STATUS[field(record,key) as keyof typeof VERIFICATION_STATUS] ?? VERIFICATION_STATUS.unverified;
   if (key==="updated") return new Date(record.updated_at).toLocaleDateString();
@@ -71,8 +81,9 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
   const shown=COLUMNS.filter(([key])=>columns.has(key));
   const choices=([
     ["type","类型",REFERENCE_TYPES],["reading_status","阅读状态",READING_STATUS],
-    ["verification_status","核验状态",VERIFICATION_STATUS],
+    ["verification_status","核验状态",VERIFICATION_STATUS],["source","录入来源",REFERENCE_SOURCES],
   ] as const);
+  const owner = tree.find(({record}) => record.id === filters.owner_id)?.record;
   const checkbox=(record:Item)=><input type="checkbox" aria-label={"选择 "+label(record)} checked={selected.has(record.id)}
     onChange={event=>onCheck(record,event.target.checked)}/>;
   const allOnPage=rows?.every(record=>selected.has(record.id))??false;
@@ -88,13 +99,16 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
       <label className="toolbar-label">查找关联对象<input type="search" value={ownerQuery} placeholder="名称或路径" onChange={event=>{
         setOwnerQuery(event.target.value);setOwnerPage(0);
       }}/></label>
-      <label className="toolbar-label">直接关联到<select className="path-select" value={filters.owner_id}
-        onChange={event=>onFilters({...filters,owner_id:event.target.value})}>
+      <label className="toolbar-label">关联到<select className="path-select" value={filters.owner_id}
+        onChange={event=>onFilters({...filters,owner_id:event.target.value,include_related:!!event.target.value&&filters.include_related})}>
         <option value="">全部对象</option>
         {filters.owner_id&&!ownerChoices.some(({record})=>record.id===filters.owner_id)&&
           <option value={filters.owner_id}>{paths.get(filters.owner_id)??filters.owner_id}</option>}
         {ownerChoices.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
+      {filters.owner_id&&<label className="check-field"><input type="checkbox" checked={filters.include_related}
+        onChange={event=>onFilters({...filters,include_related:event.target.checked})}/>
+        {owner&&field(owner,"role")==="direction"?"包含直属选题及板块引用":"包含板块引用"}</label>}
       {ownerPages>1&&<Pagination page={ownerIndex} pages={ownerPages} label="文献关联对象筛选分页" onChange={setOwnerPage}/>}
       {ownerTerm&&!owners.length&&<span className="muted" role="status">没有匹配的对象，已选筛选条件会保留。</span>}
       <label className="check-field"><input type="checkbox" checked={filters.include_archived}

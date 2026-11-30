@@ -870,6 +870,20 @@ fn json_and_zip_import_topics_and_reuse_a_reference_with_its_pdf() {
     );
     assert_ne!(links[0]["owner"]["id"], links[1]["owner"]["id"]);
 
+    let catalogue = |source, include_related| {
+        dispatch(
+            &workspace,
+            "reference catalogue",
+            json!({"owner_id":direction,"include_related":include_related,"source":source,"limit":1}),
+        )
+        .unwrap()
+    };
+    let imported = catalogue("import", true);
+    assert_eq!(imported["items"][0]["id"], json!(reference.id));
+    assert!(imported["next_cursor"].is_null());
+    assert_eq!(catalogue("manual", true)["items"], json!([]));
+    assert_eq!(catalogue("import", false)["items"], json!([]));
+
     let attachment = workspace
         .list_records(RecordQuery {
             kind: Some(Kind::Attachment),
