@@ -26,6 +26,10 @@ impl Draft {
         }
         Ok(draft)
     }
+
+    pub(crate) fn has_valid_baseline(&self) -> bool {
+        self.base_revision >= 1 && self.base_hash.as_deref().is_none_or(valid_hash)
+    }
 }
 
 impl Workspace {
@@ -60,12 +64,7 @@ impl Workspace {
         {
             return Err(Error::new("INVALID_INPUT", "该对象无法接收工作区草稿"));
         }
-        if draft.base_revision < 1
-            || draft
-                .base_hash
-                .as_deref()
-                .is_some_and(|hash| !valid_hash(hash))
-        {
+        if !draft.has_valid_baseline() {
             return Err(Error::new("INVALID_INPUT", "草稿缺少有效的正文基线"));
         }
         if let Some(expected) = expected {

@@ -57,6 +57,7 @@ export function RestoreWorkspace({onClose,onRestore}: {onClose:()=>void;onRestor
         <div><dt>正文及提示词</dt><dd>{preview.body_files.toLocaleString()} 份</dd></div>
         <div><dt>附件字节</dt><dd>{preview.asset_files.toLocaleString()} 份</dd></div>
         <div><dt>历史正文</dt><dd>{preview.history_files.toLocaleString()} 份</dd></div>
+        <div><dt>已落盘草稿</dt><dd>{preview.draft_files.toLocaleString()} 份</dd></div>
       </dl>
       <label>目标目录名称<input value={name} disabled={!!busy} placeholder={preview.name+"-恢复"}
         onChange={event=>{setName(event.target.value);setDestination(null);}}/></label>

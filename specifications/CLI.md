@@ -126,7 +126,7 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 `reference catalogue` 在分页前应用 `query`、`type`、`year`、`reading_status`、`verification_status`、`owner_id` 及 `include_archived` 筛选。所有者筛选针对直接关联。`reference connections --id <文献 UUID>` 返回每处关联的真实所有者、路径及独立证据数。两个查询均可传入 `cursor` 继续读取。
 
-工作区完整备份保留身份、已保存正文和调研任务。`workspace backup-inspect --path <备份 ZIP>` 读取备份清单，返回工作区身份、修订、文件数、解压体积和 `plan`，无需指定工作区。用 `workspace restore --backup-file <备份 ZIP>` 恢复时，通过全局 `--workspace` 指定尚未创建或已有的空目录。可用 `--input` 提供含 `plan` 的 JSON，确认恢复的是预览过的备份。正式恢复会校验文件和数据库。
+工作区完整备份保留身份、已保存正文、已落盘草稿和调研任务。`workspace backup-inspect --path <备份 ZIP>` 读取备份清单，返回工作区身份、修订、文件数、草稿数量 `draft_files`、解压体积和 `plan`，无需指定工作区。含草稿的备份使用备份格式 v2，v1 备份也可恢复。用 `workspace restore --backup-file <备份 ZIP>` 恢复时，通过全局 `--workspace` 指定尚未创建或已有的空目录。可用 `--input` 提供含 `plan` 的 JSON，确认恢复的是预览过的备份。正式恢复会校验文件和数据库。
 
 `workspace doctor` 检查工作区数据库缺表，并报告 `WORKSPACE_SCHEMA_INCOMPLETE` 及 `missing_tables`。元数据表缺失时，诊断响应使用工作区清单中的 `workspace_id`，`workspace_revision` 为 `null`。仅缺少 `workspace_settings` 且历史中没有科研约束或永久清理记录时，可用 `workspace repair-schema --confirmed` 补建设置表。修复前会在工作区的 `.workspace` 目录保留 SQLite 副本。若诊断显示无法补建，请从正常的完整备份另行恢复。
 

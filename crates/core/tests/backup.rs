@@ -1,4 +1,4 @@
-use research_core::{Kind, RecordQuery, RepairOptions, TaskOptions, Workspace};
+use research_core::{Draft, Kind, RecordQuery, RepairOptions, TaskOptions, Workspace};
 use serde_json::json;
 use std::{fs, path::Path};
 use uuid::Uuid;
@@ -32,6 +32,15 @@ fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
     ]})).unwrap();
     let saved = source.markdown(item.id).unwrap();
     let relative = saved.record.body_path.clone().unwrap();
+    let draft = source
+        .save_draft(Draft {
+            id: item.id,
+            body: "基于旧正文的本地草稿".into(),
+            base_revision: saved.record.revision,
+            base_hash: saved.record.body_hash.clone(),
+            saved_at: String::new(),
+        })
+        .unwrap();
     fs::write(source.root().join(&relative), "来自外部的新版本").unwrap();
     let task: TaskOptions =
         serde_json::from_value(json!({"target_id":direction,"create_topics":true})).unwrap();
@@ -80,6 +89,8 @@ fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
     let output = temporary.path().join("备份.zip");
     let backup = source.backup(&output).unwrap();
     assert_eq!(backup["format"], "research-topic-workspace-backup");
+    assert_eq!(backup["draft_files"], 1);
+    assert_eq!(Workspace::inspect_backup(&output).unwrap().draft_files, 1);
     let target = temporary.path().join("异地 工作区");
     let restored = Workspace::restore_backup(&output, &target).unwrap();
     assert_eq!(restored.info().unwrap(), source.info().unwrap());
@@ -107,6 +118,7 @@ fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {
         restored.markdown(item.id).unwrap().body.as_deref(),
         Some("来自外部的新版本")
     );
+    assert_eq!(restored.draft(item.id).unwrap(), Some(draft));
     assert!(restored.doctor().unwrap().healthy);
 
     fs::remove_file(restored.root().join(&relative)).unwrap();

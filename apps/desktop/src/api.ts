@@ -200,12 +200,12 @@ export function exportResearch(token: string, format: ExportFormat, scope: Recor
     "export_research", { token, format, scope, limits, directoryName, plan:plan??null });
 }
 export function backupWorkspace(token: string) {
-  return invoke<{path: string} | null>("back_up_workspace", { token });
+  return invoke<{path: string; draft_files: number} | null>("back_up_workspace", { token });
 }
 export interface RestoreSource {
   ticket:string;path:string;
   preview:{plan:string;name:string;workspace_id:string;workspace_schema_version:number;workspace_revision:number;
-    created_at:string;files:number;bytes:number;body_files:number;asset_files:number;history_files:number};
+    created_at:string;files:number;bytes:number;body_files:number;asset_files:number;history_files:number;draft_files:number};
 }
 export interface RestoreDestination {path:string;existing_empty:boolean}
 export function inspectRestoreBackup() {

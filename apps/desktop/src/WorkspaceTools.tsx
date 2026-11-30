@@ -375,7 +375,10 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     setBusy("正在检查和保存备份"); setFailure(""); setNotice("");
     try {
       const result = await backupWorkspace(token);
-      if (result) { setNotice("完整备份已保存到 " + result.path); onChanged(); }
+      if (result) {
+        setNotice(`完整备份已保存到 ${result.path}，包含 ${result.draft_files.toLocaleString()} 份草稿。`);
+        onChanged();
+      }
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
   }
 
@@ -439,7 +442,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
       <Button icon={Copy} onClick={onClone} disabled={Boolean(busy) || blocked}>克隆独立副本</Button>
       {journalBlocked && <Button variant="primary" icon={ClipboardCheck} onClick={() => void prepare(null, null)} disabled={Boolean(busy)}>保全现场并预览处置</Button>}
     </div>
-    <p className="quiet-note">请先保存要纳入完整备份的正文。编辑草稿单独保留。</p>
+    <p className="quiet-note">完整备份会保存已落盘的草稿。仅在内存中的编辑内容需先保存或另存。</p>
     {busy && <p className="quiet-note" role="status">{busy}</p>}
     {notice && <p className="quiet-note" role="status">{notice}</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}

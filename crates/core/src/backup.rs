@@ -8,7 +8,7 @@ use crate::package::{
 };
 use crate::paths::{durable_rename, is_reparse_point, path_below};
 use crate::workspace::{DB_PATH, Manifest, ensure_manifest_supported, now, write_new};
-use crate::{Error, Result, Workspace};
+use crate::{Draft, Error, Kind, Result, Workspace};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,6 +21,8 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 const BACKUP_FORMAT: &str = "research-topic-workspace-backup";
+const BACKUP_WITH_DRAFTS: u32 = 2;
+const DRAFT_PREFIX: &str = ".workspace/drafts/";
 const HEADER: &str = "backup.json";
 const GIB: u64 = 1 << 30;
 
@@ -36,6 +38,18 @@ struct BackupManifest {
     files: Vec<FileDeclaration>,
 }
 
+impl BackupManifest {
+    fn validate_format(&self) -> Result<()> {
+        if self.format != BACKUP_FORMAT || !matches!(self.schema_version, 1 | BACKUP_WITH_DRAFTS) {
+            return Err(Error::new(
+                "INVALID_BACKUP",
+                "请选择当前版本支持的完整工作区备份",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub struct BackupPreview {
     pub plan: String,
@@ -49,6 +63,7 @@ pub struct BackupPreview {
     pub body_files: usize,
     pub asset_files: usize,
     pub history_files: usize,
+    pub draft_files: usize,
 }
 
 #[derive(Clone, Serialize)]
@@ -93,6 +108,12 @@ impl Workspace {
             for file in body_files(db)?.into_iter().chain(history_files(db)?) {
                 add_bound(self, &mut entries, file)?;
             }
+            let drafts = self.draft_files()?;
+            for (id, relative) in &drafts {
+                let path = self.resolve(relative)?;
+                let bytes = checked_draft(db, *id, relative, &path)?;
+                entries.insert(relative.clone(), BundleEntry::file(relative, path, digest(&bytes), bytes.len() as u64)?);
+            }
             for hash in asset_hashes(db)? {
                 let asset = asset_by_hash(db,&hash)?.ok_or_else(|| Error::new("WORKSPACE_CORRUPT","缺少资产登记"))?;
                 let info = inspect_asset(self, asset)?;
@@ -118,7 +139,7 @@ impl Workspace {
                 add_unbound(self, &mut entries, &relative)?;
             }
             let backup = BackupManifest {
-                format: BACKUP_FORMAT.into(), schema_version:1, workspace_id:manifest.workspace_id,
+                format: BACKUP_FORMAT.into(), schema_version:if drafts.is_empty(){1}else{BACKUP_WITH_DRAFTS}, workspace_id:manifest.workspace_id,
                 workspace_schema_version:manifest.schema_version, workspace_revision:revision, created_at:now(),
                 files: entries.values().map(BundleEntry::declaration).collect(),
             };
@@ -128,7 +149,7 @@ impl Workspace {
             let (count, bytes) = preflight(&entries,&limits)?;
             write_bundle(&entries,&output,false,bytes)?;
             Ok(json!({"path":output,"format":BACKUP_FORMAT,"workspace_id":manifest.workspace_id,"workspace_revision":revision,
-                "entries":count,"bytes":bytes,"pending_assets":report.pending_assets}))
+                "entries":count,"bytes":bytes,"pending_assets":report.pending_assets,"draft_files":drafts.len()}))
         })
     }
 
@@ -210,6 +231,7 @@ impl Workspace {
             body_files: count("content/") + count("prompts/"),
             asset_files: count("assets/sha256/"),
             history_files: count("history/"),
+            draft_files: count(DRAFT_PREFIX),
         })
     }
 
@@ -281,9 +303,7 @@ impl Workspace {
         let header = root.join(HEADER);
         let backup: BackupManifest = serde_json::from_reader(File::open(&header)?)
             .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
-        if backup.format != BACKUP_FORMAT || backup.schema_version != 1 {
-            return Err(Error::new("INVALID_BACKUP", "备份格式或版本不受支持"));
-        }
+        backup.validate_format()?;
         check_backup_plan(&backup, plan)?;
         verify_archive(&root, &backup)?;
         let workspace = Self::restored_layout(&root)?;
@@ -304,6 +324,9 @@ impl Workspace {
             if !report.healthy {
                 return Err(Error::new("BACKUP_INCONSISTENT","文件清单虽可读取，工作区快照完整性校验失败")
                     .with_details(json!({"issues":report.issues})));
+            }
+            for (id, relative) in workspace.draft_files()? {
+                checked_draft(db, id, &relative, &workspace.resolve(&relative)?)?;
             }
             Ok(())
         })?;
@@ -421,6 +444,31 @@ fn add_unbound(
     Ok(())
 }
 
+fn backup_draft_id(path: &str) -> Option<Uuid> {
+    let name = path.strip_prefix(DRAFT_PREFIX)?.strip_suffix(".json")?;
+    let id = Uuid::parse_str(name).ok()?;
+    (name == id.hyphenated().to_string()).then_some(id)
+}
+
+fn checked_draft(db: &Connection, id: Uuid, relative: &str, path: &Path) -> Result<Vec<u8>> {
+    let invalid = || {
+        Error::new("BACKUP_INCONSISTENT", "草稿文件的对象或基线无效")
+            .with_details(json!({"path":relative,"id":id}))
+    };
+    if backup_draft_id(relative) != Some(id) {
+        return Err(invalid());
+    }
+    let bytes = fs::read(path)?;
+    let draft = Draft::decode(&bytes, id).map_err(|_| invalid())?;
+    let record = crate::records::record_by_id(db, id)?.ok_or_else(invalid)?;
+    if !matches!(record.kind, Kind::Section | Kind::Resource | Kind::Prompt)
+        || !draft.has_valid_baseline()
+    {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn directory_files(root: &Path) -> Result<Vec<String>> {
     let mut files = Vec::new();
     for entry in WalkDir::new(root).min_depth(1).follow_links(false) {
@@ -464,9 +512,7 @@ fn read_backup_header(archive: &mut zip::ZipArchive<File>) -> Result<BackupManif
     }
     let manifest: BackupManifest = serde_json::from_reader(file)
         .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
-    if manifest.format != BACKUP_FORMAT || manifest.schema_version != 1 {
-        return Err(Error::new("INVALID_BACKUP", "只能恢复完整工作区备份"));
-    }
+    manifest.validate_format()?;
     Ok(manifest)
 }
 
@@ -498,7 +544,9 @@ fn archive_files(backup: &BackupManifest) -> Result<BTreeMap<&str, &FileDeclarat
             "specifications/",
         ]
         .iter()
-        .any(|prefix| file.path.starts_with(prefix));
+        .any(|prefix| file.path.starts_with(prefix))
+            || (backup.schema_version == BACKUP_WITH_DRAFTS
+                && backup_draft_id(&file.path).is_some());
         if !allowed
             || !names.insert(path_key(&file.path)?)
             || declared.insert(file.path.as_str(), file).is_some()
