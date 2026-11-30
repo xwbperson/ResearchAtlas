@@ -21,7 +21,7 @@ const FIELDS:Record<string,string>={
 };
 const REASONS:Record<string,string>={outside_selection:"选区之外",cross_scope_relation:"跨出所选范围的关系",
   reference_conflict_skipped:"按文献处理选项排除",
-  excluded_by_selection:"因选区排除",not_exported:"来源包未提供"};
+  excluded_by_selection:"因选区排除",explicitly_excluded:"手动排除",not_exported:"来源包未提供"};
 const OPENABLE=new Set(["category","topic","section","reference","resource","attachment","prompt"]);
 
 export function importResultCanOpen(kind:string) {

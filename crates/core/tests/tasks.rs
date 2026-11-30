@@ -348,9 +348,20 @@ fn original_task_checks_the_actual_plan_and_uses_its_saved_section_baseline() {
             {"record_key":"out_of_scope","kind":"topic","op":"create","fields":{"title":"越界选题","direction":{"id":elsewhere}}}
         ]),
     );
-    assert_import_rejected(&ws, request(json!({"path":mixed})), "TASK_SCOPE_VIOLATION");
+    let all = request(json!({"path":mixed}));
+    let failure = ws.preview_import(all.clone()).unwrap_err();
+    assert_eq!(failure.details["record_key"], "out_of_scope");
+    assert_import_rejected(&ws, all, "TASK_SCOPE_VIOLATION");
     let narrowed = request(json!({"path":mixed,"skip_records":["out_of_scope"]}));
     let plan = ws.preview_import(narrowed.clone()).unwrap();
+    assert!(
+        plan["report"]["omitted"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({
+                "record_key":"out_of_scope", "reason":"explicitly_excluded"
+            }))
+    );
     let returned = Uuid::new_v4();
     ws.apply_import(
         returned,

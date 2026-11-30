@@ -1089,7 +1089,8 @@ pub(crate) fn validate_task_effects(
             return Err(scope_error(
                 task.payload.target.id,
                 "任务只允许为新建文献带入新附件，不允许修改既有共享资产",
-            ));
+            )
+            .with_details(json!({"id":task.payload.target.id,"aggregate":true})));
         }
     }
     if let Some(limit) = scope.topic_limit {
@@ -1123,10 +1124,10 @@ pub(crate) fn validate_task_effects(
             .and_then(|value| value.checked_add(new_topics))
             .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "任务选题计数超出范围"))?;
         if total > i64::from(limit) {
-            return Err(scope_error(
-                task.payload.target.id,
-                "新增选题数超出原任务上限",
-            ));
+            return Err(
+                scope_error(task.payload.target.id, "新增选题数超出原任务上限")
+                    .with_details(json!({"id":task.payload.target.id,"aggregate":true})),
+            );
         }
     }
     for (kind, id, action, fields) in input_effects {

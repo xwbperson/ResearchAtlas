@@ -633,7 +633,9 @@ impl<'a> Graph<'a> {
                         return Err(format_error(format!(
                             "{} 仍依赖已跳过的 {}",
                             record.record_key, linked.record_key
-                        )));
+                        ))
+                        .with_details(json!({"record_key":record.record_key,
+                            "excluded_dependency_key":linked.record_key})));
                     }
                     if included.insert(position) {
                         dependencies.push_back(position);
@@ -1016,14 +1018,15 @@ fn execute_import(
     let read_only_reuse = task.is_some();
     if let Some(task) = &task
         && !task.permits_reference_attachments()
-        && order
+        && let Some(attachment) = order
             .iter()
-            .any(|&index| package.records[index].kind == "attachment")
+            .map(|&index| &package.records[index])
+            .find(|record| record.kind == "attachment")
     {
-        return Err(crate::task::scope_error(
-            task.payload.target.id,
-            "原任务未授权导入文献附件",
-        ));
+        let mut error =
+            crate::task::scope_error(task.payload.target.id, "原任务未授权导入文献附件");
+        error.details["record_key"] = json!(attachment.record_key);
+        return Err(error);
     }
     let mut strict_papers = HashSet::new();
     let paper_order = if request.topics_only
@@ -1167,10 +1170,12 @@ fn execute_import(
                     !selected.contains(index) && !request.skip_records.contains(&record.record_key)
                 })
             {
-                return Err(crate::task::scope_error(
+                let mut error = crate::task::scope_error(
                     task.payload.target.id,
                     format!("原任务结果包含根范围外的记录 {}", unexpected.record_key),
-                ));
+                );
+                error.details["record_key"] = json!(unexpected.record_key);
+                return Err(error);
             }
         }
     }
@@ -1255,10 +1260,10 @@ fn execute_import(
                 if action == "create"
                     || !task.permits_template(mapping.id, mapping.version.unwrap_or_default())
                 {
-                    return Err(crate::task::scope_error(
-                        mapping.id,
-                        "结果试图创建或选用未授权的模板版本",
-                    ));
+                    let mut error =
+                        crate::task::scope_error(mapping.id, "结果试图创建或选用未授权的模板版本");
+                    error.details["record_key"] = json!(raw.record_key);
+                    return Err(error);
                 }
             } else {
                 task_effects.push((
@@ -1328,7 +1333,26 @@ fn execute_import(
             &task_effects,
             &matched_references,
             &importer.report.asset_changes,
-        )?;
+        )
+        .map_err(|mut error| {
+            if error.code == "TASK_SCOPE_VIOLATION"
+                && error.details["aggregate"] != true
+                && let Some(id) = error.details["id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+            {
+                let mut matches = importer
+                    .mapping
+                    .iter()
+                    .filter(|(_, mapping)| mapping.id == id);
+                if let Some((&position, _)) = matches.next()
+                    && matches.next().is_none()
+                {
+                    error.details["record_key"] = json!(package.records[position].record_key);
+                }
+            }
+            error
+        })?;
     }
     importer.report.additional_changes = importer
         .editor
@@ -1344,7 +1368,9 @@ fn execute_import(
             .report
             .omitted
             .push(json!({"record_key": record.record_key,
-                "reason": if importer.papers.skipped.contains(&record.record_key) { "reference_conflict_skipped" } else { "outside_selection" }
+                "reason": if importer.papers.skipped.contains(&record.record_key) { "reference_conflict_skipped" }
+                    else if request.skip_records.contains(&record.record_key) { "explicitly_excluded" }
+                    else { "outside_selection" }
             }));
     }
     let changed = importer.template_changed

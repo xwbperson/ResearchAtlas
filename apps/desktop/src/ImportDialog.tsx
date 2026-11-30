@@ -134,6 +134,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<string | null>(null);
   const [missingMapped, setMissingMapped] = useState<{key:string;kind:string;referenceSkip:boolean}|null>(null);
+  const [blockedRecord, setBlockedRecord] = useState<{key: string; dependency?: string} | null>(null);
   const [externalItems, setExternalItems] = useState<Item[]>([]);
   const [externalQuery,setExternalQuery]=useState("");
   const [externalTerm,setExternalTerm]=useState<string|null>(null);
@@ -253,6 +254,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
 
   function changeImportScope() {
     setFailure("");
+    setBlockedRecord(null);
     setNotice(referenceRevision !== null ? "导入范围或挂载已变化，请重新核对文献与附件。" : "");
     clearSnapshotReview();
     clearReferenceReview();
@@ -294,6 +296,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
       setSelectedRoots([]); setPortable(false); setParent(null); setMapping({}); setMissing(null); setMissingMapped(null);
+      setBlockedRecord(null);
       setScopeQuery(""); setScopePage(0); setOnlySelectedRoots(false);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setSkipPage(0); setOnlySkipped(false);
@@ -346,7 +349,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     }
     submitting.current = true;
     setBusy(write ? "正在校验并导入" : "正在核对数据差异");
-    setFailure(""); setNotice("");setArchivedReferenceLink(null);setReferenceMetadataKey(null);
+    setFailure(""); setNotice("");setArchivedReferenceLink(null);setReferenceMetadataKey(null);setBlockedRecord(null);
     try {
       await withImportJob(async job => {
         const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
@@ -429,6 +432,14 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       setReady(null);
       if (error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object") {
         const detail = error.details;
+        if ("record_key" in detail && typeof detail.record_key === "string" && recordByKey.has(detail.record_key)) {
+          if (errorCode(error) === "TASK_SCOPE_VIOLATION") {
+            setBlockedRecord({key:detail.record_key});
+          } else if (errorCode(error) === "INVALID_PACKAGE" && "excluded_dependency_key" in detail &&
+            typeof detail.excluded_dependency_key === "string") {
+            setBlockedRecord({key:detail.record_key, dependency:detail.excluded_dependency_key});
+          }
+        }
         if (errorCode(error) === "REFERENCE_METADATA_REQUIRED" && "record_key" in detail && typeof detail.record_key === "string") {
           if ("workspace_revision" in detail && typeof detail.workspace_revision === "number") {
             setReferenceRevision(detail.workspace_revision);
@@ -722,6 +733,15 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             else {setSkip(current => [...new Set([...current,missingMapped.key])]); changeImportScope();}
             setMissingMapped(null);setFailure("");setReady(null);
           }}>跳过此记录并继续</Button>}
+        </div>}
+        {blockedRecord && <div className="inline-alert">
+          {blockedRecord.dependency ? <p>「{titles.get(blockedRecord.key) || blockedRecord.key}」仍依赖已排除的「{titles.get(blockedRecord.dependency) || blockedRecord.dependency}」。</p>
+            : <p>「{titles.get(blockedRecord.key) || blockedRecord.key}」超出了任务授权。可排除此记录后重新回写。</p>}
+          <Button onClick={() => {
+            setSkip(current => [...new Set([...current, blockedRecord.key])]);
+            changeImportScope();
+            setNotice(`已排除「${titles.get(blockedRecord.key) || blockedRecord.key}」，请重新${returning ? "回写结果" : "导入"}。`);
+          }}>{blockedRecord.dependency ? "排除这条依赖记录" : "排除此记录"}</Button>
         </div>}
         {referenceMetadataKey && <div className="inline-alert">
           <p><strong>{titles.get(referenceMetadataKey) || referenceMetadataKey}</strong> 缺少可核对的书目信息。</p>
