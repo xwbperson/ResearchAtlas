@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowDown, ArrowDownRight, ArrowUp, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, GitFork, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles, Upload } from "lucide-react";
 import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Info, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Pagination, Status } from "./components";
-import type { NavigationGuard } from "./Editor";
+import type { NavigationGuard } from "./NavigationGuard";
 import { PromptPreview, TaskDialog } from "./ResearchActions";
 import { EvaluationHistory } from "./Evaluation";
 import { RecordHistory, RecordManagement } from "./RecordManagement";
@@ -60,7 +60,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, section
   const active = tree.find(({ record }) => record.id === selected)?.record;
   async function afterDraft(action:()=>void|Promise<void>) {
     try {
-      if(!guard.current||await guard.current())await action();
+      if (await guard.check()) await action();
     } catch(error) {onError(error);}
   }
   const openImport=(item:Item)=>void afterDraft(()=>setImportTarget(item));
@@ -171,12 +171,12 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
   }, [item.kind, childMemory, childViewKey, childViews, tab]);
 
   async function changeTab(next: DetailTab) {
-    if (next === tab || (guard.current && !await guard.current())) return;
+    if (next === tab || !await guard.check()) return;
     setTab(next);
   }
 
   async function openSection(id:string){
-    if(guard.current&&!await guard.current())return;
+    if (!await guard.check()) return;
     setJumpSection(id);setTab("content");
   }
 
@@ -201,7 +201,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
           <Button icon={Download} onClick={()=>onExport([item])}>导出</Button>
           <Button icon={GitFork} onClick={()=>onMap(item)}>查看关系图谱</Button>
           <Button icon={Link2} onClick={()=>{
-            void (async()=>{try{if(!guard.current||await guard.current())setLinking(true);}catch(error){onError(error);}})();
+            void (async()=>{try{if (await guard.check()) setLinking(true);}catch(error){onError(error);}})();
           }}>关联资料</Button>
           <Button icon={History} onClick={()=>setHistory(true)} aria-label="历史记录" title="历史记录"/>
           <Button icon={Ellipsis} onClick={()=>setManagement(true)} aria-label="更多管理操作" title="更多管理操作"/>
@@ -424,7 +424,7 @@ export function Sections({ token, owner, chosen, chosenVersion = 0, epoch, guard
     if (busy || !newTitle.trim()) return;
     setBusy(true); setError("");
     try {
-      if (guard.current && !await guard.current()) return;
+      if (!await guard.check()) return;
       const key = "custom_" + crypto.randomUUID().replaceAll("-", "");
       const result = await request<BatchResult>(token, "section create", { fields: {
         title: newTitle, key, owner_id: owner.id, owner_type: owner.kind,
@@ -448,7 +448,7 @@ export function Sections({ token, owner, chosen, chosenVersion = 0, epoch, guard
     if (busy || !selected || !neighbor) return;
     setBusy(true); setError("");
     try {
-      if (guard.current && !await guard.current()) return;
+      if (!await guard.check()) return;
       const {workspace_revision} = await request<Info>(token, "workspace info");
       const latest = await readSections(token, owner.id, includeArchived);
       const from = latest.findIndex(record=>record.id===selected.id);
@@ -490,7 +490,7 @@ export function Sections({ token, owner, chosen, chosenVersion = 0, epoch, guard
       </div>}
       {records?.map(record => <button type="button" key={record.id} className={selected?.id === record.id ? "active" : ""}
         onClick={() => { void (async () => {
-          if (selected?.id === record.id || !guard.current || await guard.current()) {
+          if (selected?.id === record.id || await guard.check()) {
             setCurrent(record.id);setNotice("");onVisit?.(record);
           }
         })(); }}><FileText size={15}/><span>{label(record)}{record.archived_at&&<small> · 已归档</small>}</span></button>)}
@@ -791,7 +791,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   }, [loadKey,groupKey,includeArchived,owner.id,summary,token]);
   async function pick() {
     try {
-      if (!guard.current || await guard.current()) setPicking(true);
+      if (await guard.check()) setPicking(true);
     } catch (error) { onError(error); }
   }
   async function add(directory: boolean) {

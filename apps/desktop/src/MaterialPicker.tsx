@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { BookOpen, Link2, Plus } from "lucide-react";
 import { errorCode, errorText, field, label, request, words, type BatchResult, type Info, type Item, type List, type SearchHit } from "./api";
 import { Button, Empty, Modal } from "./components";
-import type { NavigationGuard } from "./Editor";
+import type { NavigationGuard } from "./NavigationGuard";
 import { ResourceForm, resourceType } from "./Materials";
 import { IdentifierFields, identifierSummary, identifierValues, type IdentifierRow } from "./ReferenceIdentifiers";
 
@@ -79,7 +79,7 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
     if (!choice || !linked || linked.has(choice.id) || busy) return;
     setBusy(true); setFailure("");
     try {
-      if (guard.current && !await guard.current()) return;
+      if (!await guard.check()) return;
       await request(token, kind+" link", {
         owner_id: owner.id, id: choice.id,
         ...(kind === "attachment" && folderId ? {fields: {folder_id: folderId}} : {}),
@@ -200,7 +200,7 @@ export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
     submitting.current=true;setBusy(true);setFailure("");
     try {
       const fields=inputFields();
-      if(guard?.current&&!await guard.current())return;
+      if (guard && !await guard.check()) return;
       const page=await request<ReferenceCandidatePage>(token,"reference candidates",{fields,owner_id:owner?.id??null,limit:20});
       if(page.items.length)setReview({fields,items:page.items,next:page.next_cursor,revision:page.workspace_revision});
       else await create(fields,page.workspace_revision);

@@ -12,7 +12,7 @@ import { Catalogue, Evaluations, Settings, Welcome } from "./Views";
 import { ResearchMap } from "./ResearchMap";
 import { RestoreWorkspace } from "./RestoreWorkspace";
 import { GlobalSearch } from "./GlobalSearch";
-import type { NavigationGuard } from "./Editor";
+import { NavigationGuard } from "./NavigationGuard";
 import { AttachmentPreview, ResourceForm } from "./Materials";
 
 type Screen = "home" | "library" | "reference" | "evaluation" | "map" | "prompt" | "settings";
@@ -58,7 +58,8 @@ export function App() {
   const [homeCreate,setHomeCreate]=useState<CreateKind|null>(null);
   const [visitedIds,setVisitedIds]=useState<string[]>([]);
   const visits=useRef<{workspaceId:string;ids:string[]}|null>(null);
-  const guard: NavigationGuard = useRef(null);
+  const [guard] = useState(() => new NavigationGuard());
+  const transitioning = useRef(false);
   const token = workspace?.token;
   const recoveryRequired = workspace?.recovery_required;
   const workspaceId=workspace?.info.workspace_id;
@@ -131,7 +132,7 @@ export function App() {
   useEffect(() => {
     if (!token || recoveryRequired) return;
     function keyboard(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if (!transitioning.current && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setSearch(true);
       }
@@ -175,15 +176,15 @@ export function App() {
     let release: (() => void) | undefined;
     const window = getCurrentWindow();
     void window.onCloseRequested(async event => {
-      if (!guard.current) return;
+      if (!transitioning.current && !guard.hasEditors) return;
       event.preventDefault();
-      if (await guard.current()) await window.destroy();
+      if (!transitioning.current && await guard.check() && !transitioning.current) await window.destroy();
     }).then(unlisten => { if (active) release = unlisten; else unlisten(); }).catch(report);
     return () => { active = false; release?.(); };
-  }, [report]);
+  }, [guard, report]);
 
   async function navigate(next: Screen) {
-    if (next !== screen && (!guard.current || await guard.current())) {
+    if (next !== screen && await guard.check()) {
       setSectionId(null);
       setSelected(null);
       setComparisonOwner(null);
@@ -194,32 +195,35 @@ export function App() {
 
   async function compareOwner(item:Item){
     try{
-      if(guard.current&&!await guard.current())return;
+      if (!await guard.check()) return;
       setComparisonOwner(item);setSelected(null);setSectionId(null);setScreen("evaluation");
     }catch(error){report(error);}
   }
 
   async function openMapAt(item:Item){
     try{
-      if(guard.current&&!await guard.current())return;
+      if (!await guard.check()) return;
       setMapCenter(item);setSelected(null);setSectionId(null);setScreen("map");
     }catch(error){report(error);}
   }
 
-  async function changeWorkspace(name?: string, path?: string) {
-    if (starting || opening) return;
+  async function switchWorkspace(open: () => Promise<ActiveWorkspace | null>) {
+    if (starting || transitioning.current) return;
+    transitioning.current = true;
     setOpening(true);
     try {
-      if (guard.current && !await guard.current()) return;
+      if (!await guard.check()) return;
       setError("");
-      const next = path ? await openRecent(path) : await pickWorkspace(name);
-      if (!next) return;
-      activate(next);
-    } catch (failure) {
-      report(failure);
+      const next = await open();
+      if (next) activate(next);
     } finally {
+      transitioning.current = false;
       setOpening(false);
     }
+  }
+
+  async function changeWorkspace(name?: string, path?: string) {
+    await switchWorkspace(() => path ? openRecent(path) : pickWorkspace(name)).catch(report);
   }
 
   async function removeRecent(path: string) {
@@ -231,27 +235,16 @@ export function App() {
     }
   }
 
-  async function recover(ticket: string) {
-    if (opening || (guard.current && !await guard.current())) return;
-    setOpening(true); setError("");
-    try {
-      activate(await restoreWorkspace(ticket));
-    } finally { setOpening(false); }
+  function recover(ticket: string) {
+    return switchWorkspace(() => restoreWorkspace(ticket));
   }
 
   async function createIndependentCopy(name: string) {
-    if (!token || opening || (guard.current && !await guard.current())) return;
-    setOpening(true); setError("");
-    try {
-      const next = await cloneWorkspace(token, name);
-      if (next) activate(next);
-    } catch (failure) {
-      report(failure);
-    } finally { setOpening(false); }
+    if (token) await switchWorkspace(() => cloneWorkspace(token, name)).catch(report);
   }
 
   async function openItem(item: Item, revealArchived = false) {
-    if (!token || (guard.current && !await guard.current())) return;
+    if (!token || !await guard.check()) return;
     if (item.kind === "category" || item.kind === "topic") {
       if (revealArchived || item.archived_at) setIncludeArchived(true);
       setSelected(item.id); setSectionId(null); setScreen("library");
@@ -288,14 +281,14 @@ export function App() {
         onOpen={() => void changeWorkspace()} onCreate={() => setCreate(true)}
         onRecent={path => void changeWorkspace(undefined, path)} onRemoveRecent={removeRecent} />}
       <div className="topbar-fill"/>
-      {workspace && <button type="button" className="global-search" onClick={() => setSearch(true)} disabled={workspace.recovery_required}>
+      {workspace && <button type="button" className="global-search" onClick={() => setSearch(true)} disabled={opening || workspace.recovery_required}>
         <Search size={17}/><span>搜索工作区</span><kbd>Ctrl K</kbd>
       </button>}
-      {workspace && <Button icon={ArrowDownToLine} disabled={workspace.recovery_required} onClick={() => {
-        void (async () => { if (!guard.current || await guard.current()) setImporting(true); })();
+      {workspace && <Button icon={ArrowDownToLine} disabled={opening || workspace.recovery_required} onClick={() => {
+        void (async () => { if (await guard.check()) setImporting(true); })();
       }}>导入</Button>}
-      {workspace && <Button icon={Download} disabled={workspace.recovery_required} onClick={() => {
-        void (async () => { if (!guard.current || await guard.current()) setExporting(true); })();
+      {workspace && <Button icon={Download} disabled={opening || workspace.recovery_required} onClick={() => {
+        void (async () => { if (await guard.check()) setExporting(true); })();
       }}>导出</Button>}
     </header>
     {error && <div className="application-error" role="alert"><span>{error}</span>
@@ -304,7 +297,7 @@ export function App() {
       : !workspace ? <Welcome rows={recents} onCreate={() => setCreate(true)} onRestore={() => setRestore(true)}
       onOpen={() => void changeWorkspace()} onRecent={path => void changeWorkspace(undefined, path)}
       onRemoveRecent={path => void removeRecent(path)} />
-      : <div className="app-content" key={workspace.token}>
+      : <div className="app-content" key={workspace.token} inert={opening}>
         <nav className="navigation" aria-label="主导航">
           {NAVIGATION.map(([value, name, Icon]) => <button type="button" key={value} title={name}
             aria-current={screen === value ? "page" : undefined} disabled={workspace.recovery_required && value !== "settings"}

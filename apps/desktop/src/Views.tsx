@@ -3,7 +3,7 @@ import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Databas
 import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
-import type { NavigationGuard } from "./Editor";
+import type { NavigationGuard } from "./NavigationGuard";
 import { ExportDialog, ResearchPreferences, WorkspaceMaintenance, WorkspaceSpecifications } from "./WorkspaceTools";
 import { PromptPreview, TaskHistory } from "./ResearchActions";
 import { ComparisonDialog, EvaluationScopeDialog, displayScore, type EvaluationOverview } from "./Evaluation";
@@ -120,7 +120,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   }, [token, selected, group, onError]);
 
   async function duplicatePrompt(item: Item) {
-    if (guard.current && !await guard.current()) return;
+    if (!await guard.check()) return;
     try {
       const source = await request<Markdown>(token, "prompt get", {id: item.id});
       if (source.body === null) throw new Error("原提示词无法读取");
@@ -133,22 +133,22 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   }
 
   async function openBibliography(mode: "import" | "export") {
-    if (!guard.current || await guard.current()) setBibliography(mode);
+    if (await guard.check()) setBibliography(mode);
   }
 
   async function openExchange(mode: "import" | "export", item: Item) {
-    try { if (!guard.current || await guard.current()) setExchange({mode,item}); }
+    try { if (await guard.check()) setExchange({mode,item}); }
     catch (error) { onError(error); }
   }
   async function editPrompt(item:Item) {
     try{
-      if(guard.current&&!await guard.current())return;
+      if (!await guard.check()) return;
       const latest=await request<Item>(token,"record get",{id:item.id});
       setPromptProperties(latest);
     }catch(error){onError(error);}
   }
   async function afterDraft(action:()=>void) {
-    try { if (!guard.current || await guard.current()) action(); }
+    try { if (await guard.check()) action(); }
     catch(error){onError(error);}
   }
 
@@ -239,7 +239,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
         {active ? group === "reference" ? <>
           <div className="section-title"><h2>{label(active)}</h2>
             <div className="page-actions">
-              <Button onClick={() => void (async () => {if (!guard.current || await guard.current()) setEditing(true);})()}>编辑文献属性</Button>
+              <Button onClick={() => void (async () => {if (await guard.check()) setEditing(true);})()}>编辑文献属性</Button>
               <Button icon={Download} onClick={()=>void openExchange("export",active)}>导出此文献</Button>
               <Button icon={Link2} onClick={()=>void afterDraft(()=>setLinking([active]))}>关联到科研对象</Button>
               <Button icon={History} onClick={()=>setRecordHistory(true)}>历史</Button>

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { ArrowUpRight, Download, FileText, FileUp, FolderOpen, History, Link2, Link2Off, Paperclip, Pencil, Plus, Save } from "lucide-react";
 import { chooseAttachments, errorText, field, label, openAssociatedAttachment, openResearchLink, previewPdfPage, request, saveAttachment, words, type BatchResult, type Item, type List } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
-import type { NavigationGuard } from "./Editor";
+import { NavigationGuard } from "./NavigationGuard";
 import { AttachmentFolderSelect, AttachmentLocationDialog, AttachmentRecordForm, AttachmentUsageDialog, AttachmentVersionDialog, useAttachmentDropTarget } from "./AttachmentTools";
 import { RecordHistory, type BatchPreview } from "./RecordManagement";
 
@@ -294,7 +294,7 @@ function ReferenceFiles({token,reference,guard,onBusy,onChanged}:{
   const [includeArchived,setIncludeArchived]=useState(false);
   const [notice,setNotice]=useState("");
   const choosing=useRef(false);
-  const fallbackGuard=useRef<(() => Promise<boolean>) | null>(null);
+  const [fallbackGuard] = useState(() => new NavigationGuard());
   const cursor=pages.at(-1)??null;
   useEffect(()=>{
     let live=true;
@@ -498,7 +498,7 @@ export function ResourceForm({token,owner,item,link,ownerPath,guard,onClose,onCh
     if(busy||!fields.title.trim())return;
     setBusy(true);setFailure("");
     try{
-      if(guard.current&&!await guard.current())return;
+      if (!await guard.check()) return;
       if(item){
         const operations:Record<string,unknown>[]=[];
         if(edited.length){
@@ -529,7 +529,7 @@ export function ResourceForm({token,owner,item,link,ownerPath,guard,onClose,onCh
     }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
   }
   async function leave(action:()=>void){
-    try{if(!busy&&(!guard.current||await guard.current()))action();}catch(error){showError(error);}
+    try{if (!busy && await guard.check()) action();}catch(error){showError(error);}
   }
   const close=()=>void leave(onClose);
   const changeView=(next:typeof view)=>{if(next!==view)void leave(()=>setView(next));};

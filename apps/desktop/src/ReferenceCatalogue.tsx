@@ -3,7 +3,7 @@ import { ArrowRight, BookOpen, Link2 } from "lucide-react";
 import { errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Pagination } from "./components";
 import { ReferenceView } from "./Materials";
-import type { NavigationGuard } from "./Editor";
+import type { NavigationGuard } from "./NavigationGuard";
 import { treePathLabels } from "./treePaths";
 
 export const REFERENCE_TYPES = {

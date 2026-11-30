@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -12,9 +12,8 @@ import { AssetImage, AttachmentPreview, ReferenceView } from "./Materials";
 import { useInterfacePreferences, type EditorMode } from "./InterfacePreferences";
 import { MarkdownFindReplace } from "./MarkdownFindReplace";
 import { RecordHistory } from "./RecordManagement";
+import type { NavigationGuard } from "./NavigationGuard";
 import "katex/dist/katex.min.css";
-
-export type NavigationGuard = MutableRefObject<(() => Promise<boolean>) | null>;
 
 const LOGICAL_URL=/^(attachment|ref):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
@@ -259,18 +258,18 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     return () => window.clearTimeout(timer);
   }, [canEdit, dirty, failure, preferences.autoSave, save, text]);
 
-  useEffect(() => {
-    const prevent = async () => {
-      if (discardingRef.current) return false;
+  const checkNavigation = useRef<() => Promise<boolean>>(async () => true);
+  useLayoutEffect(() => {
+    checkNavigation.current = async () => {
+      if (discardingRef.current || fileBusyRef.current) return false;
       if (savedPromise.current) return savedPromise.current;
       if (!dirty || rescuedText.current === latestText.current) return true;
       if (await save(true)) return true;
       input.current?.focus();
       return false;
     };
-    guard.current = prevent;
-    return () => { if (guard.current === prevent) guard.current = null; };
-  }, [dirty, guard, save]);
+  }, [dirty, save]);
+  useLayoutEffect(() => guard.register(() => checkNavigation.current()), [guard]);
 
   useEffect(() => {
     let subscribed=true;
