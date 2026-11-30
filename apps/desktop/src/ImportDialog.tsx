@@ -473,6 +473,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       case "validating_files": return `正在核对文件引用 · ${count}`;
       case "inspecting_records": return `正在整理数据包信息 · ${count}`;
       case "preparing": return progress.mode === "inspect" ? "正在整理数据包信息" : `正在准备${action}范围`;
+      case "snapshot": return progress.total > 0 ? `正在复制预览数据库 · ${count} 页` : "正在准备预览数据库";
       case "records": return `正在${action}记录 · ${count}`;
       case "finishing": return progress.mode === "inspect" ? "正在整理数据包信息" : `正在整理${action}结果`;
       case "history": return `正在${progress.mode === "preview" ? "核对" : "记录"}变更与索引 · ${count}`;

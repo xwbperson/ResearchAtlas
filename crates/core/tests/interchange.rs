@@ -61,6 +61,132 @@ fn directory_package_can_be_mounted_under_existing_unclassified_root() {
 }
 
 #[test]
+fn large_category_zip_preserves_only_the_tree_through_preview_and_import() {
+    use research_core::{Error, ImportProgress, TreeQuery, dispatch_with_import_observer};
+    use std::collections::HashMap;
+    use std::fs::File;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    const ROOTS: usize = 7;
+    const BRANCHES: usize = 374;
+    const DIRECTIONS: usize = 2327;
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temp.path().join("workspace"), "批量目录").unwrap();
+    let source = temp.path().join("目录.zip");
+    let branch_key = |index: usize| format!("branch_{index}");
+    let mut records = Vec::with_capacity(BRANCHES + DIRECTIONS);
+    for index in 0..BRANCHES {
+        let mut fields = json!({"title":format!("领域 {index}"),"role":"branch"});
+        if index >= ROOTS {
+            fields["parent"] = json!({"local":branch_key((index - ROOTS) / 2)});
+        }
+        records.push(
+            json!({"record_key":branch_key(index),"op":"create","kind":"category","fields":fields}),
+        );
+    }
+    for index in 0..DIRECTIONS {
+        records.push(json!({"record_key":format!("direction_{index}"),"op":"create","kind":"category","fields":{
+            "title":format!("方向 {index}"),"role":"direction","parent":{"local":branch_key(index % BRANCHES)}
+        }}));
+    }
+    records.reverse();
+    let roots: Vec<_> = (0..ROOTS)
+        .map(|index| json!({"local":branch_key(index)}))
+        .collect();
+    let manifest = json!({"format":"research-topic-package","schema_version":"1.0","package_id":Uuid::new_v4(),
+        "package_type":"selection","title":"多根目录","source":{"kind":"manual"},
+        "created_at":"2026-11-30T00:00:00Z","records_file":"records.json","roots":roots});
+    let mut archive = ZipWriter::new(File::create(&source).unwrap());
+    archive
+        .start_file("manifest.json", SimpleFileOptions::default())
+        .unwrap();
+    serde_json::to_writer(&mut archive, &manifest).unwrap();
+    archive
+        .start_file("records.json", SimpleFileOptions::default())
+        .unwrap();
+    serde_json::to_writer(&mut archive, &json!({"records":records})).unwrap();
+    drop(archive.finish().unwrap());
+
+    let request = ImportRequest {
+        path: source,
+        mount_at_root: true,
+        ..Default::default()
+    };
+    let before = workspace.info().unwrap();
+    let cancel = |event: ImportProgress| {
+        if event.stage == "snapshot" && event.processed > 0 {
+            return Err(Error::new("IMPORT_CANCELLED", "cancelled by user"));
+        }
+        Ok(())
+    };
+    let error =
+        dispatch_with_import_observer(&workspace, "import preview", json!(request), &cancel)
+            .unwrap_err();
+    assert_eq!(error.code, "IMPORT_CANCELLED");
+    assert_eq!(workspace.info().unwrap(), before);
+
+    let preview = workspace.preview_import(request.clone()).unwrap();
+    let planned = preview["report"]["records"].as_array().unwrap();
+    assert_eq!(planned.len(), BRANCHES + DIRECTIONS);
+    assert!(
+        planned
+            .iter()
+            .all(|row| row["action"] == "create" && row["kind"] == "category")
+    );
+    assert_eq!(workspace.info().unwrap(), before);
+
+    let result = workspace
+        .apply_import(
+            Uuid::new_v4(),
+            request,
+            preview["plan"].as_str().unwrap().into(),
+        )
+        .unwrap();
+    assert_eq!(
+        result["data"]["report"]["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        BRANCHES + DIRECTIONS
+    );
+    let tree = workspace.tree(TreeQuery::default()).unwrap();
+    assert_eq!(tree.len(), BRANCHES + DIRECTIONS);
+    assert_eq!(tree.iter().filter(|node| node.depth == 0).count(), ROOTS);
+    assert!(tree.iter().any(|node| node.depth >= 5));
+    let by_title: HashMap<_, _> = tree
+        .iter()
+        .map(|node| (node.record.title(), &node.record))
+        .collect();
+    for index in 0..BRANCHES {
+        let record = by_title[format!("领域 {index}").as_str()];
+        let parent =
+            (index >= ROOTS).then(|| by_title[format!("领域 {}", (index - ROOTS) / 2).as_str()].id);
+        assert_eq!(record.scope_id, parent, "{}", record.title());
+        assert_eq!(record.fields["role"], "branch");
+    }
+    for index in 0..DIRECTIONS {
+        let record = by_title[format!("方向 {index}").as_str()];
+        let parent = by_title[format!("领域 {}", index % BRANCHES).as_str()];
+        assert_eq!(record.scope_id, Some(parent.id), "{}", record.title());
+        assert_eq!(record.fields["role"], "direction");
+    }
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+    assert!(
+        workspace
+            .list_records(RecordQuery {
+                kind: Some(Kind::Section),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    for entry in walkdir::WalkDir::new(workspace.root().join("content")) {
+        assert!(!entry.unwrap().file_type().is_file());
+    }
+}
+
+#[test]
 fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "交换预览").unwrap();

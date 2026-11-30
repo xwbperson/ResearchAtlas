@@ -143,7 +143,7 @@ export async function rebuildSearchIndex(token: string) {
 export interface ImportProgressEvent {
   token: string; job: string; mode: "inspect" | "preview" | "apply";
   stage: "loading" | "zip_entries" | "unpacking" | "checking_files" | "reading_json" | "decoding" |
-    "validating_records" | "validating_files" | "inspecting_records" | "preparing" | "records" | "finishing" | "history" | "committing";
+    "validating_records" | "validating_files" | "inspecting_records" | "preparing" | "snapshot" | "records" | "finishing" | "history" | "committing";
   processed: number; total: number; cancellable: boolean;
 }
 export function beginImportJob(token: string, job: string) {
