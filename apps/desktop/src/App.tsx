@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
+import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, RefreshCw, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
 import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, pickWorkspace, readTreeSnapshot, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import type { CreateKind } from "./Library";
@@ -53,6 +53,7 @@ export function App() {
   const [includeArchived,setIncludeArchived]=useState(false);
   const [loading, setLoading] = useState(false);
   const [synchronizing, setSynchronizing] = useState(false);
+  const [observedWorkspace, setObservedWorkspace] = useState<{token: string; info: Info} | null>(null);
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(true);
   const [opening, setOpening] = useState(false);
@@ -71,11 +72,17 @@ export function App() {
   const token = workspace?.token;
   const recoveryRequired = workspace?.recovery_required;
   const workspaceId=workspace?.info.workspace_id;
+  const workspaceRevision=workspace?.info.workspace_revision;
+  const indexesAvailable=workspace && "indexes_available" in workspace.info ? workspace.info.indexes_available : undefined;
+  const workspaceUpdated = workspaceRevision != null && observedWorkspace !== null && observedWorkspace.token === token &&
+    (observedWorkspace.info.workspace_revision > workspaceRevision ||
+      (observedWorkspace.info.workspace_revision === workspaceRevision && observedWorkspace.info.indexes_available !== indexesAvailable));
 
   const changed = useCallback(() => setEpoch(current => current + 1), []);
   const report = useCallback((error: unknown) => setError(errorText(error)), []);
   const activate = useCallback((next: ActiveWorkspace) => {
     treeStamp.current = null;
+    setObservedWorkspace(null);
     setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false); setScreen(next.recovery_required ? "settings" : "home");
     setComparisonOwner(null);
     setMapCenter(null);
@@ -123,6 +130,7 @@ export function App() {
     ]).then(([info, snapshot]) => {
       if (!active) return;
       setWorkspace(current => current?.token === token ? { ...current, info, recovery_required: false, schema_repair_required: false } : current);
+      setObservedWorkspace(current => current?.token === token && current.info.workspace_revision <= info.workspace_revision ? null : current);
       if(snapshot.items){
         treeStamp.current={token,stamp:snapshot.stamp};
         setTree(snapshot.items);
@@ -140,6 +148,26 @@ export function App() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [epoch, includeArchived, report, token]);
+
+  useEffect(() => {
+    if (!token || recoveryRequired) return;
+    let active = true;
+    let checking = false;
+    const checkWorkspace = () => {
+      if (checking || transitioning.current) return;
+      checking = true;
+      void request<Info>(token, "workspace info").then(info => {
+        if (active && !transitioning.current) setObservedWorkspace({token, info});
+      }).catch(error => {
+        if (active && !transitioning.current && errorCode(error) !== "WORKSPACE_LOCKED") report(error);
+      }).finally(() => { checking = false; });
+    };
+    window.addEventListener("focus", checkWorkspace);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", checkWorkspace);
+    };
+  }, [recoveryRequired, report, token]);
 
   useEffect(() => {
     if (!token || recoveryRequired) return;
@@ -208,6 +236,11 @@ export function App() {
       setMapCenter(null);
       setScreen(next);
     }
+  }
+
+  async function refreshWorkspace() {
+    if (loading || transitioning.current || !await guard.check() || transitioning.current) return;
+    changed();
   }
 
   async function compareOwner(item:Item){
@@ -356,9 +389,13 @@ export function App() {
         <EditorSaveStatus guard={guard}/>
         {!workspace.recovery_required && "indexes_available" in workspace.info && workspace.info.indexes_available === false &&
           <button type="button" className="statusbar-index" onClick={() => void navigate("settings")}>索引待重建</button>}
-        <span className="statusbar-right">
-        工作区修订 {workspace.info.workspace_revision ?? "不可用"}
-      </span></>}
+        <span className="statusbar-right">工作区修订 {workspace.info.workspace_revision ?? "不可用"}</span>
+        {!workspace.recovery_required && <button type="button" className="statusbar-refresh" data-updated={workspaceUpdated || undefined}
+          disabled={opening || loading || synchronizing} onClick={() => void refreshWorkspace().catch(report)}
+          title="刷新工作区" aria-label={workspaceUpdated ? "有外部更新，刷新工作区" : "刷新工作区"}>
+          <RefreshCw size={14} aria-hidden="true"/>{workspaceUpdated && <span>有外部更新</span>}
+        </button>}
+      </>}
     </footer>
     {create && <CreateWorkspace operation={create} busy={opening} onClose={() => setCreate(null)}
       onCreate={name => switchWorkspace(() => pickWorkspace(name, create === "sample"))} />}

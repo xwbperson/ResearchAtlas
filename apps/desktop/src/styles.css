@@ -201,6 +201,10 @@ kbd {
 .statusbar-right { margin-left: auto; }
 .statusbar-workspace { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .statusbar-index { border: 0; background: transparent; color: var(--warning); padding: 0; text-decoration: underline; }
+.statusbar-refresh { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; padding: 2px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted); }
+.statusbar-refresh[data-updated] { color: var(--accent); }
+.statusbar-refresh:not(:disabled):hover { background: var(--layer); border-color: var(--line); }
+.statusbar-refresh:disabled { opacity: .55; }
 .status-label { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: .84rem; }
 .status-label > span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
 .status-label.pending > span { background: #b87d2e; }
