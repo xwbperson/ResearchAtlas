@@ -4,7 +4,8 @@ import { errorCode, errorText, field, label, request, words, type BatchResult, t
 import { Button, Empty, Modal } from "./components";
 import type { NavigationGuard } from "./NavigationGuard";
 import { ResourceForm, resourceType } from "./Materials";
-import { IdentifierFields, identifierSummary, identifierValues, type IdentifierRow } from "./ReferenceIdentifiers";
+import { candidateReasons, IdentifierFields, identifierSummary, identifierValues,
+  type IdentifierRow, type ReferenceCandidate, type ReferenceCandidatePage } from "./ReferenceIdentifiers";
 
 export type MaterialKind = "reference" | "resource" | "attachment";
 const materialNames: Record<MaterialKind, string> = {reference: "文献", resource: "科研资源", attachment: "附件"};
@@ -139,10 +140,7 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
   </Modal>;
 }
 
-export type ReferenceCandidate={record:Item;reasons:string[];link:Item|null};
-export type ReferenceCandidatePage=List<ReferenceCandidate>&{workspace_revision:number};
 type ReferenceReview={fields:Record<string,unknown>;items:ReferenceCandidate[];next:string|null;revision:number};
-export const candidateReasons:Record<string,string>={identifier:"相同 DOI 或其他标识",url:"相同来源链接",title_author:"题名和作者相同",title_year:"题名和年份相同"};
 
 export function ReferenceForm({token,owner,guard,onClose,onCreated}: {
   token: string; owner?: Item; guard?: NavigationGuard;

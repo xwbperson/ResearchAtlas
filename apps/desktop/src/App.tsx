@@ -1,19 +1,26 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
 import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
-import { CreateForm, Library, Links, type CreateKind } from "./Library";
-import { Home, visibleResearchTree } from "./Home";
-import { ImportDialog } from "./ImportDialog";
-import { ExportDialog } from "./WorkspaceTools";
-import { Catalogue, Evaluations, Settings, Welcome } from "./Views";
-import { ResearchMap } from "./ResearchMap";
-import { RestoreWorkspace } from "./RestoreWorkspace";
-import { GlobalSearch } from "./GlobalSearch";
+import type { CreateKind } from "./Library";
+import { Home, visibleResearchTree, Welcome } from "./Home";
 import { EDITOR_STATUS, NavigationGuard } from "./NavigationGuard";
-import { AttachmentPreview, ResourceForm } from "./Materials";
+
+const Library = lazy(() => import("./Library").then(module => ({default:module.Library})));
+const CreateForm = lazy(() => import("./Library").then(module => ({default:module.CreateForm})));
+const Links = lazy(() => import("./Library").then(module => ({default:module.Links})));
+const Catalogue = lazy(() => import("./Views").then(module => ({default:module.Catalogue})));
+const Evaluations = lazy(() => import("./Views").then(module => ({default:module.Evaluations})));
+const Settings = lazy(() => import("./Views").then(module => ({default:module.Settings})));
+const ResearchMap = lazy(() => import("./ResearchMap").then(module => ({default:module.ResearchMap})));
+const ImportDialog = lazy(() => import("./ImportDialog").then(module => ({default:module.ImportDialog})));
+const ExportDialog = lazy(() => import("./WorkspaceTools").then(module => ({default:module.ExportDialog})));
+const RestoreWorkspace = lazy(() => import("./RestoreWorkspace").then(module => ({default:module.RestoreWorkspace})));
+const GlobalSearch = lazy(() => import("./GlobalSearch").then(module => ({default:module.GlobalSearch})));
+const AttachmentPreview = lazy(() => import("./Materials").then(module => ({default:module.AttachmentPreview})));
+const ResourceForm = lazy(() => import("./Materials").then(module => ({default:module.ResourceForm})));
 
 type Screen = "home" | "library" | "reference" | "evaluation" | "map" | "prompt" | "settings";
 const NAVIGATION = [
@@ -305,6 +312,7 @@ export function App() {
             aria-current={screen === value ? "page" : undefined} disabled={workspace.recovery_required && value !== "settings"}
             onClick={() => void navigate(value)}><Icon size={20} strokeWidth={1.65}/><span>{name}</span></button>)}
         </nav>
+        <Suspense fallback={<main className="general-page" role="status">正在加载页面</main>}>
         {screen === "home" && <Home workspace={workspace} tree={tree} visitedIds={visitedIds} epoch={epoch} loading={loading}
           onLibrary={() => void navigate("library")} onReferences={() => void navigate("reference")}
           onMap={() => void navigate("map")} onPrompts={()=>void navigate("prompt")} onImport={()=>setImporting(true)}
@@ -328,6 +336,7 @@ export function App() {
           onOpen={() => void openWorkspace()} onRestore={() => setRestore(true)} onClone={() => setClone(true)}
           onOpenItem={openItem}
           onImport={() => setImporting(true)} onExport={() => setExporting(true)} onChanged={changed} onError={report}/>}
+        </Suspense>
       </div>}
     <footer className="statusbar">
       <Status state={starting || opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
@@ -343,25 +352,43 @@ export function App() {
     </footer>
     {create && <CreateWorkspace operation={create} busy={opening} onClose={() => setCreate(null)}
       onCreate={name => switchWorkspace(() => pickWorkspace(name, create === "sample"))} />}
-    {restore && <RestoreWorkspace token={workspace?.token ?? null} onClose={()=>setRestore(false)} onRestore={recover}/>}
+    {restore && <DeferredDialog onClose={()=>setRestore(false)}>
+      <RestoreWorkspace token={workspace?.token ?? null} onClose={()=>setRestore(false)} onRestore={recover}/>
+    </DeferredDialog>}
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={createIndependentCopy} />}
-    {workspace&&homeCreate&&<CreateForm token={workspace.token} target={{kind:homeCreate}} tree={visibleResearchTree(tree)}
-      onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>}
-    {search && workspace && <GlobalSearch key={workspace.token} token={workspace.token} epoch={epoch} tree={tree} onClose={() => setSearch(false)} onChanged={changed}
-      onSelect={hit => void openItem(hit.record,hit.archived)} />}
-    {importing && workspace && <ImportDialog token={workspace.token} tree={tree} onClose={() => setImporting(false)}
-      onChanged={changed} onOpen={openItem} />}
-    {exporting && workspace && <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
-      tree={tree} item={screen!=="settings"&&selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
-      onClose={() => setExporting(false)} />}
-    {workspace && material?.kind === "attachment" && <AttachmentPreview token={workspace.token} item={material}
-      onClose={() => setMaterial(null)} onChanged={changed}/>}
-    {workspace && material?.kind === "resource" && <ResourceForm key={workspace.token+material.id}
-      token={workspace.token} item={material} guard={guard} onClose={() => setMaterial(null)} onChanged={changed}>
-      <Links token={workspace.token} owner={material} types={["attachment"]} epoch={epoch}
-        guard={guard} onVisit={rememberVisit} onChanged={changed} onError={report}/>
-    </ResourceForm>}
+    {workspace&&homeCreate&&<DeferredDialog onClose={()=>setHomeCreate(null)}>
+      <CreateForm token={workspace.token} target={{kind:homeCreate}} tree={visibleResearchTree(tree)}
+        onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>
+    </DeferredDialog>}
+    {search && workspace && <DeferredDialog onClose={()=>setSearch(false)}>
+      <GlobalSearch key={workspace.token} token={workspace.token} epoch={epoch} tree={tree} onClose={()=>setSearch(false)}
+        onChanged={changed} onSelect={hit=>void openItem(hit.record,hit.archived)}/>
+    </DeferredDialog>}
+    {importing && workspace && <DeferredDialog onClose={()=>setImporting(false)}>
+      <ImportDialog token={workspace.token} tree={tree} onClose={()=>setImporting(false)} onChanged={changed} onOpen={openItem}/>
+    </DeferredDialog>}
+    {exporting && workspace && <DeferredDialog onClose={()=>setExporting(false)}>
+      <ExportDialog token={workspace.token} workspaceId={workspace.info.workspace_id}
+        tree={tree} item={screen!=="settings"&&selectedItem ? {id:selectedItem.id,name:label(selectedItem)} : undefined}
+        onClose={()=>setExporting(false)}/>
+    </DeferredDialog>}
+    {workspace && material?.kind === "attachment" && <DeferredDialog onClose={()=>setMaterial(null)}>
+      <AttachmentPreview token={workspace.token} item={material} onClose={()=>setMaterial(null)} onChanged={changed}/>
+    </DeferredDialog>}
+    {workspace && material?.kind === "resource" && <DeferredDialog onClose={()=>setMaterial(null)}>
+      <ResourceForm key={workspace.token+material.id} token={workspace.token} item={material}
+        guard={guard} onClose={()=>setMaterial(null)} onChanged={changed}>
+        <Links token={workspace.token} owner={material} types={["attachment"]} epoch={epoch}
+          guard={guard} onVisit={rememberVisit} onChanged={changed} onError={report}/>
+      </ResourceForm>
+    </DeferredDialog>}
   </div>;
+}
+
+function DeferredDialog({onClose,children}: {onClose:()=>void;children:ReactNode}) {
+  return <Suspense fallback={<Modal title="正在加载窗口" onClose={onClose}><p role="status" className="muted">正在读取界面</p></Modal>}>
+    {children}
+  </Suspense>;
 }
 
 function WorkspaceSwitcher({workspace, recents, disabled, onOpen, onCreate, onRecent, onRemoveRecent}: {

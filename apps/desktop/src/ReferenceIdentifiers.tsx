@@ -1,7 +1,11 @@
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "./components";
+import type { Item, List } from "./api";
 
 export type IdentifierRow = { id: string; type: string; value: string; existing: boolean };
+export type ReferenceCandidate = {record:Item;reasons:string[];link:Item|null};
+export type ReferenceCandidatePage = List<ReferenceCandidate>&{workspace_revision:number};
+export const candidateReasons:Record<string,string>={identifier:"相同 DOI 或其他标识",url:"相同来源链接",title_author:"题名和作者相同",title_year:"题名和年份相同"};
 
 export function readIdentifiers(value: unknown): { editable: boolean; rows: IdentifierRow[] } {
   if (value == null) return {editable: true, rows: []};

@@ -15,11 +15,12 @@ import { ResearchTree, treeIcon, useTreeWidth } from "./ResearchTree";
 import { isUnclassifiedRoot, TreeMoveDialog, TreeRenameDialog, UNCLASSIFIED_PARENT, type TreeDestination } from "./TreeOperations";
 import { ImportDialog } from "./ImportDialog";
 import { ExportDialog } from "./WorkspaceTools";
-import { MaterialPicker, type MaterialKind } from "./MaterialPicker";
+import type { MaterialKind } from "./MaterialPicker";
 import { treePathLabels } from "./treePaths";
 import { SimilarTopicNotice, useSimilarTopics } from "./TopicSimilarity";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
+const MaterialPicker = lazy(() => import("./MaterialPicker").then(module => ({default:module.MaterialPicker})));
 export type CreateKind = "branch" | "direction" | "topic";
 type CreateTarget = { kind: CreateKind; parent?: Item; unclassified?: boolean };
 const CREATE_LABELS: Record<CreateKind, string> = {
@@ -265,8 +266,10 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
     {management&&<RecordManagement token={token} item={item} tree={tree} onChanged={onChanged} onClose={()=>setManagement(false)}/>}
     {history&&<RecordHistory token={token} record={item} onChanged={onChanged} onClose={()=>setHistory(false)}/>}
     {template&&<ApplyContentTemplate token={token} item={item} onChanged={onChanged} onClose={()=>setTemplate(false)}/>}
-    {linking&&<MaterialPicker token={token} owner={item} types={["reference","resource","attachment"]}
-      guard={guard} onClose={()=>setLinking(false)} onSaved={onChanged}/>}
+    {linking&&<Suspense fallback={<p className="muted" role="status">正在加载资料选择器</p>}>
+      <MaterialPicker token={token} owner={item} types={["reference","resource","attachment"]}
+        guard={guard} onClose={()=>setLinking(false)} onSaved={onChanged}/>
+    </Suspense>}
   </>;
 }
 
@@ -991,9 +994,11 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       title={search||materialType?"未找到匹配的记录":"暂无关联记录"}>
       {attachments&&!summary&&!search&&"可将文件或文件夹拖到附件页。"}
     </Empty>}
-    {picking && <MaterialPicker token={token} owner={owner} types={types} folderId={folderId}
-      guard={guard} onClose={()=>setPicking(false)}
-      onSaved={()=>{setNotice("资料关联已保存");onChanged();}}/>}
+    {picking && <Suspense fallback={<p className="muted" role="status">正在加载资料选择器</p>}>
+      <MaterialPicker token={token} owner={owner} types={types} folderId={folderId}
+        guard={guard} onClose={()=>setPicking(false)}
+        onSaved={()=>{setNotice("资料关联已保存");onChanged();}}/>
+    </Suspense>}
     {activeItem?.to.kind==="attachment"&&<AttachmentPreview token={token} item={activeItem.to} link={activeItem.link}
       folders={summary?undefined:folders} folderOwner={activeItem.owner?.id} ownerPath={activeItem.owner_path}
       onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}

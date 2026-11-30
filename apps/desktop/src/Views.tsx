@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ArchiveRestore, ArrowRight, BookOpen, Clipboard, Compass, Copy, Database, Download, FileText, Folder, FolderOpen, HardDrive, History, Layers, Link2, Plus, Search, Sparkles, Target, Trash2, Upload } from "lucide-react";
-import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type RecentWorkspace, type SearchHit, type Template, type TreeEntry } from "./api";
+import { ArrowRight, BookOpen, Clipboard, Copy, Database, Download, FileText, FolderOpen, HardDrive, History, Layers, Link2, Plus, Search, Sparkles, Target, Upload } from "lucide-react";
+import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./NavigationGuard";
@@ -16,51 +16,15 @@ import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 import { ExchangeHistory } from "./ExchangeHistory";
 import { InterfaceSettings } from "./InterfacePreferences";
 import { About } from "./About";
-import { ReferenceForm, candidateReasons, type ReferenceCandidate, type ReferenceCandidatePage } from "./MaterialPicker";
-import { IdentifierFields, identifiersChanged, identifierSummary, identifierValues, readIdentifiers } from "./ReferenceIdentifiers";
+import { candidateReasons, IdentifierFields, identifiersChanged, identifierSummary, identifierValues, readIdentifiers,
+  type ReferenceCandidate, type ReferenceCandidatePage } from "./ReferenceIdentifiers";
 import { ImportDialog } from "./ImportDialog";
 import { PROMPT_ROLES, PromptProperties, promptVariables } from "./PromptTools";
 import { DEFAULT_REFERENCE_FILTERS, LinkReferences, ReferenceConnections, ReferenceList, referenceList, referenceType,
   REFERENCE_TYPES, READING_STATUS, VERIFICATION_STATUS, type ReferenceFilters } from "./ReferenceCatalogue";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
-
-export function Welcome({ rows, opening, onOpen, onRecent, onRemoveRecent, onCreate, onSample, onRestore }: {
-  rows: RecentWorkspace[]; onOpen: () => void; onRecent: (path: string) => void;
-  opening: boolean; onRemoveRecent: (path: string) => void; onCreate: () => void; onSample: () => void; onRestore: () => void;
-}) {
-  return <main className="welcome" inert={opening}>
-    <div className="welcome-content">
-      <span className="welcome-mark"><Compass size={47} strokeWidth={1.25}/></span>
-      <h1>个人科研选题库</h1>
-      <p>把科研方向、候选选题和调研证据保存在一个本地工作区。</p>
-      <div className="welcome-actions">
-        <Button variant="primary" icon={Plus} onClick={onCreate}>新建工作区</Button>
-        <Button icon={FolderOpen} onClick={onOpen}>打开工作区</Button>
-        <Button icon={ArchiveRestore} variant="ghost" onClick={onRestore}>从备份恢复</Button>
-        <Button icon={BookOpen} variant="ghost" onClick={onSample}>创建示例工作区</Button>
-      </div>
-      {rows.length > 0 && <section className="recent">
-        <h2>最近工作区</h2>
-        {rows.map(row => <div className="recent-workspace" key={row.path}>
-          <button type="button" className="recent-row" onClick={() => onRecent(row.path)}>
-            <Folder size={18}/><span><strong>{row.name}</strong><small title={row.path}>{row.path.replace(/^\\\\\?\\/, "")}</small></span>
-            <ArrowRight size={17}/>
-          </button>
-          <Button icon={Trash2} variant="ghost" className="recent-remove"
-            aria-label={"移除最近记录 " + row.path.replace(/^\\\\\?\\/, "")}
-            title="从最近工作区移除" onClick={() => onRemoveRecent(row.path)} />
-        </div>)}
-      </section>}
-    </div>
-    <div className="welcome-side" aria-hidden="true">
-      <span className="atlas-orbit atlas-orbit-outer" /><span className="atlas-orbit atlas-orbit-inner" />
-      <span className="atlas-axis atlas-axis-horizontal" /><span className="atlas-axis atlas-axis-vertical" />
-      <span className="atlas-point atlas-point-center" /><span className="atlas-point atlas-point-north" />
-      <span className="atlas-point atlas-point-east" /><span className="atlas-point atlas-point-west" />
-    </div>
-  </main>;
-}
+const ReferenceForm = lazy(() => import("./MaterialPicker").then(module => ({default:module.ReferenceForm})));
 
 export function Catalogue({ token, workspaceId, group, selected, sectionId, sectionVisit, epoch, guard, tree, includeArchived, onError, onChanged, onVisit, onOpenItem }: {
   token: string; workspaceId: string; group: "reference" | "prompt"; selected: string | null; sectionId: string | null;
@@ -296,8 +260,10 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
       </div>
     </div>
     {adding && (group==="reference"
-      ? <ReferenceForm token={token} guard={guard} onClose={()=>setAdding(false)}
-          onCreated={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>
+      ? <Suspense fallback={<p className="muted" role="status">正在加载文献表单</p>}>
+          <ReferenceForm token={token} guard={guard} onClose={()=>setAdding(false)}
+            onCreated={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>
+        </Suspense>
       : <PromptProperties token={token} onClose={()=>setAdding(false)}
           onSaved={item=>{setAdding(false);setActive(item);onChanged();onVisit(item);}}/>)}
     {promptProperties&&<PromptProperties token={token} item={promptProperties} onClose={()=>setPromptProperties(null)}

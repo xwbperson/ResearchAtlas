@@ -1,8 +1,45 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowRight, BookOpen, Compass, FileText, Folder, GitFork, Plus, Sparkles, Target } from "lucide-react";
-import { errorText, field, itemType, label, request, type ActiveWorkspace, type Item, type TreeEntry } from "./api";
+import { ArchiveRestore, ArrowDownToLine, ArrowRight, BookOpen, Compass, FileText, Folder, FolderOpen, GitFork, Plus, Sparkles, Target, Trash2 } from "lucide-react";
+import { errorText, field, itemType, label, request, type ActiveWorkspace, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Empty } from "./components";
 import type { CreateKind } from "./Library";
+
+export function Welcome({ rows, opening, onOpen, onRecent, onRemoveRecent, onCreate, onSample, onRestore }: {
+  rows: RecentWorkspace[]; onOpen: () => void; onRecent: (path: string) => void;
+  opening: boolean; onRemoveRecent: (path: string) => void; onCreate: () => void; onSample: () => void; onRestore: () => void;
+}) {
+  return <main className="welcome" inert={opening}>
+    <div className="welcome-content">
+      <span className="welcome-mark"><Compass size={47} strokeWidth={1.25}/></span>
+      <h1>个人科研选题库</h1>
+      <p>把科研方向、候选选题和调研证据保存在一个本地工作区。</p>
+      <div className="welcome-actions">
+        <Button variant="primary" icon={Plus} onClick={onCreate}>新建工作区</Button>
+        <Button icon={FolderOpen} onClick={onOpen}>打开工作区</Button>
+        <Button icon={ArchiveRestore} variant="ghost" onClick={onRestore}>从备份恢复</Button>
+        <Button icon={BookOpen} variant="ghost" onClick={onSample}>创建示例工作区</Button>
+      </div>
+      {rows.length > 0 && <section className="recent">
+        <h2>最近工作区</h2>
+        {rows.map(row => <div className="recent-workspace" key={row.path}>
+          <button type="button" className="recent-row" onClick={() => onRecent(row.path)}>
+            <Folder size={18}/><span><strong>{row.name}</strong><small title={row.path}>{row.path.replace(/^\\\\\?\\/, "")}</small></span>
+            <ArrowRight size={17}/>
+          </button>
+          <Button icon={Trash2} variant="ghost" className="recent-remove"
+            aria-label={"移除最近记录 " + row.path.replace(/^\\\\\?\\/, "")}
+            title="从最近工作区移除" onClick={() => onRemoveRecent(row.path)} />
+        </div>)}
+      </section>}
+    </div>
+    <div className="welcome-side" aria-hidden="true">
+      <span className="atlas-orbit atlas-orbit-outer" /><span className="atlas-orbit atlas-orbit-inner" />
+      <span className="atlas-axis atlas-axis-horizontal" /><span className="atlas-axis atlas-axis-vertical" />
+      <span className="atlas-point atlas-point-center" /><span className="atlas-point atlas-point-north" />
+      <span className="atlas-point atlas-point-east" /><span className="atlas-point atlas-point-west" />
+    </div>
+  </main>;
+}
 
 const BUCKETS={branch:"普通分类",direction:"选题方向",topic:"具体选题",unresearched:"未调研",needs_update:"待更新",attention:"关注与优先"} as const;
 type Bucket=keyof typeof BUCKETS;
