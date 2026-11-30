@@ -142,7 +142,7 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 `reference catalogue` 在分页前应用 `query`、`type`、`year`、`reading_status`、`verification_status`、`source`、`owner_id` 及 `include_archived` 筛选。可以用 `--source` 按工作区内记录的录入来源筛选，例如 `manual`、`import` 或 `ai`。`owner_id` 默认筛选直接关联。请求设 `include_related: true` 时，范围包含当前对象及其板块，方向还包括直属选题及其板块，按文献 ID 去重。`reference connections --id <文献 UUID>` 返回每处关联的真实所有者、路径及独立证据数。传入 `owner_id` 可只读取该所有者与文献的直接关联。两个查询均可传入 `cursor` 继续读取。
 
-工作区完整备份保留身份、已保存正文、已落盘草稿和调研任务。`workspace backup-inspect --path <备份 ZIP>` 读取备份清单，返回工作区身份、修订、文件数、草稿数量 `draft_files`、解压体积和 `plan`，无需指定工作区。含草稿的备份使用备份格式 v2，v1 备份也可恢复。用 `workspace restore --backup-file <备份 ZIP>` 恢复时，通过全局 `--workspace` 指定尚未创建或已有的空目录。可用 `--input` 提供含 `plan` 的 JSON，确认恢复的是预览过的备份。正式恢复会校验文件和数据库。
+工作区完整备份保留身份、已保存正文、已落盘草稿和调研任务。`workspace backup-inspect --path <备份 ZIP>` 读取备份清单，返回工作区身份、修订、文件数、草稿数量 `draft_files`、解压体积和 `plan`，无需指定工作区。含草稿的备份使用备份格式 v2，v1 备份也可恢复。用 `workspace restore --backup-file <备份 ZIP>` 恢复时，通过全局 `--workspace` 指定尚未创建或已有的空目录。可用 `--input` 提供含 `plan` 的 JSON，确认恢复的是预览过的备份。正式恢复会校验文件和数据库。若要独立维护恢复出来的数据，加上 `--independent`，以目标目录名及新工作区 ID 建立副本。科研记录和历史会保留，副本不继承原调研任务及授权。
 
 快照完整性检查失败时，使用 `BACKUP_INCONSISTENT` 的 `details.issues` 查看报告。收到 `RESTORE_OPEN_FAILED` 时，工作区目录已经写入。可通过 `details.path` 重新打开该目录，`details.open_error` 提供打开失败的原因。
 

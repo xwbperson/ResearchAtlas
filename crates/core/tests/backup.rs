@@ -287,6 +287,43 @@ fn independent_clone_keeps_records_and_cannot_replay_the_source_workspace_tasks(
         source.research_task(task.payload.task_id).unwrap().status,
         "open"
     );
+    let backup = temporary.path().join("原区备份.zip");
+    source.backup(&backup).unwrap();
+    let preview = Workspace::inspect_backup(&backup).unwrap();
+    let restored_copy = Workspace::restore_independent_backup_observed(
+        &backup,
+        &temporary.path().join("备份的独立副本"),
+        Some(&preview.plan),
+        None,
+    )
+    .unwrap();
+    assert_ne!(
+        restored_copy.info().unwrap().workspace_id,
+        preview.workspace_id
+    );
+    assert_ne!(
+        restored_copy.info().unwrap().workspace_id,
+        copy.info().unwrap().workspace_id
+    );
+    assert_eq!(
+        restored_copy.record(direction).unwrap(),
+        source.record(direction).unwrap()
+    );
+    assert!(restored_copy.research_tasks().unwrap().is_empty());
+    assert!(restored_copy.doctor().unwrap().healthy);
+    let restored_original =
+        Workspace::restore_backup(&backup, &temporary.path().join("备份还原")).unwrap();
+    assert_eq!(
+        restored_original.info().unwrap().workspace_id,
+        preview.workspace_id
+    );
+    assert_eq!(
+        restored_original
+            .research_task(task.payload.task_id)
+            .unwrap()
+            .status,
+        "open"
+    );
     assert!(
         source
             .clone_to(&source.root().join("exports").join("嵌套克隆"))

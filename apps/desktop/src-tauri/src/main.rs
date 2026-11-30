@@ -1503,6 +1503,7 @@ async fn restore_workspace(
     app: AppHandle,
     ticket: Uuid,
     progress_id: Option<Uuid>,
+    independent: Option<bool>,
 ) -> Result<ActiveWorkspace> {
     worker(move || {
         let session = app.state::<Session>();
@@ -1520,7 +1521,12 @@ async fn restore_workspace(
         let observe = running
             .as_ref()
             .map(|(job, active)| backup_observer(&app, grant.session, *job, active));
-        let workspace = Workspace::restore_backup_observed(
+        let restore = if independent.unwrap_or_default() {
+            Workspace::restore_independent_backup_observed
+        } else {
+            Workspace::restore_backup_observed
+        };
+        let workspace = restore(
             &grant.source,
             &destination.path,
             Some(&grant.preview.plan),

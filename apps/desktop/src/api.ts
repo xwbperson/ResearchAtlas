@@ -251,8 +251,8 @@ export function inspectRestoreBackup(progressId?:string) {
 export function chooseRestoreDestination(ticket:string,name:string) {
   return invoke<RestoreDestination|null>("choose_restore_destination",{ticket,name});
 }
-export function restoreWorkspace(ticket:string, progressId?:string) {
-  return invoke<ActiveWorkspace>("restore_workspace", {ticket,progressId});
+export function restoreWorkspace(ticket:string, progressId?:string, independent = false) {
+  return invoke<ActiveWorkspace>("restore_workspace", {ticket,progressId,independent});
 }
 export function cloneWorkspace(token: string, name: string) {
   return invoke<ActiveWorkspace | null>("clone_workspace", { token, name });

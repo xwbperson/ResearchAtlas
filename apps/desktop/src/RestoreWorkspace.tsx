@@ -7,10 +7,11 @@ import { BackupProgress, useBackupProgress } from "./BackupProgress";
 type RestoreIssue = {message: string; path?: string; recordId?: string};
 const issuePageSize = 20;
 
-export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;onClose:()=>void;onRestore:(ticket:string,job:string)=>Promise<void>}) {
+export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;onClose:()=>void;onRestore:(ticket:string,job:string,independent:boolean)=>Promise<void>}) {
   const [source,setSource]=useState<RestoreSource|null>(null);
   const [destination,setDestination]=useState<RestoreDestination|null>(null);
   const [name,setName]=useState("");
+  const [independent,setIndependent]=useState(false);
   const [busy,setBusy]=useState("");
   const [failure,setFailure]=useState("");
   const [notice,setNotice]=useState("");
@@ -46,7 +47,7 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
   async function restore(){
     if(!source||!destination||busy)return;
     setBusy("正在准备恢复");setFailure("");setNotice("");setIssues([]);setIssuePage(0);
-    try{await operation.run(job=>onRestore(source.ticket,job));}
+    try{await operation.run(job=>onRestore(source.ticket,job,independent));}
     catch(error){
       const code = errorCode(error);
       const details = error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object"
@@ -86,6 +87,10 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
         <div><dt>历史正文</dt><dd>{preview.history_files.toLocaleString()} 份</dd></div>
         <div><dt>已落盘草稿</dt><dd>{preview.draft_files.toLocaleString()} 份</dd></div>
       </dl>
+      <label className="check-field"><input type="checkbox" checked={independent} disabled={!!busy}
+        onChange={event=>setIndependent(event.target.checked)}/>恢复为独立副本</label>
+      <p className="muted">{independent ? "独立副本使用新工作区 ID，保留科研数据和历史。原工作区的调研任务及其授权仍归原工作区。"
+        : "恢复原工作区会保留工作区 ID 和调研任务。若要与原工作区并行使用，请选择独立副本。"}</p>
       <label>目标目录名称<input value={name} disabled={!!busy} placeholder={preview.name+"-恢复"}
         onChange={event=>{setName(event.target.value);setDestination(null);}}/></label>
       <Button icon={FolderOpen} disabled={!!busy||!name.trim()} onClick={()=>void chooseDestination()}>
@@ -94,7 +99,6 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
     {destination&&<div className="output-result">
       <strong>{destination.existing_empty?"恢复到现有空目录":"在该位置新建工作区目录"}</strong>
       <p>{destination.path}</p>
-      <p className="muted">恢复时会复核文件散列和数据库，保留备份中的工作区 ID。</p>
     </div>}
     {busy&&<BackupProgress operation={operation} fallback={busy}/>}
     {notice&&<p role="status" className="quiet-note">{notice}</p>}
@@ -113,7 +117,8 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
       <p className="muted">{published.error}</p>
     </div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={!!busy}>关闭</Button>
-      {destination&&<Button icon={ArchiveRestore} variant="primary" onClick={()=>void restore()} disabled={!!busy}>恢复工作区</Button>}
+      {destination&&<Button icon={ArchiveRestore} variant="primary" onClick={()=>void restore()} disabled={!!busy}>
+        {independent?"恢复独立副本":"恢复工作区"}</Button>}
     </div>
   </Modal>;
 }

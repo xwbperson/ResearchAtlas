@@ -359,6 +359,15 @@ impl Workspace {
         )
     }
 
+    pub fn restore_independent_backup_observed(
+        input: &Path,
+        target: &Path,
+        plan: Option<&str>,
+        observer: Option<&BackupObserver<'_>>,
+    ) -> Result<Self> {
+        Self::restore_into(input, &workspace_destination(target)?, true, plan, observer)
+    }
+
     pub fn clone_to(&self, target: &Path) -> Result<Self> {
         let target = workspace_destination(target)?;
         if target.starts_with(self.root()) {

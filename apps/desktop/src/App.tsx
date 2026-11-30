@@ -309,8 +309,8 @@ export function App() {
     }
   }
 
-  function recover(ticket: string, progressId: string) {
-    return switchWorkspace(() => restoreWorkspace(ticket, progressId));
+  function recover(ticket: string, progressId: string, independent: boolean) {
+    return switchWorkspace(() => restoreWorkspace(ticket, progressId, independent));
   }
 
   async function createIndependentCopy(name: string) {

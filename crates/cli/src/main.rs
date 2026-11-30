@@ -368,6 +368,12 @@ fn action_command(group: &'static str, action: &'static str) -> Command {
                 .value_parser(value_parser!(PathBuf))
                 .help("完整备份 ZIP 文件"),
         );
+        command = command.arg(
+            Arg::new("independent")
+                .long("independent")
+                .action(ArgAction::SetTrue)
+                .help("恢复为具有新工作区 ID 的独立副本"),
+        );
     }
     if matches!(group, "category" | "topic") && action == "restore" {
         command = command.arg(
@@ -575,7 +581,11 @@ fn run(arguments: &ArgMatches) -> Result<Value> {
                     .ok_or_else(|| Error::new("INVALID_INPUT", "备份预览指纹应为字符串"))
             })
             .transpose()?;
-        let workspace = Workspace::restore_reviewed_backup(&input, &target, plan)?;
+        let workspace = if arguments.get_flag("independent") {
+            Workspace::restore_independent_backup_observed(&input, &target, plan, None)?
+        } else {
+            Workspace::restore_reviewed_backup(&input, &target, plan)?
+        };
         return response(&workspace, "workspace info", json!({})).map_err(|error| {
             Error::new("RESTORE_OPEN_FAILED", "工作区目录已写入，暂时无法打开")
                 .with_details(json!({"path":workspace.root(),"open_error":error}))
