@@ -669,6 +669,8 @@ fn reference_connections_report_archived_paths_and_archived_sections_remain_sele
         active_direction,
         topic,
         reference,
+        direction_link,
+        section_link,
     ] = std::array::from_fn(|_| Uuid::new_v4());
     workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
         {"action":"create", "id":archived_branch, "kind":"category", "fields":{"title":"归档分类", "role":"branch"}},
@@ -689,8 +691,10 @@ fn reference_connections_report_archived_paths_and_archived_sections_remain_sele
         .remove(0);
     workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
         {"action":"create", "kind":"relation", "fields":{"from_id":archived_direction, "from_type":"category", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}},
-        {"action":"create", "kind":"relation", "fields":{"from_id":active_direction, "from_type":"category", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}},
-        {"action":"create", "kind":"relation", "fields":{"from_id":section.id, "from_type":"section", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}}
+        {"action":"create", "id":direction_link, "kind":"relation", "fields":{"from_id":active_direction, "from_type":"category", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}},
+        {"action":"create", "id":section_link, "kind":"relation", "fields":{"from_id":section.id, "from_type":"section", "to_id":reference, "to_type":"reference", "relation_type":"reference_link"}},
+        {"action":"create", "kind":"reference_evidence", "fields":{"relation_id":section_link, "purpose":"板块依据", "locator":{"page":"5"}}},
+        {"action":"create", "kind":"reference_evidence", "fields":{"relation_id":direction_link, "purpose":"方向概述"}}
     ]})).unwrap();
     workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
         {"action":"archive", "id":archived_branch, "expect_revision":workspace.record(archived_branch).unwrap().revision, "archived":true},
@@ -709,6 +713,33 @@ fn reference_connections_report_archived_paths_and_archived_sections_remain_sele
     assert_eq!(path_is_archived(archived_direction), json!(true));
     assert_eq!(path_is_archived(active_direction), json!(false));
     assert_eq!(path_is_archived(section.id), json!(true));
+    let citation = dispatch(
+        &workspace,
+        "reference connections",
+        json!({
+            "id":reference,"owner_id":section.id,"limit":1
+        }),
+    )
+    .unwrap();
+    assert!(citation["next_cursor"].is_null());
+    let found = &citation["items"][0];
+    assert_eq!(found["link"]["id"], json!(section_link));
+    assert_eq!(found["evidence_count"], 1);
+    assert_eq!(
+        found["path"].as_array().unwrap().last(),
+        Some(&json!(section.title()))
+    );
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "reference connections",
+            json!({
+                "id":reference,"owner_id":topic
+            })
+        )
+        .unwrap()["items"],
+        json!([])
+    );
     let sections = |include_archived| {
         dispatch(
             &workspace,

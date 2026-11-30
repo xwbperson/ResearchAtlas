@@ -128,7 +128,7 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 此前导入的文献已删除或不可用时，`IMPORT_MAPPING_CONFLICT` 若携带 `reference_skip_supported: true`，同样返回来源指纹和工作区修订，可对其 `record_key` 选择 `skip` 后继续导入其他条目。
 
-`reference catalogue` 在分页前应用 `query`、`type`、`year`、`reading_status`、`verification_status`、`owner_id` 及 `include_archived` 筛选。`owner_id` 默认筛选直接关联。请求设 `include_related: true` 时，范围包含当前对象及其板块，方向还包括直属选题及其板块，按文献 ID 去重。`reference connections --id <文献 UUID>` 返回每处关联的真实所有者、路径及独立证据数。两个查询均可传入 `cursor` 继续读取。
+`reference catalogue` 在分页前应用 `query`、`type`、`year`、`reading_status`、`verification_status`、`owner_id` 及 `include_archived` 筛选。`owner_id` 默认筛选直接关联。请求设 `include_related: true` 时，范围包含当前对象及其板块，方向还包括直属选题及其板块，按文献 ID 去重。`reference connections --id <文献 UUID>` 返回每处关联的真实所有者、路径及独立证据数。传入 `owner_id` 可只读取该所有者与文献的直接关联。两个查询均可传入 `cursor` 继续读取。
 
 工作区完整备份保留身份、已保存正文、已落盘草稿和调研任务。`workspace backup-inspect --path <备份 ZIP>` 读取备份清单，返回工作区身份、修订、文件数、草稿数量 `draft_files`、解压体积和 `plan`，无需指定工作区。含草稿的备份使用备份格式 v2，v1 备份也可恢复。用 `workspace restore --backup-file <备份 ZIP>` 恢复时，通过全局 `--workspace` 指定尚未创建或已有的空目录。可用 `--input` 提供含 `plan` 的 JSON，确认恢复的是预览过的备份。正式恢复会校验文件和数据库。
 

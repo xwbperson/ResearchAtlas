@@ -22,11 +22,16 @@ function sameDraft(left: Draft | null, right: Draft | null) {
     left.base_revision === right.base_revision && left.base_hash === right.base_hash && left.saved_at === right.saved_at);
 }
 
-export function MarkdownView({ text, token, guard, onChanged }: { text: string; token: string; guard?:NavigationGuard; onChanged:()=>void }) {
+interface CitationConnection {link:Item;path:string[]}
+
+export function MarkdownView({ text, token, guard, citationOwnerId, onChanged }: {
+  text:string; token:string; guard?:NavigationGuard; citationOwnerId?:string; onChanged:()=>void;
+}) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   const [headings, setHeadings] = useState<Array<{id: string; anchor: string; title: string; level: number}>>([]);
-  const [link,setLink]=useState<Item|null>(null);
+  const [preview,setPreview]=useState<{record:Item;connection?:CitationConnection}|null>(null);
+  const openRequest=useRef(0);
   const [failure,setFailure]=useState("");
   const [attachmentRefresh,setAttachmentRefresh]=useState(0);
   useEffect(() => {
@@ -51,16 +56,21 @@ export function MarkdownView({ text, token, guard, onChanged }: { text: string; 
     if (heading) document.getElementById(heading.id)?.scrollIntoView({block: "start"});
   }
   async function open(href:string) {
+    const current=++openRequest.current;
     setFailure("");
     try{
       const match=LOGICAL_URL.exec(href);
       if(match?.[2]){
-        const reference=await request<Item>(token,"record get",{id:match[2]});
         const expected=match[1]?.toLowerCase()==="ref"?"reference":"attachment";
-        if(reference.kind!==expected||reference.deleted_at)throw new Error("引用的工作区对象不可访问");
-        setLink(reference);
+        const record=await request<Item>(token,"record get",{id:match[2]});
+        if(record.kind!==expected||record.deleted_at)throw new Error("引用的工作区对象不可访问");
+        const connection=expected==="reference"&&citationOwnerId
+          ? (await request<{items:CitationConnection[]}>(token,"reference connections",{
+            id:record.id,owner_id:citationOwnerId,limit:1,
+          })).items[0] : undefined;
+        if(current===openRequest.current)setPreview({record,connection});
       }else await openResearchLink(href);
-    }catch(error){setFailure(errorText(error));}
+    }catch(error){if(current===openRequest.current)setFailure(errorText(error));}
   }
   return <article className="prose">
     {headings.length > 0 && <details className="markdown-outline"><summary>正文目录</summary>
@@ -88,9 +98,11 @@ export function MarkdownView({ text, token, guard, onChanged }: { text: string; 
       }}>{text}</ReactMarkdown> : <p className="muted">这个板块还没有正文。</p>}
     </div>
     {failure&&<p className="form-error" role="alert">{failure}</p>}
-    {link?.kind==="attachment"&&<AttachmentPreview token={token} item={link} onClose={()=>setLink(null)}
+    {preview?.record.kind==="attachment"&&<AttachmentPreview token={token} item={preview.record} onClose={()=>setPreview(null)}
       onChanged={()=>{setAttachmentRefresh(value=>value+1);onChanged();}}/>}
-    {link?.kind==="reference"&&<ReferenceView token={token} item={link} guard={guard} onClose={()=>setLink(null)} onChanged={onChanged}/>}
+    {preview?.record.kind==="reference"&&<ReferenceView key={preview.record.id} token={token} item={preview.record}
+      link={preview.connection?.link} ownerPath={preview.connection?.path} guard={guard}
+      onClose={()=>setPreview(null)} onChanged={onChanged}/>}
   </article>;
 }
 
@@ -519,7 +531,8 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
           setDraftStored(false);
           if (!conflict) setFailure("");
         }} />}
-      {currentMode !== "edit" && <MarkdownView text={shown} token={token} guard={guard} onChanged={onSaved} />}
+      {currentMode !== "edit" && <MarkdownView text={shown} token={token} guard={guard}
+        citationOwnerId={item.kind==="section"?item.id:undefined} onChanged={onSaved} />}
     </div>
     <footer className="editor-footer">
       <Status state={status ? EDITOR_STATUS[status].tone : ""}>

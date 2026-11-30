@@ -31,6 +31,7 @@ pub(crate) struct CatalogueQuery {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConnectionsQuery {
     id: Uuid,
+    owner_id: Option<Uuid>,
     cursor: Option<Uuid>,
     limit: Option<u32>,
 }
@@ -228,10 +229,12 @@ impl Workspace {
                  WHERE link.kind='relation' AND link.deleted_at IS NULL AND owner.deleted_at IS NULL
                    AND json_extract(link.fields,'$.relation_type')='reference_link'
                    AND json_extract(link.fields,'$.to_id')=?1 AND (?2 IS NULL OR link.id>?2)
+                   AND (?4 IS NULL OR owner.id=?4)
                  ORDER BY link.id LIMIT ?3"
             )?;
             let links = statement.query_map(
-                params![query.id.to_string(),query.cursor.map(|id|id.to_string()),(limit+1) as i64],
+                params![query.id.to_string(),query.cursor.map(|id|id.to_string()),(limit+1) as i64,
+                    query.owner_id.map(|id|id.to_string())],
                 |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?)),
             )?.collect::<std::result::Result<Vec<_>, _>>()?;
             let mut items=Vec::new();

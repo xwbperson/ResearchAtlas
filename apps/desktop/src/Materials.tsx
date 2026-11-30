@@ -215,8 +215,8 @@ export function ReferenceView({token,item,link,ownerPath,guard,onClose,onChanged
       <p>本处文献说明：{linkNote||"未填写"}</p>
       <Button icon={Pencil} disabled={fileBusy} onClick={()=>setEditingNote(true)}>编辑本处说明</Button>
     </div>}
-    <ReferenceFiles key={item.id} token={token} reference={item} guard={guard} onBusy={setFileBusy} onChanged={onChanged}/>
     {link&&<EvidenceRows token={token} ownerLink={link.id} onChanged={onChanged}/>}
+    <ReferenceFiles key={item.id} token={token} reference={item} guard={guard} onBusy={setFileBusy} onChanged={onChanged}/>
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     <div className="modal-actions"><Button onClick={close} disabled={fileBusy}>关闭</Button>
       {link&&<Button icon={Link2Off} disabled={fileBusy} onClick={()=>setUnlink(true)}>解除此处关联</Button>}

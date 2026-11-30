@@ -116,7 +116,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, section
 function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, archived, childViews, onSelect, onCompare, onMap, onVisit, onChanged, onError,
   onMove, onCreate, onImport, onExport }: {
   token: string; item: Item; tree: TreeEntry[]; sectionId: string | null; sectionVisit:number; epoch: number; guard: NavigationGuard; archived:boolean;
-  onSelect: (item: Item) => void; onChanged: () => void; onError: (error: unknown) => void;
+  onSelect: (item: Item, revealArchived?:boolean) => void; onChanged: () => void; onError: (error: unknown) => void;
   onCompare: (item: Item) => void;
   onMap: (item: Item) => void;
   onVisit: (item: Item) => void;
@@ -254,9 +254,9 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
         guard={guard} includeArchived={archived} initialSummary={referenceScope==="summary"}
         initialMaterialType={referenceScope?"reference":""}
-        onVisit={onVisit} onChanged={onChanged} onError={onError} />}
+        onOpenOwner={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}
-        guard={guard} includeArchived={archived} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
+        guard={guard} includeArchived={archived} onOpenOwner={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "evaluation" && <EvaluationHistory token={token} owner={item} epoch={epoch} onChanged={onChanged}
         onOpen={onSelect} onCompare={()=>onCompare(item)}/>}
     </div>
@@ -685,7 +685,9 @@ function attachmentName({link,to}:LinkRow) {
   return field(link,"display_name_override") || label(to);
 }
 
-function ReferenceGroup({group,onOpen}:{group:LinkRow[];onOpen:(row:LinkRow)=>void}) {
+function ReferenceGroup({group,ownerId,onOpen,onOpenOwner}:{
+  group:LinkRow[];ownerId:string;onOpen:(row:LinkRow)=>void;onOpenOwner?:(owner:Item)=>void;
+}) {
   const [open,setOpen]=useState(false);
   const [page,setPage]=useState(0);
   const pages=Math.max(1,Math.ceil(group.length/25));
@@ -695,19 +697,26 @@ function ReferenceGroup({group,onOpen}:{group:LinkRow[];onOpen:(row:LinkRow)=>vo
   return <details className="reference-group" onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>{label(reference)}<small className="muted">{group.length} 处关联</small></summary>
     {open&&<>
-      {group.slice(index*25,(index+1)*25).map(row=><div className="record-row static" key={row.link.id}>
-        <button type="button" className="record-detail-button" onClick={()=>onOpen(row)}>{row.owner_path?.join(" / ")}</button>
-        {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
-        <Button onClick={()=>onOpen(row)}>查看文献证据</Button>
-      </div>)}
+      {group.slice(index*25,(index+1)*25).map(row=>{
+        const linkedOwner=row.owner;
+        const path=row.owner_path?.join(" / ") || (linkedOwner ? label(linkedOwner) : "");
+        return <div className="record-row static" key={row.link.id}>
+          {onOpenOwner&&linkedOwner&&linkedOwner.id!==ownerId
+            ? <button type="button" className="record-detail-button" title="打开关联位置" onClick={()=>onOpenOwner(linkedOwner)}>{path}</button>
+            : <span>{path}</span>}
+          {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
+          <Button onClick={()=>onOpen(row)}>查看文献证据</Button>
+        </div>;
+      })}
       <Pagination page={index} pages={pages} label={`${label(reference)}关联分页`} onChange={setPage}/>
     </>}
   </details>;
 }
 
-export function Links({ token, owner, types, epoch, guard, includeArchived=false, initialSummary=false, initialMaterialType="", onVisit, onChanged, onError }: {
+export function Links({ token, owner, types, epoch, guard, includeArchived=false, initialSummary=false, initialMaterialType="", onOpenOwner, onVisit, onChanged, onError }: {
   token: string; owner: Item; types: MaterialKind[]; epoch: number;
   guard: NavigationGuard; includeArchived?:boolean; initialSummary?:boolean; initialMaterialType?:string;
+  onOpenOwner?:(item:Item,revealArchived?:boolean)=>void;
   onVisit?:(item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
 }) {
   const [summary,setSummary]=useState(initialSummary);
@@ -965,12 +974,13 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     </div>)}</div>}
     {shownReferences.length>0&&<section className="material-group">
       <h3>参考文献</h3>
-      <div className="record-list">{shownReferences.map(({id,group})=><ReferenceGroup key={id} group={group} onOpen={openRow}/>)}</div>
+      <div className="record-list">{shownReferences.map(({id,group})=><ReferenceGroup key={id} group={group} ownerId={owner.id}
+        onOpen={openRow} onOpenOwner={onOpenOwner ? linkedOwner=>onOpenOwner(linkedOwner,includeArchived) : undefined}/>)}</div>
     </section>}
     {[...shownMaterials].map(([key,group])=><section key={key} className={key?"material-group":undefined}>
       {key&&<h3>{key}</h3>}
       <div className={attachmentListClass}>{group.map(row => {
-      const {link,to,availability,owner_path}=row;
+      const {link,to,availability,owner_path,owner:linkedOwner}=row;
       const purpose=field(link,"purpose")||field(link,"note");
       return <div className="record-row static" key={link.id}>
       {attachments&&!summary&&<input type="checkbox" aria-label={`选择 ${attachmentName(row)}`} checked={checked.has(link.id)}
@@ -986,6 +996,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       {purpose&&<small>{purpose}</small>}
       {availability&&<small>{availability === "pending" ? "待补齐" : availability === "fault" ? "故障"
         : availability==="available"&&typeof to.fields.size_bytes==="number" ? `${to.fields.size_bytes.toLocaleString()} 字节` : itemType(to)}</small>}
+      {onOpenOwner&&linkedOwner&&linkedOwner.id!==owner.id&&<Button onClick={()=>onOpenOwner(linkedOwner,includeArchived)}>打开关联位置</Button>}
       {availability === "available" && <Button icon={Download} onClick={() => void save(to)}>另存</Button>}
       </div>})}</div>
     </section>)}
