@@ -256,8 +256,8 @@ pub(crate) fn insert_builtin_templates(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn directory_template(connection: &Connection) -> Result<Template> {
-    let template = Template {
+pub(crate) fn directory_definition() -> Template {
+    Template {
         id: DIRECTORY_TEMPLATE_ID,
         version: 1,
         kind: "content".into(),
@@ -266,7 +266,11 @@ pub(crate) fn directory_template(connection: &Connection) -> Result<Template> {
         definition: json!({"sections":[]}),
         description: None,
         builtin: true,
-    };
+    }
+}
+
+pub(crate) fn directory_template(connection: &Connection) -> Result<Template> {
+    let template = directory_definition();
     if let Some(stored) = template_by_version(connection, template.id, template.version)? {
         if !equivalent_template(&stored, &template) {
             return Err(Error::new(

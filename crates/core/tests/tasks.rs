@@ -10,6 +10,66 @@ fn direction(workspace: &Workspace, id: Uuid, name: &str) {
 }
 
 #[test]
+fn direction_task_return_uses_the_registered_template_for_implicit_new_nodes() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "领域探索").unwrap();
+    let parent = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":parent,"fields":{"role":"branch","title":"实验领域"}}
+    ]})).unwrap();
+
+    for (title, include_sections) in [("只新增目录", false), ("新增方向及提纲", true)] {
+        let task = ws
+            .register_task(
+                Uuid::new_v4(),
+                serde_json::from_value(json!({"target_id":parent,"create_directions":true,
+                    "topic_markdown":include_sections}))
+                .unwrap(),
+            )
+            .unwrap();
+        let payload = serde_json::to_value(&task.payload).unwrap();
+        let template = &payload["scope"]["template_choices"]["direction"];
+        let target = Uuid::new_v4();
+        let package = temp.path().join(title);
+        task_result(
+            &package,
+            task.payload.workspace_id,
+            task.payload.task_id,
+            "direction",
+            json!([{"local":"new_direction"}]),
+            json!([{"op":"create","kind":"category","record_key":"new_direction","id":target,
+                "fields":{"role":"direction","title":title,"parent":{"id":parent}}}]),
+        );
+        let options = request(json!({"path":package}));
+        let preview = ws.preview_import(options.clone()).unwrap();
+        assert!(ws.record(target).is_err());
+        ws.apply_import(
+            Uuid::new_v4(),
+            options,
+            preview["plan"].as_str().unwrap().into(),
+        )
+        .unwrap();
+        let saved = ws.record(target).unwrap();
+        assert_eq!(saved.scope_id, Some(parent));
+        assert_eq!(saved.fields["content_template_id"], template["id"]);
+        assert_eq!(
+            saved.fields["content_template_version"],
+            template["version"]
+        );
+        let sections = ws
+            .list_records(RecordQuery {
+                scope_id: Some(target),
+                kind: Some(Kind::Section),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(sections.len(), if include_sections { 17 } else { 0 });
+        assert!(sections.iter().all(|section| section.body_path.is_none()));
+    }
+}
+
+#[test]
 fn task_return_updates_only_selected_target_fields_against_the_registered_revision() {
     let temp = tempfile::tempdir().unwrap();
     let ws = Workspace::create(temp.path().join("工作区"), "任务属性回写").unwrap();

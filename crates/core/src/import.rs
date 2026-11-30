@@ -10,7 +10,10 @@ use crate::package::{
 use crate::records::{
     field_id, find_identity, matching_reference, record_by_id, require_record, required_string,
 };
-use crate::templates::{Template, equivalent_template, persist_template, template_by_version};
+use crate::task::ResearchTask;
+use crate::templates::{
+    DIRECTORY_TEMPLATE_ID, Template, equivalent_template, persist_template, template_by_version,
+};
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -1243,7 +1246,7 @@ fn execute_import(
                 continue;
             }
         }
-        let (mapping, action, differences) = importer.record(position)?;
+        let (mapping, action, differences) = importer.record(position, task.as_ref())?;
         if request.topics_only {
             importer.verify_topic_mapping(raw, mapping.id)?;
         }
@@ -1545,7 +1548,11 @@ impl Importer<'_, '_> {
         })
     }
 
-    fn record(&mut self, index: usize) -> Result<(Mapping, &'static str, Vec<String>)> {
+    fn record(
+        &mut self,
+        index: usize,
+        task: Option<&ResearchTask>,
+    ) -> Result<(Mapping, &'static str, Vec<String>)> {
         let package = self.graph.package;
         let raw = &package.records[index];
         let previous: Option<(String, Option<u32>)> = self.editor.db.query_row(
@@ -1853,6 +1860,27 @@ impl Importer<'_, '_> {
         let body = read_body()?
             .map(|text| self.rewrite_links(&text))
             .transpose()?;
+        let implicit_template =
+            raw.op == Operation::Create && !raw.fields.contains_key("content_template");
+        if implicit_template
+            && is_content_owner(kind)
+            && let Some(task) = task
+        {
+            let role = if kind == Kind::Category {
+                fields
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            } else {
+                kind.name()
+            };
+            if let Some((template_id, version)) = task.content_template_choice(role)
+                && template_id != DIRECTORY_TEMPLATE_ID
+            {
+                fields.insert("content_template_id".into(), json!(template_id));
+                fields.insert("content_template_version".into(), json!(version));
+            }
+        }
         let created = self.editor.create(NewRecord {
             kind,
             id,
@@ -1867,8 +1895,8 @@ impl Importer<'_, '_> {
             self.editor.save(item, false)?;
         }
         let bare_category = kind == Kind::Category
-            && raw.op == Operation::Create
-            && !raw.fields.contains_key("content_template");
+            && implicit_template
+            && !task.is_some_and(ResearchTask::permits_new_direction_sections);
         if is_content_owner(kind)
             && !bare_category
             && raw.fields.get("sections_complete") != Some(&Value::Bool(true))

@@ -4,7 +4,7 @@ use crate::evaluation::score_snapshot;
 use crate::journal::digest;
 use crate::paths::durable_rename;
 use crate::records::{active_children, describe_markdown, matching_reference, require_record};
-use crate::templates::{Template, default_template};
+use crate::templates::{Template, default_template, directory_definition};
 use crate::workspace::now;
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -193,6 +193,22 @@ impl ResearchTask {
             .any(|choice| choice.id == id && choice.version == version)
     }
 
+    pub(crate) fn content_template_choice(&self, role: &str) -> Option<(Uuid, u32)> {
+        self.payload
+            .scope
+            .template_choices
+            .get(role)
+            .map(|choice| (choice.id, choice.version))
+    }
+
+    pub(crate) fn permits_new_direction_sections(&self) -> bool {
+        self.payload
+            .scope
+            .create_rules
+            .iter()
+            .any(|rule| rule.kind == Kind::Section && rule.owner_scope.contains("new_direction"))
+    }
+
     pub(crate) fn permits_reference_attachments(&self) -> bool {
         self.payload
             .scope
@@ -307,7 +323,12 @@ impl Workspace {
         let mut baseline = BTreeMap::from([(record.id, baseline_record(&record))]);
         let mut templates = Vec::new();
         for role in ["branch", "direction", "topic", "reference"] {
-            let template = default_template(db, role, "content")?;
+            let template =
+                if role == "direction" && options.create_directions && !options.topic_markdown {
+                    directory_definition()
+                } else {
+                    default_template(db, role, "content")?
+                };
             scope.template_choices.insert(
                 role.into(),
                 TemplateBinding {
@@ -874,6 +895,7 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         - 使用 ResearchAtlas 交换包 1.0。将 {task_id} 填入 manifest.source.task_id，将 {workspace_id} 填入 manifest.source_workspace_id。仅新增文献或关联时也须填写。\n\
         - 无实际附件时返回一个 UTF-8 JSON，顶层为 manifest 和 records，Markdown 放在记录的 body 字段。\n\
         - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
+        - 新增方向、选题或文献时可省略 content_template，应用使用原任务登记的模板版本。\n\
         - 查看 context/existing_records.json 的 target_fields 了解目标的简介和关键词，并核对 child_categories 与 topics，避免重复提出已有方向或选题。\n\
         - 查看 context/existing_records.json 的 sections，将板块 ID 对应到名称和键；只有 allow_update 为 true 且 task.json 中授权的板块可以回写。body_file 为 null 表示未附正文。\n\
         - 回写已有对象时，只提交 scope.update_rules 中列出的字段，用 baseline 的 revision 填写 expect_revision。修改板块正文时还须原样复制 body_hash 至 expect_body_hash。\n\
