@@ -51,23 +51,46 @@ function mountRole(details: PackageDetails, roots = details.manifest.roots): "di
   return package_type === "update" ? null : "branch";
 }
 
-function selectablePaths(records: PackageRecord[]) {
-  const byKey = new Map(records.map(record => [record.key, record]));
-  const byId = new Map(records.filter(record => record.id).map(record => [record.id, record]));
-  return records.filter(record => record.role === "direction" || record.kind === "topic").map(record => {
+function packageSelection(records: PackageRecord[], roots: readonly WireRoot[]) {
+  const candidates = records.filter(record => record.kind === "category" || record.kind === "topic");
+  const byKey = new Map(candidates.map(record => [record.key, record]));
+  const byId = new Map(candidates.filter(record => record.id).map(record => [record.id, record]));
+  const parents = new Map(candidates.map(record => {
+    const parent = record.parent;
+    return [record.key, parent && typeof parent === "object"
+      ? ("local" in parent ? byKey.get(parent.local) : byId.get(parent.id)) : undefined];
+  }));
+  const rootKeys = new Set(roots.flatMap(root => {
+    const key = "local" in root ? root.local : byId.get(root.id)?.key;
+    return key ? [key] : [];
+  }));
+  const ordered = [...candidates.filter(record => rootKeys.has(record.key)),
+    ...candidates.filter(record => !rootKeys.has(record.key))];
+  const rows = ordered.map(record => {
     const names = [record.title ?? record.key];
     const visited = new Set([record.key]);
-    let ancestor = record.parent;
-    while (ancestor && typeof ancestor === "object" && names.length < 32) {
-      const row = "local" in ancestor ? byKey.get(ancestor.local) : byId.get(ancestor.id);
-      if (!row || visited.has(row.key)) break;
-      visited.add(row.key);
-      names.push(row.title ?? row.key);
-      ancestor = row.parent;
+    let parent = parents.get(record.key);
+    while (parent && names.length < 32 && !visited.has(parent.key)) {
+      visited.add(parent.key);
+      names.push(parent.title ?? parent.key);
+      parent = parents.get(parent.key);
     }
-    if (ancestor && names.length === 32) names.push("…");
-    return {record, path:names.reverse().join(" / ")};
+    if (parent && names.length === 32) names.push("…");
+    const path = names.reverse().join(" / ");
+    return {record, path, searchText:path.normalize("NFKC").toLocaleLowerCase()};
   });
+  return {rows, parents};
+}
+
+function hasSelectedAncestor(key: string, parents: ReturnType<typeof packageSelection>["parents"], selected: ReadonlySet<string>) {
+  const seen = new Set([key]);
+  let parent = parents.get(key);
+  while (parent && !seen.has(parent.key)) {
+    if (selected.has(parent.key)) return true;
+    seen.add(parent.key);
+    parent = parents.get(parent.key);
+  }
+  return false;
 }
 
 export function ImportDialog({token, tree, expectedTaskId, context, unclassifiedContext = false, promptsOnly = false, onClose, onChanged, onOpen}: {
@@ -83,6 +106,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
   const [scopeQuery, setScopeQuery] = useState("");
   const [scopePage, setScopePage] = useState(0);
+  const [onlySelectedRoots, setOnlySelectedRoots] = useState(false);
   const [adoptTemplate, setAdoptTemplate] = useState(false);
   const [adoptEvaluation, setAdoptEvaluation] = useState(false);
   const [ready, setReady] = useState<{ plan: Preview; options: Record<string, unknown>; operation:string } | null>(null);
@@ -143,7 +167,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const sourceTask = Boolean(details?.manifest.source.task_id);
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
   const returning = sourceTask && !portable;
-  const parentRole = details && mountRole(details, effectiveRoots);
+  const defaultRole = useMemo(() => details ? mountRole(details) : null, [details]);
+  const parentRole = details && (selectedRoots.length ? mountRole(details, effectiveRoots) : defaultRole);
   const topicScope = parentRole === "direction";
   const candidates = useMemo(() => tree.filter(({record}) => record.kind === "category" && record.fields.role === parentRole),
     [parentRole, tree]);
@@ -163,14 +188,21 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const mountUnclassified = parent === UNCLASSIFIED_PARENT;
   const unclassifiedBlocked = unclassifiedEntry && Boolean(details) && (returning || parentRole === null);
   const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
-  const scopePaths = useMemo(() => details ? selectablePaths(details.records) : [], [details]);
-  const selectTopics = Boolean(topicTarget) || type === "selection" && topicScope;
-  const selectMixed = type === "selection" && parentRole === null;
-  const eligibleScopePaths = scopePaths.filter(({record}) => selectMixed ||
-    (selectTopics ? record.kind === "topic" : record.role === "direction"));
+  const canChooseScope = Boolean(topicTarget) || type === "field" || type === "selection";
+  const scope = useMemo(() => canChooseScope && details
+    ? packageSelection(details.records, details.manifest.roots) : packageSelection([], []), [canChooseScope, details]);
+  const selectTopics = Boolean(topicTarget) || type === "selection" && defaultRole === "direction";
+  const selectMixed = type === "selection" && defaultRole === null;
+  const scopeName = selectMixed ? "分类、方向或选题" : selectTopics ? "选题" : "分类或方向";
+  const scopeKeys = useMemo(() => new Set(selectedRoots), [selectedRoots]);
+  const eligibleScopePaths = useMemo(() => scope.rows.filter(({record}) => selectMixed ||
+    (selectTopics ? record.kind === "topic" : record.kind === "category")), [scope, selectMixed, selectTopics]);
   const scopeTerm = scopeQuery.trim().normalize("NFKC").toLocaleLowerCase();
-  const scopeMatches = eligibleScopePaths.filter(({path}) => path.normalize("NFKC").toLocaleLowerCase().includes(scopeTerm));
-  const scopeLastPage = Math.max(0, Math.ceil(scopeMatches.length / 40) - 1);
+  const scopeMatches = useMemo(() => eligibleScopePaths.filter(({record, searchText}) =>
+    (!onlySelectedRoots || scopeKeys.has(record.key)) && searchText.includes(scopeTerm)),
+    [eligibleScopePaths, onlySelectedRoots, scopeKeys, scopeTerm]);
+  const scopePages = Math.max(1, Math.ceil(scopeMatches.length / 40));
+  const scopeIndex = Math.min(scopePage, scopePages - 1);
   const skipped = useMemo(()=>new Set(skip),[skip]);
   const skipTerm = skipQuery.trim().normalize("NFKC").toLocaleLowerCase();
   const skipMatches = details?.records.filter(record => (!onlySkipped || skipped.has(record.key)) &&
@@ -234,7 +266,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
       setSelectedRoots([]); setPortable(false); setParent(null); setMapping({}); setMissing(null); setMissingMapped(null);
-      setScopeQuery(""); setScopePage(0);
+      setScopeQuery(""); setScopePage(0); setOnlySelectedRoots(false);
       setAdoptTemplate(false); setAdoptEvaluation(false);
       setSkip([]); setSkipQuery(""); setSkipPage(0); setOnlySkipped(false);
       setRename({}); setRenamesNeedReview(false); setMerge({}); setDecisions([]); setSnapshotRevision(null); setTemplateMap({}); setTemplateConflict(null);setCopyTemplates([]);
@@ -583,24 +615,31 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             setMapping(previous=>({...previous,[missing]:event.target.value.trim()}));clearSnapshotReview();
           }}/></label>
         </div>}
-        {(topicTarget || type === "field" || type === "selection") && eligibleScopePaths.length > 0 &&
-          <details><summary>{selectMixed ? "选择部分方向或选题" : selectTopics ? "选择部分选题" : "选择部分方向"}{selectedRoots.length ? " · 已选 " + selectedRoots.length + " 项" : ""}</summary>
-          <label>{selectMixed ? "搜索方向或选题" : selectTopics ? "搜索选题" : "搜索方向或分类路径"}<input type="search" value={scopeQuery} onChange={event => {
+        {canChooseScope && eligibleScopePaths.length > 0 &&
+          <details><summary>选择部分{scopeName}{selectedRoots.length ? " · 已选 " + selectedRoots.length + " 项" : ""}</summary>
+          <label>搜索{scopeName}<input type="search" value={scopeQuery} placeholder="输入名称或包内路径" onChange={event => {
             setScopeQuery(event.target.value); setScopePage(0);
           }}/></label>
-          <p className="muted">{selectedRoots.length ? "将导入已选的 " + selectedRoots.length + " 项及其依赖。" : "未勾选时按包内原范围导入。"}</p>
-          {scopeMatches.slice(scopePage * 40, scopePage * 40 + 40).map(({record,path}) =>
-            <label key={record.key} className="check-field"><input type="checkbox" checked={selectedRoots.includes(record.key)}
+          <label className="check-field"><input type="checkbox" checked={onlySelectedRoots}
+            disabled={!onlySelectedRoots && !selectedRoots.length} onChange={event=>{
+              setOnlySelectedRoots(event.target.checked);setScopePage(0);
+            }}/>仅看已选</label>
+          <p className="muted">{selectedRoots.length ? "导入已选节点、下级和所需依赖。" : "未勾选时按包内原范围导入。"}</p>
+          {scopeMatches.slice(scopeIndex * 40, (scopeIndex + 1) * 40).map(({record,path}) => {
+            const covered = hasSelectedAncestor(record.key, scope.parents, scopeKeys);
+            return <label key={record.key} className="check-field"><input type="checkbox" disabled={covered}
+              checked={covered || scopeKeys.has(record.key)}
               onChange={event => {
-                setSelectedRoots(current => event.target.checked ? [...current, record.key] : current.filter(key => key !== record.key));
+                const checked = event.target.checked;
+                const added = new Set([record.key]);
+                setSelectedRoots(current => checked
+                  ? [...current.filter(key => !hasSelectedAncestor(key, scope.parents, added)), record.key]
+                  : current.filter(key => key !== record.key));
                 clearSnapshotReview(); setReferenceChoices({}); setReferenceConflicts([]);
-              }}/>{path}</label>)}
+              }}/><span>{path}{covered && <small className="muted">（随已选上级导入）</small>}</span></label>;
+          })}
           {!scopeMatches.length && <p className="muted">没有匹配项</p>}
-          {scopeLastPage > 0 && <div className="inline-actions">
-            <Button disabled={scopePage === 0} onClick={()=>setScopePage(page=>page-1)}>上一页</Button>
-            <span className="muted">第 {scopePage+1} / {scopeLastPage+1} 页</span>
-            <Button disabled={scopePage === scopeLastPage} onClick={()=>setScopePage(page=>page+1)}>下一页</Button>
-          </div>}
+          <Pagination page={scopeIndex} pages={scopePages} label="导入选区分页" onChange={setScopePage}/>
         </details>}
         {sourceSnapshot && !returning && !promptsOnly && <>
           <label className="check-field"><input type="checkbox" checked={adoptTemplate} onChange={event => {
