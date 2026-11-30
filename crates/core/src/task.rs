@@ -4,7 +4,7 @@ use crate::evaluation::score_snapshot;
 use crate::journal::digest;
 use crate::paths::durable_rename;
 use crate::records::{active_children, describe_markdown, matching_reference, require_record};
-use crate::templates::{Template, default_template, directory_definition};
+use crate::templates::{Template, default_template, directory_definition, template_by_version};
 use crate::workspace::now;
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -42,6 +42,8 @@ pub struct TaskOptions {
     pub include_resources: bool,
     #[serde(default)]
     pub include_evaluations: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub score_templates: BTreeMap<String, TemplateBinding>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub update_target_fields: BTreeSet<String>,
     #[serde(default)]
@@ -99,9 +101,9 @@ pub(crate) struct TaskScope {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct TemplateBinding {
-    id: Uuid,
-    version: u32,
+pub struct TemplateBinding {
+    pub id: Uuid,
+    pub version: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -338,8 +340,45 @@ impl Workspace {
             );
             templates.push(template);
         }
-        for role in ["direction", "topic"] {
-            let score = default_template(db, role, "score")?;
+        let score_roles = [
+            (
+                "direction",
+                target.role == "direction" || options.create_directions,
+            ),
+            ("topic", target.role == "topic" || options.create_topics),
+        ];
+        let allowed_scores: BTreeSet<_> = score_roles
+            .into_iter()
+            .filter_map(|(role, reachable)| {
+                (options.include_evaluations && reachable).then_some(role)
+            })
+            .collect();
+        if options
+            .score_templates
+            .keys()
+            .any(|role| !allowed_scores.contains(role.as_str()))
+        {
+            return Err(Error::new(
+                "INVALID_INPUT",
+                "只能为本次授权评估的对象类型选择评分模板",
+            ));
+        }
+        for role in allowed_scores {
+            let score = if let Some(binding) = options.score_templates.get(role) {
+                let template = template_by_version(db, binding.id, binding.version)?
+                    .ok_or_else(|| Error::new("TEMPLATE_NOT_FOUND", "找不到指定的评分模板版本"))?;
+                if template.kind != "score"
+                    || !template.applicable_to.iter().any(|item| item == role)
+                {
+                    return Err(Error::new(
+                        "INVALID_TEMPLATE",
+                        "评分模板不适用于所选对象类型",
+                    ));
+                }
+                template
+            } else {
+                default_template(db, role, "score")?
+            };
             scope.template_choices.insert(
                 format!("score/{role}"),
                 TemplateBinding {
@@ -347,7 +386,12 @@ impl Workspace {
                     version: score.version,
                 },
             );
-            templates.push(score);
+            if !templates
+                .iter()
+                .any(|template| template.id == score.id && template.version == score.version)
+            {
+                templates.push(score);
+            }
         }
         let target_template = bound_template(db, &record)?;
         if !templates.iter().any(|template| {
@@ -870,7 +914,14 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         .filter(|template| template.kind == "score")
         .map(score_snapshot)
         .collect();
-    let score_rules = serde_json::to_string_pretty(&scoring).unwrap_or_default();
+    let score_rules = if scoring.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n## 评分模板快照\n\n按对象类型查 scope.template_choices 的 score/direction 或 score/topic，复制对应的评分快照和维度。\n\n{}\n",
+            serde_json::to_string_pretty(&scoring).unwrap_or_default()
+        )
+    };
     let attachment_rules = if payload
         .scope
         .create_rules
@@ -900,7 +951,7 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         - 查看 context/existing_records.json 的 sections，将板块 ID 对应到名称和键；只有 allow_update 为 true 且 task.json 中授权的板块可以回写。body_file 为 null 表示未附正文。\n\
         - 回写已有对象时，只提交 scope.update_rules 中列出的字段，用 baseline 的 revision 填写 expect_revision。修改板块正文时还须原样复制 body_hash 至 expect_body_hash。\n\
         - {attachment_rules}\n\
-        {topic_guide}- 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n\n## 评分模板快照\n\n{score_rules}\n",
+        {topic_guide}- 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n{score_rules}",
         task_type = payload.task_type,
         task_id = payload.task_id,
         workspace_id = payload.workspace_id,

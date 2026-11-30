@@ -217,11 +217,40 @@ fn a_task_evaluation_checks_the_exact_template_and_its_embedded_reference_endpoi
         {"action":"create","kind":"reference","id":allowed,"fields":{"type":"article","title":"授权依据"}},
         {"action":"create","kind":"reference","id":unrelated,"fields":{"type":"article","title":"无关的已有依据"}}
     ]})).unwrap();
+    let defaults = ws.templates().unwrap();
+    let direction_score = defaults
+        .iter()
+        .find(|item| item.kind == "score" && item.applicable_to == ["direction"])
+        .unwrap();
+    let topic_score = defaults
+        .iter()
+        .find(|item| item.kind == "score" && item.applicable_to == ["topic"])
+        .unwrap();
+    let score_id = Uuid::new_v4();
+    for version in [1, 2] {
+        research_core::dispatch(
+            &ws,
+            "template create-version",
+            json!({"template":{
+                "id":score_id,"version":version,"kind":"score","title":"自定义方向评估",
+                "applicable_to":["direction"],"definition":direction_score.definition,
+            }}),
+        )
+        .unwrap();
+    }
+    let invalid = serde_json::from_value(json!({"target_id":target,"include_evaluations":true,
+        "score_templates":{"direction":{"id":topic_score.id,"version":topic_score.version}}}))
+    .unwrap();
+    assert_eq!(
+        ws.register_task(Uuid::new_v4(), invalid).unwrap_err().code,
+        "INVALID_TEMPLATE"
+    );
     let task = ws
         .register_task(
             Uuid::new_v4(),
             serde_json::from_value(json!({
-                "target_id":target,"include_evaluations":true,"read_only_refs":[allowed]
+                "target_id":target,"include_evaluations":true,"read_only_refs":[allowed],
+                "score_templates":{"direction":{"id":score_id,"version":1}}
             }))
             .unwrap(),
         )
@@ -230,8 +259,19 @@ fn a_task_evaluation_checks_the_exact_template_and_its_embedded_reference_endpoi
         .templates()
         .unwrap()
         .into_iter()
-        .find(|item| item.kind == "score" && item.applicable_to == ["direction"])
+        .find(|item| item.id == score_id && item.version == 1)
         .unwrap();
+    let manifest = serde_json::to_value(&task.payload).unwrap();
+    assert_eq!(
+        manifest["scope"]["template_choices"]["score/direction"],
+        json!({"id":score_id,"version":1})
+    );
+    assert!(
+        manifest["scope"]["template_choices"]
+            .get("score/topic")
+            .is_none()
+    );
+    assert!(task.prompt.contains("自定义方向评估"));
     let dimensions = &template.definition["dimensions"];
     let row = |name: &str, template_id: Uuid, version: u32, reference_id: Uuid| {
         let path = temp.path().join(name);
@@ -258,7 +298,12 @@ fn a_task_evaluation_checks_the_exact_template_and_its_embedded_reference_endpoi
     );
     assert_import_rejected(
         &ws,
-        row("未授权模板", Uuid::new_v4(), template.version, allowed),
+        row(
+            "未授权模板",
+            direction_score.id,
+            direction_score.version,
+            allowed,
+        ),
         "TASK_SCOPE_VIOLATION",
     );
     assert_import_rejected(

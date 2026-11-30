@@ -51,6 +51,8 @@
 
 可在 `task preview` 和 `task create` 的 JSON 参数中使用 `update_target_fields`。例如 `"update_target_fields":["summary","research_as_of"]` 授权更新当前方向或具体选题的简介及调研截止日期。还可选择 `title_en`、`keywords`。省略该参数或传入空数组时只读提供这些属性。
 
+使用 `include_evaluations: true` 时，可通过 `score_templates` 为获准生成候选评估的对象类型指定版本，例如 `"score_templates":{"direction":{"id":"实际评分模板 UUID","version":2}}`。`topic` 用于具体选题。通过 `template list` 获取 ID 和版本。省略某种类型的选择时采用内置默认模板。
+
 ```powershell
 $cli = 'C:\路径\到\research-cli.exe'
 $workspace = 'D:\科研工作区'

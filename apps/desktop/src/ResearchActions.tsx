@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowDownToLine, Clipboard, Eye, FileArchive, History, Sparkles } from "lucide-react";
 import { errorCode, errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
-  type TaskPayload, type TaskPreview, type TreeEntry } from "./api";
+  type TaskPayload, type TaskPreview, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ImportDialog } from "./ImportDialog";
 import { promptDefaults, promptVariables, type PromptContextChoices } from "./PromptTools";
@@ -203,6 +203,10 @@ export function TaskDialog({ token, target, epoch, onClose, onChanged, onApplyTe
   const [materials, setMaterials] = useState<{ item: Item; sources: Set<string> }[] | null>(null);
   const [materialAttempt, setMaterialAttempt] = useState(0);
   const [materialFailure, setMaterialFailure] = useState("");
+  const [scoreTemplates, setScoreTemplates] = useState<Template[] | null>(null);
+  const [scoreTemplateFailure, setScoreTemplateFailure] = useState("");
+  const [scoreTemplateAttempt, setScoreTemplateAttempt] = useState(0);
+  const [scoreOptions, setScoreOptions] = useState({direction:"", topic:""});
   const taskTypes = role === "topic" ? ["具体选题调研", "研究方案与创新点分析", "补充文献", "重新评估"] :
     role === "branch" ? ["科研方向探索", "领域文献调研"] : ["方向调研", "具体选题挖掘", "方向前沿更新", "补充文献", "重新评估"];
   const [taskType, setTaskType] = useState(taskTypes[0]);
@@ -224,11 +228,22 @@ export function TaskDialog({ token, target, epoch, onClose, onChanged, onApplyTe
   const authorizedSections = sectionSelection ?? (frontier ? [frontier.id] : []);
   const needsFrontier = taskType === "方向前沿更新" && !frontier;
   const waitingForFrontier = sectionSelection === null && !sections && !sectionFailure;
-  const hasAuthority = options.create_topics || options.create_directions || options.include_references || options.include_resources
-    || options.include_evaluations || authorizedFields.length > 0 || authorizedSections.length > 0;
   const newTopics=options.create_topics&&(role==="direction"||options.create_directions);
+  const canEvaluate = role !== "branch" || options.create_directions;
+  const includeEvaluations = canEvaluate && options.include_evaluations;
+  const scoreRoles = ([
+    ["direction", "方向评分模板", role === "direction" || options.create_directions],
+    ["topic", "具体选题评分模板", role === "topic" || newTopics],
+  ] as const).filter(([, , applicable]) => applicable);
+  const scoreBindings = Object.fromEntries((includeEvaluations ? scoreRoles : []).flatMap(([scoreRole]) => {
+    const template = scoreTemplates?.find(item => `${item.id}/${item.version}` === scoreOptions[scoreRole]);
+    return template ? [[scoreRole, {id:template.id, version:template.version}]] : [];
+  }));
+  const hasAuthority = options.create_topics || options.create_directions || options.include_references || options.include_resources
+    || includeEvaluations || authorizedFields.length > 0 || authorizedSections.length > 0;
   const max=newTopics&&limit.trim()?Number(limit):null;
   const payload={...options,target_id:target.id,task_type:taskType,create_topics:newTopics,
+    include_evaluations:includeEvaluations,score_templates:scoreBindings,
     topic_markdown:options.topic_markdown&&(newTopics||options.create_directions),
     topic_limit:max,update_target_fields:authorizedFields,update_sections:authorizedSections,
     context_sections:providedSections,read_only_refs:providedMaterials};
@@ -247,6 +262,15 @@ export function TaskDialog({ token, target, epoch, onClose, onChanged, onApplyTe
     }).catch(error => { if (active) setSectionFailure(errorText(error)); });
     return () => { active = false; };
   }, [target.id, task, token, epoch, sectionAttempt]);
+  useEffect(() => {
+    if (!includeEvaluations || task) return;
+    let active = true;
+    setScoreTemplateFailure("");
+    void request<Template[]>(token, "template list").then(items => {
+      if (active) setScoreTemplates(items.filter(item => item.kind === "score"));
+    }).catch(error => { if (active) setScoreTemplateFailure(errorText(error)); });
+    return () => { active = false; };
+  }, [includeEvaluations, task, token, scoreTemplateAttempt]);
   useEffect(() => {
     if (!materialAttempt || task) return;
     let active = true;
@@ -346,7 +370,7 @@ export function TaskDialog({ token, target, epoch, onClose, onChanged, onApplyTe
           ["include_references", "补充文献、引用和证据", true],
           ["include_reference_attachments", "允许新文献附带文件", options.include_references],
           ["include_resources", "补充科研资源", true],
-          ["include_evaluations", "生成候选评估", role !== "branch"],
+          ["include_evaluations", "生成候选评估", canEvaluate],
           ["include_constraints", "附上个人科研约束", true],
         ] as const).filter(([, , enabled]) => enabled).map(([key, title]) =>
           <label key={key} className="check-field"><input type="checkbox" checked={options[key]}
@@ -355,6 +379,20 @@ export function TaskDialog({ token, target, epoch, onClose, onChanged, onApplyTe
               ...(key === "include_references" && !event.target.checked ? {include_reference_attachments:false} : {}),
             }))}/>{title}</label>)}
       </div>
+      {includeEvaluations && <div className="form-columns">
+        {scoreRoles.map(([scoreRole, title]) => <label key={scoreRole}>{title}
+          <select value={scoreOptions[scoreRole]} onChange={event => setScoreOptions(current => ({...current, [scoreRole]:event.target.value}))}>
+            <option value="">内置默认版本</option>
+            {scoreTemplates?.filter(template => template.applicable_to.includes(scoreRole)).map(template =>
+              <option key={`${template.id}/${template.version}`} value={`${template.id}/${template.version}`}>{template.title} · v{template.version}</option>)}
+          </select>
+        </label>)}
+        {!scoreTemplates && !scoreTemplateFailure && <p className="muted" role="status">正在读取评分模板</p>}
+        {scoreTemplateFailure && <div className="inline-actions">
+          <span className="form-error" role="alert">{scoreTemplateFailure}</span>
+          <Button onClick={() => setScoreTemplateAttempt(attempt => attempt + 1)}>重新读取评分模板</Button>
+        </div>}
+      </div>}
       {options.include_reference_attachments && <p className="quiet-note">附件仅随本次新建的文献导入。复用已有文献时保留已有附件；需要带入新附件可选择另建文献。</p>}
       {options.create_topics && <label>新增选题上限<input type="number" min="1" max="1000" value={limit} onChange={event => setLimit(event.target.value)}/></label>}
       {(role === "direction" || role === "topic") && <details className="task-sections">

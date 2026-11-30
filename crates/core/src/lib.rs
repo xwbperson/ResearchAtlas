@@ -57,7 +57,7 @@ pub use queries::{SearchHit, SearchQuery, SearchResult, TreeEntry, TreeQuery};
 pub use records::{Fields, Kind, Markdown, Record, RecordPage, RecordQuery};
 pub use repair::{RepairOptions, RepairPlan};
 pub use specifications::public_schema;
-pub use task::{ResearchTask, TaskOptions};
+pub use task::{ResearchTask, TaskOptions, TemplateBinding};
 pub use templates::Template;
 pub use trash::TrashPurgePreview;
 pub use workspace::{Workspace, WorkspaceInfo, WorkspaceRecoveryInfo};
