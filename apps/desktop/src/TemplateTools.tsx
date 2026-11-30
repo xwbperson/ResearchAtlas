@@ -1,7 +1,53 @@
 import { useEffect, useState } from "react";
-import { Layers, Plus } from "lucide-react";
-import { errorCode, errorText, field, label, request, type Item, type Template } from "./api";
+import { Copy, Download, Layers, Plus } from "lucide-react";
+import { errorCode, errorText, field, label, request, saveTemplateJson, type Item, type Template } from "./api";
 import { Button, Modal } from "./components";
+
+export function TemplateVersionDetails({token, template, onClose, onEdit}: {
+  token: string; template: Template; onClose: () => void; onEdit?: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
+  const json = JSON.stringify(template, null, 2);
+
+  async function save() {
+    setBusy(true);
+    setFailure("");
+    setNotice("");
+    try {
+      if (await saveTemplateJson(token, template.id, template.version)) setNotice("已导出模板 JSON");
+    } catch (error) {
+      setFailure(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy() {
+    setFailure("");
+    setNotice("");
+    try {
+      await navigator.clipboard.writeText(json);
+      setNotice("已复制模板 JSON");
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  }
+
+  return <Modal title={`${template.title} · v${template.version}`} wide onClose={() => { if (!busy) onClose(); }}>
+    <pre className="template-json">{json}</pre>
+    {failure && <p className="form-error" role="alert">{failure}</p>}
+    {notice && <p className="muted" role="status">{notice}</p>}
+    <div className="modal-actions">
+      <Button icon={Copy} disabled={busy} onClick={() => void copy()}>复制 JSON</Button>
+      <Button icon={Download} disabled={busy} onClick={() => void save()}>导出 JSON</Button>
+      {onEdit && <Button variant="primary" disabled={busy} onClick={onEdit}>
+        {template.builtin ? "复制并修改" : "创建新版本"}
+      </Button>}
+    </div>
+  </Modal>;
+}
 
 interface Progress { tracked:number;organized:number;ratio:number|null;version:number }
 

@@ -3,7 +3,7 @@ import { BookOpen, Check, Copy, Download, GitCompareArrows, Plus, Settings2, Tar
 import { errorText, exportResearch, field, label, request, words, type BatchResult, type Item, type List, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ComparisonBars, ComparisonRadar, RankChanges } from "./EvaluationCharts";
-import { EditTemplateVersion } from "./TemplateTools";
+import { EditTemplateVersion, TemplateVersionDetails } from "./TemplateTools";
 import { treePathLabels } from "./treePaths";
 
 const MarkdownView = lazy(() => import("./Editor").then(module => ({default:module.MarkdownView})));
@@ -204,6 +204,7 @@ function EvaluationRecord({token,id,isCurrent,onClose,onOpen,onChanged,onRepeat}
 function ScoringTemplates({token,role,onClose,onChanged}:{token:string;role:string;onClose:()=>void;onChanged:()=>void}){
   const [templates,setTemplates]=useState<Template[]|null>(null);
   const [source,setSource]=useState<Template|null>(null);
+  const [details,setDetails]=useState<Template|null>(null);
   const [failure,setFailure]=useState("");
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
@@ -219,8 +220,10 @@ function ScoringTemplates({token,role,onClose,onChanged}:{token:string;role:stri
     {failure&&<div className="inline-alert" role="alert"><p>{failure}</p><Button onClick={()=>setAttempt(value=>value+1)}>重试</Button></div>}
     {templates?.map(template=><div className="record-row static" key={template.id+"/"+template.version}>
       <span>{template.title} · v{template.version}</span>
-      <Button onClick={()=>setSource(template)}>{template.builtin?"复制为自定义模板":"创建新版本"}</Button>
+      <Button onClick={()=>setDetails(template)}>查看与导出</Button>
     </div>)}
+    {details&&<TemplateVersionDetails token={token} template={details} onClose={()=>setDetails(null)}
+      onEdit={()=>{setSource(details);setDetails(null);}}/>}
     {source&&<EditTemplateVersion token={token} source={source}
       nextVersion={Math.max(source.version,...(templates??[]).filter(item=>item.id===source.id).map(item=>item.version))+1}
       onClose={()=>setSource(null)} onSaved={()=>{setSource(null);setAttempt(value=>value+1);onChanged();}}/>}

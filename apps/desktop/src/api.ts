@@ -194,6 +194,9 @@ export function forgetRecentWorkspace(path: string) { return invoke<void>("forge
 export function openRecent(path: string) { return invoke<ActiveWorkspace>("open_recent", { path }); }
 export function openLastWorkspace() { return invoke<ActiveWorkspace|null>("open_last_workspace"); }
 export function saveRescue(body: string) { return invoke<boolean>("save_rescue_markdown", { body }); }
+export function saveTemplateJson(token: string, id: string, version: number) {
+  return invoke<boolean>("save_template_json", { token, id, version });
+}
 export async function saveMapImage(token: string, format: "svg" | "png", image: Blob) {
   return invoke<boolean>("save_map_image", await image.arrayBuffer(), {
     headers: { "x-researchatlas-token": token, "x-researchatlas-format": format },

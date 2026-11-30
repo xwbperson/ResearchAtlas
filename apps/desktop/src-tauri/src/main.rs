@@ -413,10 +413,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("科研图谱.svg");
         let bytes = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
-        write_map_image(&output, bytes).unwrap();
+        write_new_export_file(&output, bytes).unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
         assert_eq!(
-            write_map_image(&output, b"different").unwrap_err().code,
+            write_new_export_file(&output, b"different")
+                .unwrap_err()
+                .code,
             "OUTPUT_EXISTS"
         );
         assert_eq!(fs::read(&output).unwrap(), bytes);
@@ -1946,27 +1948,62 @@ async fn save_map_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Res
                 format!("请选择 .{extension} 文件名"),
             ));
         }
-        write_map_image(&path, &bytes)?;
+        write_new_export_file(&path, &bytes)?;
         Ok(true)
     })
     .await
 }
 
-fn write_map_image(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_new_export_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "请选择图片输出目录"))?;
+        .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "请选择导出目录"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
     temporary.persist_noclobber(path).map_err(|error| {
         if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-            Error::new("OUTPUT_EXISTS", "请选择尚未使用的图片文件名")
+            Error::new("OUTPUT_EXISTS", "请选择尚未使用的文件名")
         } else {
             error.error.into()
         }
     })?;
     Ok(())
+}
+
+#[tauri::command]
+async fn save_template_json(app: AppHandle, token: Uuid, id: Uuid, version: u32) -> Result<bool> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let workspace = session.selected(token)?;
+        let template = dispatch(
+            &workspace,
+            "template export",
+            serde_json::json!({"id": id, "version": version}),
+        )?;
+        let kind = if template["kind"] == "score" {
+            "评分模板"
+        } else {
+            "内容模板"
+        };
+        let filename = format!("{kind}-{id}-v{version}.json");
+        let Some(path) = choose_output(&app, "导出模板 JSON", &filename, &["json"])? else {
+            return Ok(false);
+        };
+        session.selected(token)?;
+        if !path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("json"))
+        {
+            return Err(Error::new("INVALID_OUTPUT_PATH", "请选择 .json 文件名"));
+        }
+        let mut bytes = serde_json::to_vec_pretty(&template)?;
+        bytes.push(b'\n');
+        write_new_export_file(&path, &bytes)?;
+        Ok(true)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2073,6 +2110,7 @@ fn main() {
             apply_trash_purge,
             save_rescue_markdown,
             save_map_image,
+            save_template_json,
             choose_markdown,
             choose_import,
             choose_bibliography,

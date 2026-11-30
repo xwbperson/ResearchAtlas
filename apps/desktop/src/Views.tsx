@@ -10,7 +10,7 @@ import { ComparisonDialog, EvaluationScopeDialog, displayScore, type EvaluationO
 import { filterEvaluations, type EvaluationFilters } from "./evaluationFilters";
 import { RecordHistory, RecordManagement, TrashDialog } from "./RecordManagement";
 import { AttachmentReclaimDialog } from "./AttachmentTools";
-import { EditTemplateVersion } from "./TemplateTools";
+import { EditTemplateVersion, TemplateVersionDetails } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 import { ExchangeHistory } from "./ExchangeHistory";
@@ -739,12 +739,8 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
     </section>
     <InterfaceSettings/>
     <About workspace={workspace}/>
-    {details && <Modal title={details.title} wide onClose={() => setDetails(null)}>
-      <pre className="template-json">{JSON.stringify(details.definition, null, 2)}</pre>
-      <div className="modal-actions"><Button icon={Clipboard} onClick={() => void navigator.clipboard.writeText(JSON.stringify(details.definition, null, 2)).catch(onError)}>复制定义</Button>
-        <Button variant="primary" onClick={()=>{setEditingTemplate(details);setDetails(null);}}>
-          {details.builtin?"复制并修改":"创建新版本"}</Button></div>
-    </Modal>}
+    {details && <TemplateVersionDetails token={workspace.token} template={details} onClose={()=>setDetails(null)}
+      onEdit={()=>{setEditingTemplate(details);setDetails(null);}}/>}
     {editingTemplate&&<EditTemplateVersion token={workspace.token} source={editingTemplate}
       nextVersion={Math.max(editingTemplate.version,...templates.filter(template=>template.id===editingTemplate.id).map(template=>template.version))+1}
       onClose={()=>setEditingTemplate(null)} onSaved={()=>{setEditingTemplate(null);setTemplateEpoch(value=>value+1);onChanged();}}/>}
