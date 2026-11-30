@@ -289,6 +289,25 @@ impl<'a> Editor<'a> {
 
     pub(crate) fn update(
         &mut self,
+        record: Record,
+        fields: Fields,
+        body: Option<String>,
+        baseline: BodyBaseline,
+    ) -> Result<Record> {
+        self.update_with_markdown(record, fields, body.map(normalize_markdown), baseline)
+    }
+
+    pub(crate) fn restore_markdown(
+        &mut self,
+        record: Record,
+        body: String,
+        baseline: BodyBaseline,
+    ) -> Result<Record> {
+        self.update_with_markdown(record, Fields::new(), Some(body), baseline)
+    }
+
+    fn update_with_markdown(
+        &mut self,
         mut record: Record,
         fields: Fields,
         body: Option<String>,
@@ -312,7 +331,7 @@ impl<'a> Editor<'a> {
         ensure_structure(self.db, &mut record)?;
         let links = crate::links::manual_links(self, record.kind, body.as_deref());
         if let Some(body) = body {
-            self.set_markdown(&mut record, body, baseline)?;
+            self.write_markdown(&mut record, body, baseline)?;
         }
         let changed = record != require_record(self.db, record.id)?;
         let saved = self.save(record, false)?;
@@ -391,6 +410,15 @@ impl<'a> Editor<'a> {
         text: String,
         baseline: BodyBaseline,
     ) -> Result<()> {
+        self.write_markdown(record, normalize_markdown(text), baseline)
+    }
+
+    fn write_markdown(
+        &mut self,
+        record: &mut Record,
+        text: String,
+        baseline: BodyBaseline,
+    ) -> Result<()> {
         let BodyBaseline::Provided(expected) = baseline else {
             return Err(invalid_field(
                 "expect_body_hash",
@@ -424,10 +452,6 @@ impl<'a> Editor<'a> {
                 "正文登记路径与所有者不一致",
             ));
         }
-        let text = text
-            .strip_prefix('\u{feff}')
-            .map(str::to_owned)
-            .unwrap_or(text);
         let hash = digest(text.as_bytes());
         if actual.as_deref() == Some(hash.as_str()) {
             return Ok(());
@@ -438,7 +462,7 @@ impl<'a> Editor<'a> {
                 .insert("verification_status".into(), json!("unverified"));
         }
         if record.kind == Kind::Section
-            && !text.is_empty()
+            && !text.strip_prefix('\u{feff}').unwrap_or(&text).is_empty()
             && record.fields.get("content_status") == Some(&json!("empty"))
         {
             record
@@ -848,6 +872,12 @@ impl<'a> Editor<'a> {
             .map(|(id, before)| Ok((before.clone(), require_record(self.db, *id)?)))
             .collect()
     }
+}
+
+fn normalize_markdown(text: String) -> String {
+    text.strip_prefix('\u{feff}')
+        .map(str::to_owned)
+        .unwrap_or(text)
 }
 
 pub(crate) fn ensure_active(record: &Record) -> Result<()> {

@@ -88,7 +88,7 @@ import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或�
 
 `history list` 可通过 JSON 中的 `record_id` 读取一个对象的历史。各条记录的 `operation_source` 表示本次操作来源，包括 `manual`、`import`、`ai`、`external_edit`、`undo`、`repair`。早期未记录来源的操作返回 null。使用 `history body` 并在 JSON 中提供 `operation_id` 和 `record_id` 可取回该次变更前经散列校验的正文及操作来源。
 
-恢复单份正文使用 `history restore-body`。`batch_id` 指定包含该历史正文的原操作，`record_id` 指定对象，`expect_body_hash` 为当前已核对正文的 SHA-256，未登记时显式传入 null。可提供 `operation_id` 作为本次恢复的唯一编号。应用在同一事务内检查当前正文和磁盘散列，读取并恢复历史正文。当前正文变化时返回 `BODY_CONFLICT`，须重新核对后重试。仅元数据变化可以继续恢复，最新标题等字段会保留。正文已经一致时返回 `changed: false`。
+恢复单份正文使用 `history restore-body`。`batch_id` 指定包含该历史正文的原操作，`record_id` 指定对象，`expect_body_hash` 为当前已核对正文的 SHA-256，未登记时显式传入 null。可提供 `operation_id` 作为本次恢复的唯一编号。应用在同一事务内检查当前正文和磁盘散列，按历史记录的 SHA-256 原样恢复正文，包括 UTF-8 BOM 和原有换行。当前正文变化时返回 `BODY_CONFLICT`，须重新核对后重试。仅元数据变化可以继续恢复，最新标题等字段会保留。正文已经一致时返回 `changed: false`。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 

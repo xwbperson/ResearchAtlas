@@ -3,7 +3,7 @@ use crate::diagnostics::{parse_id, records_for_doctor};
 use crate::domain::ensure_structure;
 use crate::journal::{Bytes, FileChanges, current_hash, digest};
 use crate::records::require_record;
-use crate::{Error, Fields, Kind, Record, Result, Workspace};
+use crate::{Error, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -137,8 +137,7 @@ impl Workspace {
                 let body = self
                     .read_historical_body(&entry)?
                     .ok_or_else(|| Error::new("HISTORY_MISMATCH", "此历史记录没有可恢复的正文"))?;
-                let restored_hash =
-                    digest(body.strip_prefix('\u{feff}').unwrap_or(&body).as_bytes());
+                let restored_hash = digest(body.as_bytes());
                 if current.body_hash.as_deref() == Some(&restored_hash)
                     && let Some(path) = &current.body_path
                 {
@@ -149,12 +148,8 @@ impl Workspace {
                     }
                 }
                 let mut editor = Editor::new(self, db, files, operation, "manual");
-                let saved = editor.update(
-                    current,
-                    Fields::new(),
-                    Some(body),
-                    BodyBaseline::Provided(expected),
-                )?;
+                let saved =
+                    editor.restore_markdown(current, body, BodyBaseline::Provided(expected))?;
                 let changes = editor.finish()?;
                 Ok((
                     !changes.is_empty(),

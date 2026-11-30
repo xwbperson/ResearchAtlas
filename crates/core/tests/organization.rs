@@ -1944,6 +1944,15 @@ fn restoring_one_historical_body_uses_the_confirmed_hash_and_preserves_newer_met
     ws.apply_batch(Uuid::new_v4(), json!({"operations":[
         {"action":"create","kind":"resource","id":resource,"fields":{"title":"资料","type":"dataset"},"body":"历史正文"}
     ]})).unwrap();
+    let relative = ws.record(resource).unwrap().body_path.unwrap();
+    let path = ws.root().join(relative);
+    let historical_text = "\u{feff}历史正文\r\n";
+    std::fs::write(&path, historical_text).unwrap();
+    let historical_hash = ws
+        .register_external_markdown(resource)
+        .unwrap()
+        .record
+        .body_hash;
     let edit = |fields: Value, body: Option<&str>| {
         let current = ws.record(resource).unwrap();
         let operation = Uuid::new_v4();
@@ -1978,7 +1987,9 @@ fn restoring_one_historical_body_uses_the_confirmed_hash_and_preserves_newer_met
     assert_eq!(restored["changed"], true);
     let current = ws.markdown(resource).unwrap();
     assert_eq!(current.record.title(), "更新后的资料");
-    assert_eq!(current.body.as_deref(), Some("历史正文"));
+    assert_eq!(current.body.as_deref(), Some("历史正文\r\n"));
+    assert_eq!(current.record.body_hash, historical_hash);
+    assert_eq!(std::fs::read(path).unwrap(), historical_text.as_bytes());
     assert_eq!(restore(current_hash).unwrap()["changed"], false);
     assert_eq!(
         ws.record(resource).unwrap().revision,
