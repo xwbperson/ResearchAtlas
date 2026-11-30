@@ -21,6 +21,7 @@ pub(crate) struct CatalogueQuery {
     reading_status: Option<String>,
     verification_status: Option<String>,
     owner_id: Option<Uuid>,
+    include_related: bool,
     include_archived: bool,
     cursor: Option<Uuid>,
     limit: Option<u32>,
@@ -174,32 +175,36 @@ impl Workspace {
                 "LEFT JOIN search_index AS idx ON idx.record_id=ref.id"
             };
             let search_predicate = if text.is_empty() {
-                "?7=''"
+                "?9=''"
             } else {
-                "(instr(idx.metadata,?7)>0 OR instr(CAST(json_extract(ref.fields,'$.year') AS TEXT),?7)>0)"
+                "(instr(idx.metadata,?9)>0 OR instr(CAST(json_extract(ref.fields,'$.year') AS TEXT),?9)>0)"
             };
             let limit = query.limit.unwrap_or(50).clamp(1, 500) as usize;
+            let related_owners = crate::queries::MATERIAL_OWNERS;
             let mut statement = db.prepare(&format!(
-                "SELECT ref.id FROM records ref {search_index}
+                "{related_owners}
+                 SELECT ref.id FROM records ref {search_index}
                  WHERE ref.kind='reference' AND ref.deleted_at IS NULL
-                   AND (?1 IS NULL OR ref.id>?1)
+                   AND (?4 IS NULL OR ref.id>?4)
                    AND (?2 OR ref.archived_at IS NULL)
-                   AND (?3 IS NULL OR json_extract(ref.fields,'$.type')=?3)
-                   AND (?4 IS NULL OR json_extract(ref.fields,'$.year')=?4)
-                   AND (?5 IS NULL OR coalesce(json_extract(ref.fields,'$.reading_status'),'unread')=?5)
-                   AND (?6 IS NULL OR coalesce(json_extract(ref.fields,'$.verification_status'),'unverified')=?6)
+                   AND (?5 IS NULL OR json_extract(ref.fields,'$.type')=?5)
+                   AND (?6 IS NULL OR json_extract(ref.fields,'$.year')=?6)
+                   AND (?7 IS NULL OR coalesce(json_extract(ref.fields,'$.reading_status'),'unread')=?7)
+                   AND (?8 IS NULL OR coalesce(json_extract(ref.fields,'$.verification_status'),'unverified')=?8)
                    AND {search_predicate}
-                   AND (?8 IS NULL OR EXISTS (
-                       SELECT 1 FROM records link JOIN records owner ON owner.id=link.scope_id
-                       WHERE link.scope_id=?8 AND link.kind='relation' AND link.deleted_at IS NULL
+                   AND (?1 IS NULL OR ref.id IN (
+                       SELECT json_extract(link.fields,'$.to_id') FROM owners
+                       JOIN records owner ON owner.id=owners.id
+                       JOIN records link ON link.scope_id=owner.id
+                       WHERE link.kind='relation' AND link.deleted_at IS NULL
                          AND owner.deleted_at IS NULL AND (?2 OR (link.archived_at IS NULL AND owner.archived_at IS NULL))
-                         AND json_extract(link.fields,'$.relation_type')='reference_link'
-                         AND json_extract(link.fields,'$.to_id')=ref.id))
-                 ORDER BY ref.id LIMIT ?9"
+                         AND json_extract(link.fields,'$.relation_type')='reference_link'))
+                 ORDER BY ref.id LIMIT ?10"
             ))?;
             let ids = statement.query_map(
-                params![query.cursor.map(|id|id.to_string()), query.include_archived, query.reference_type,
-                    query.year, query.reading_status, query.verification_status, text, query.owner_id.map(|id|id.to_string()),
+                params![query.owner_id.map(|id|id.to_string()), query.include_archived, !query.include_related,
+                    query.cursor.map(|id|id.to_string()), query.reference_type, query.year,
+                    query.reading_status, query.verification_status, text,
                     (limit+1) as i64],
                 |row| row.get::<_, String>(0),
             )?.collect::<std::result::Result<Vec<_>, _>>()?;

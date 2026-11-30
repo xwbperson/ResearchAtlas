@@ -997,6 +997,23 @@ fn direction_counts_each_topics_direct_and_section_references_once() {
     assert_eq!(second_overview["references"], 0);
     assert_eq!(second_overview["reference_total"], 1);
 
+    let catalogue = |options| dispatch(&ws, "reference catalogue", options).unwrap();
+    let first_page = catalogue(json!({"owner_id":direction,"include_related":true,"limit":1}));
+    let second_page = catalogue(json!({
+        "owner_id":direction,"include_related":true,"limit":1,"cursor":first_page["next_cursor"]
+    }));
+    let found: std::collections::BTreeSet<_> = [&first_page, &second_page]
+        .into_iter()
+        .map(|page| Uuid::parse_str(page["items"][0]["id"].as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(found, [shared, section_only].into());
+    assert!(second_page["next_cursor"].is_null());
+    assert_eq!(catalogue(json!({"owner_id":direction}))["items"], json!([]));
+    assert_eq!(
+        catalogue(json!({"owner_id":second,"include_related":true,"query":"共享"}))["items"][0]["id"],
+        json!(shared)
+    );
+
     ws.apply_batch(Uuid::new_v4(), json!({"operations":[
         {"action":"archive","id":archived_section,"expect_revision":ws.record(archived_section).unwrap().revision,"archived":true}
     ]})).unwrap();
@@ -1004,6 +1021,12 @@ fn direction_counts_each_topics_direct_and_section_references_once() {
     assert_eq!(count(&overview(true), first), 2);
     assert_eq!(overview(false)["reference_total"], 1);
     assert_eq!(overview(true)["reference_total"], 2);
+    let active = catalogue(json!({"owner_id":first,"include_related":true}));
+    assert_eq!(active["items"].as_array().unwrap().len(), 1);
+    assert_eq!(active["items"][0]["id"], json!(shared));
+    let including_archived =
+        catalogue(json!({"owner_id":first,"include_related":true,"include_archived":true}));
+    assert_eq!(including_archived["items"].as_array().unwrap().len(), 2);
 
     ws.apply_batch(Uuid::new_v4(), json!({"operations":[
         {"action":"archive","id":shared,"expect_revision":ws.record(shared).unwrap().revision,"archived":true},

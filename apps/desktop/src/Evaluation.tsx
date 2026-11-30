@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Check, Copy, Download, GitCompareArrows, Plus, Settings2, Target } from "lucide-react";
-import { errorText, exportResearch, field, label, request, words, type BatchResult, type Item, type List, type SearchHit, type Template, type TreeEntry } from "./api";
+import { BookOpen, Check, Copy, Download, GitCompareArrows, Plus, Settings2, Target } from "lucide-react";
+import { errorText, exportResearch, field, label, request, words, type BatchResult, type Item, type List, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ComparisonBars, ComparisonRadar, RankChanges } from "./EvaluationCharts";
 import { EditTemplateVersion } from "./TemplateTools";
@@ -21,6 +21,7 @@ interface HistoryRow {record:Item; summary:Summary}
 interface HistoryPage extends List<HistoryRow> {current:HistoryRow|null}
 interface EvaluationDetail extends HistoryRow {evidence_references:Record<string,string>}
 interface DimensionScore {dimension_key:string; value:number|null; reason?:string|null; evidence_reference_ids?:string[]}
+interface DimensionDraft {value?:string; reason?:string; evidence?:EvidenceChoice[]}
 const verificationNames:Record<string,string>={unverified:"待核验",partially_verified:"部分核验",verified:"已核验"};
 
 function scoresOf(record:Item|null|undefined):DimensionScore[] {
@@ -271,20 +272,19 @@ function NewEvaluation({token,owner,source,onClose,onSaved}: {
   const [templates,setTemplates] = useState<Template[]>([]);
   const sourceSnapshot=snapshotOf(source?.record);
   const [templateKey,setTemplateKey] = useState(sourceSnapshot?"snapshot":"");
-  const [scores,setScores] = useState<Record<string,{value?: string; reason?: string}>>(()=>Object.fromEntries(
-    scoresOf(source?.record).map(score=>[score.dimension_key,{value:score.value==null?"":String(score.value),reason:score.reason??""}]),
-  ));
+  const [drafts,setDrafts] = useState<Record<string,Record<string,DimensionDraft>>>(() => ({
+    snapshot:Object.fromEntries(scoresOf(source?.record).map(score=>[score.dimension_key,{
+      value:score.value==null ? "" : String(score.value), reason:score.reason??"",
+      evidence:(score.evidence_reference_ids??[]).map(id=>({
+        id, title:source?.evidence_references[id]??id, unavailable:!source?.evidence_references[id],
+      })),
+    }]))
+  }));
+  const [choosingEvidence,setChoosingEvidence] = useState<Dimension|null>(null);
   const [conclusion,setConclusion] = useState(source?field(source.record,"conclusion"):"");
   const [sourceNote,setSourceNote] = useState("");
   const [verification, setVerification] = useState("unverified");
   const [researchDate, setResearchDate] = useState(source?field(source.record,"research_as_of"):field(owner, "research_as_of"));
-  const [evidenceQuery, setEvidenceQuery] = useState("");
-  const [evidenceMatches, setEvidenceMatches] = useState<Item[]>([]);
-  const [evidence, setEvidence] = useState<Record<string,EvidenceChoice[]>>(()=>Object.fromEntries(scoresOf(source?.record).map(score=>
-    [score.dimension_key,(score.evidence_reference_ids??[]).map(id=>({
-      id,title:source?.evidence_references[id]??id,unavailable:!source?.evidence_references[id],
-    }))],
-  )));
   const [failure,setFailure] = useState("");
   const [busy,setBusy] = useState(false);
   const role = field(owner,"role",owner.kind);
@@ -297,29 +297,31 @@ function NewEvaluation({token,owner,source,onClose,onSaved}: {
     }).catch(error => {if (active) setFailure(errorText(error));});
     return () => {active = false;};
   }, [role,token]);
-  useEffect(() => {
-    let current = true;
-    const query = evidenceQuery.trim();
-    setEvidenceMatches([]);
-    if (!query) return;
-    const debounce = window.setTimeout(() => {
-      void request<List<SearchHit>>(token, "search query", {query, kind: "reference", limit: 30})
-        .then(page => { if (current) setEvidenceMatches(page.items.map(hit => hit.record)); })
-        .catch(error => { if (current) setFailure(errorText(error)); });
-    }, 200);
-    return () => { current = false; window.clearTimeout(debounce); };
-  }, [evidenceQuery, token]);
   const template = templates.find(template => template.id + "/" + template.version === templateKey);
   const usingSnapshot=templateKey==="snapshot"&&sourceSnapshot&&source;
   const snapshot=usingSnapshot?sourceSnapshot:template?{
     template_id:template.id,title:template.title,version:template.version,dimensions:template.definition.dimensions,
   }:null;
   const dimensions = dimensionsOf(snapshot);
+  const scores = drafts[templateKey] ?? {};
+
+  function updateDimension(key:string, change:Partial<DimensionDraft>) {
+    setDrafts(current => {
+      const draft = current[templateKey];
+      return {...current,[templateKey]:{...draft,[key]:{...draft?.[key],...change}}};
+    });
+  }
+
+  function removeEvidence(key:string, id:string) {
+    updateDimension(key,{evidence:(scores[key]?.evidence??[]).filter(record=>record.id!==id)});
+  }
+
   async function save() {
     if (!snapshot||busy) return;
     setBusy(true); setFailure("");
     try {
-      if(Object.values(evidence).flat().some(reference=>reference.unavailable))throw new Error("请移除已不可用的文献依据后保存。");
+      if(dimensions.some(({key})=>scores[key]?.evidence?.some(reference=>reference.unavailable)))
+        throw new Error("请移除已不可用的文献依据后保存。");
       const result = await request<BatchResult>(token,"evaluation add",{fields:{
         owner_id:owner.id,owner_type:owner.kind,owner_role_at_evaluation:role,
         template_id:usingSnapshot?usingSnapshot.record.fields.template_id??null:template?.id??null,
@@ -327,7 +329,8 @@ function NewEvaluation({token,owner,source,onClose,onSaved}: {
         template_snapshot:snapshot,supersedes_id:source?.record.id??null,
         scores:dimensions.map(dimension => ({
           dimension_key:dimension.key,value:scores[dimension.key]?.value ? Number(scores[dimension.key]?.value) : null,
-          reason:scores[dimension.key]?.reason || null,evidence_reference_ids:(evidence[dimension.key] ?? []).map(reference => reference.id),
+          reason:scores[dimension.key]?.reason || null,
+          evidence_reference_ids:(scores[dimension.key]?.evidence ?? []).map(reference => reference.id),
         })),
         conclusion:conclusion.trim() || null,source_note:sourceNote.trim()||null,evaluated_at:new Date().toISOString(),evaluator:"manual",
         verification_status:verification,research_as_of:researchDate || null,
@@ -335,52 +338,103 @@ function NewEvaluation({token,owner,source,onClose,onSaved}: {
       if (result.data.results.length) onSaved();
     } catch (error) {setFailure(errorText(error));} finally {setBusy(false);}
   }
-  return <Modal title={source?"基于历史评估新增候选":"新增评估"} wide onClose={()=>{if(!busy)onClose();}}>
+  return <><Modal title={source?"基于历史评估新增候选":"新增评估"} wide onClose={()=>{if(!busy)onClose();}}>
     <form onSubmit={event => {event.preventDefault(); void save();}}>
       {source&&<p className="muted">来源评估 · {assessmentDate(source.record)} · {templateLabel(source.record)}</p>}
-      <label>评分模板<select value={templateKey} onChange={event => {setTemplateKey(event.target.value);setScores({});setEvidence({});}}>
+      <label>评分模板<select value={templateKey} disabled={busy} onChange={event => {setTemplateKey(event.target.value);setFailure("");}}>
         {sourceSnapshot&&source&&<option value="snapshot">使用来源快照 · {templateLabel(source.record)}</option>}
         {templates.map(item => <option key={item.id + "/" + item.version} value={item.id + "/" + item.version}>{item.title} · v{item.version}</option>)}
       </select></label>
       <div className="form-columns">
-        <label>评估核验<select value={verification} onChange={event => setVerification(event.target.value)}>
+        <label>评估核验<select value={verification} disabled={busy} onChange={event => setVerification(event.target.value)}>
           <option value="unverified">未核验</option><option value="partially_verified">部分核验</option><option value="verified">已核验</option>
         </select></label>
-        <label>调研日期<input type="date" value={researchDate} onChange={event => setResearchDate(event.target.value)}/></label>
+        <label>调研日期<input type="date" value={researchDate} disabled={busy} onChange={event => setResearchDate(event.target.value)}/></label>
       </div>
-      <label>搜索作为评分依据的文献<input value={evidenceQuery} onChange={event => setEvidenceQuery(event.target.value)} placeholder="文献标题、关键词或 DOI"/></label>
       <div className="score-fields">{dimensions.map(dimension =>
         <div key={dimension.key} className="score-input-row">
           <label>{dimension.title}<small>{dimension.min}–{dimension.max} · 权重 {dimension.weight}
             {dimension.direction === "lower_better" ? " · 越低越好" : ""}</small>
-            <input type="number" min={dimension.min} max={dimension.max} step="any" value={scores[dimension.key]?.value ?? ""}
-              placeholder="未评分" onChange={event => setScores(current => ({
-                ...current,[dimension.key]:{...current[dimension.key],value:event.target.value},
-              }))}/>
+            <input type="number" min={dimension.min} max={dimension.max} step="any" value={scores[dimension.key]?.value ?? ""} disabled={busy}
+              placeholder="未评分" onChange={event => updateDimension(dimension.key,{value:event.target.value})}/>
           </label>
-          <label>评分依据<textarea rows={2} value={scores[dimension.key]?.reason ?? ""} onChange={event => setScores(current => ({
-            ...current,[dimension.key]:{...current[dimension.key],reason:event.target.value},
-          }))}/></label>
-          {(evidenceMatches.length > 0 || (evidence[dimension.key]?.length ?? 0) > 0) && <div className="score-evidence">
-            {evidenceMatches.length > 0 && <label>文献依据<select value="" onChange={event => {
-              const reference = evidenceMatches.find(item => item.id === event.target.value);
-              if (reference) setEvidence(current => ({...current, [dimension.key]: [...(current[dimension.key] ?? []), {id:reference.id,title:label(reference)}]}));
-            }}><option value="">添加文献</option>{evidenceMatches.filter(item => !evidence[dimension.key]?.some(selected => selected.id === item.id))
-              .map(item => <option key={item.id} value={item.id}>{label(item)}</option>)}</select></label>}
-            {(evidence[dimension.key] ?? []).map(item => <Button key={item.id}
-              onClick={() => setEvidence(current => ({...current, [dimension.key]: (current[dimension.key] ?? []).filter(reference => reference.id !== item.id)}))}>
+          <label>评分依据<textarea rows={2} value={scores[dimension.key]?.reason ?? ""} disabled={busy}
+            onChange={event=>updateDimension(dimension.key,{reason:event.target.value})}/></label>
+          <div className="score-evidence">
+            <Button icon={BookOpen} disabled={busy} aria-label={`${dimension.title}，选择文献依据`}
+              onClick={()=>setChoosingEvidence(dimension)}>选择文献依据</Button>
+            {(scores[dimension.key]?.evidence ?? []).map(item => <Button key={item.id} disabled={busy}
+              onClick={()=>removeEvidence(dimension.key,item.id)}>
               移除 {item.unavailable?"不可用文献 · ":""}{item.title}</Button>)}
-          </div>}
+          </div>
           {Object.keys(dimension.anchors).length>0&&<details className="score-evidence"><summary>{dimension.title}的评分锚点</summary>
             <ul>{Object.entries(dimension.anchors).map(([key,value])=><li key={key}>{key} · {value}</li>)}</ul>
           </details>}
         </div>)}</div>
-      <label>综合结论<textarea value={conclusion} rows={3} onChange={event => setConclusion(event.target.value)}/></label>
-      <label>来源或评估说明<textarea value={sourceNote} rows={2} onChange={event=>setSourceNote(event.target.value)}/></label>
+      <label>综合结论<textarea value={conclusion} rows={3} disabled={busy} onChange={event => setConclusion(event.target.value)}/></label>
+      <label>来源或评估说明<textarea value={sourceNote} rows={2} disabled={busy} onChange={event=>setSourceNote(event.target.value)}/></label>
       {failure && <p role="alert" className="form-error">{failure}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
         <Button variant="primary" type="submit" disabled={busy || !snapshot}>保存候选评估</Button></div>
     </form>
+  </Modal>
+    {choosingEvidence && <EvaluationEvidencePicker token={token} owner={owner} dimension={choosingEvidence.title}
+      selected={scores[choosingEvidence.key]?.evidence??[]} onClose={()=>setChoosingEvidence(null)}
+      onChange={evidence=>updateDimension(choosingEvidence.key,{evidence})}/>}
+  </>;
+}
+
+function EvaluationEvidencePicker({token,owner,dimension,selected,onClose,onChange}: {
+  token:string; owner:Item; dimension:string; selected:EvidenceChoice[];
+  onClose:()=>void; onChange:(selection:EvidenceChoice[])=>void;
+}) {
+  const [related,setRelated] = useState(true);
+  const [query,setQuery] = useState("");
+  const [cursors,setCursors] = useState<(string|null)[]>([null]);
+  const [page,setPage] = useState<List<Item>|null>(null);
+  const [failure,setFailure] = useState("");
+  const [attempt,setAttempt] = useState(0);
+  const cursor = cursors.at(-1) ?? null;
+
+  useEffect(() => {
+    let active = true;
+    setPage(null);
+    setFailure("");
+    const timer = window.setTimeout(() => {
+      void request<List<Item>>(token,"reference catalogue",{
+        query, cursor, limit:25, owner_id:related ? owner.id : null, include_related:related,
+      }).then(result=>{if(active)setPage(result);}).catch(error=>{if(active)setFailure(errorText(error));});
+    },query.trim() ? 180 : 0);
+    return ()=>{active=false;window.clearTimeout(timer);};
+  },[token,owner.id,related,query,cursor,attempt]);
+
+  return <Modal title="选择文献依据" wide onClose={onClose}>
+    <p className="quiet-note">{label(owner)} · {dimension}</p>
+    <div className="segmented" role="group" aria-label="文献范围">
+      <button type="button" aria-pressed={related} onClick={()=>{setRelated(true);setCursors([null]);}}>关联文献</button>
+      <button type="button" aria-pressed={!related} onClick={()=>{setRelated(false);setCursors([null]);}}>整个文献库</button>
+    </div>
+    <label>搜索文献<input type="search" autoFocus placeholder="题名、作者、关键词或 DOI"
+      value={query} onChange={event=>{setQuery(event.target.value);setCursors([null]);}}/></label>
+    {failure ? <div className="inline-alert" role="alert"><p>{failure}</p><Button onClick={()=>setAttempt(value=>value+1)}>重试</Button></div>
+      : !page ? <p role="status" className="muted">正在读取文献</p>
+      : page.items.length === 0 ? <Empty icon={BookOpen} title={query.trim()?"没有匹配的文献":related?"暂无关联文献":"文献库为空"}/>
+      : <div className="record-list">{page.items.map(reference=>{
+        const checked=selected.some(entry=>entry.id===reference.id);
+        const details=[words(reference,"authors").join("、"),reference.fields.year,field(reference,"doi")].filter(Boolean).join(" · ");
+        return <label key={reference.id} className="check-field record-row static">
+          <input type="checkbox" checked={checked} onChange={event=>onChange(event.target.checked
+            ? [...selected,{id:reference.id,title:label(reference)}] : selected.filter(entry=>entry.id!==reference.id))}/>
+          <span>{label(reference)}{details&&<small className="muted"> · {details}</small>}</span>
+        </label>;
+      })}</div>}
+    {page && (cursors.length>1 || page.next_cursor) && <nav className="pagination" aria-label="文献依据分页">
+      <Button disabled={cursors.length===1} onClick={()=>setCursors(cursors.slice(0,-1))}>上一页</Button>
+      <span className="muted">第 {cursors.length} 页</span>
+      <Button disabled={!page.next_cursor} onClick={()=>setCursors([...cursors,page.next_cursor])}>下一页</Button>
+    </nav>}
+    <div className="modal-actions"><span className="muted" role="status">已选 {selected.length} 篇</span>
+      <Button variant="primary" onClick={onClose}>完成</Button></div>
   </Modal>;
 }
 
