@@ -213,6 +213,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "list",
             "get",
             "body",
+            "restore-body",
             "preview-undo",
             "undo",
             "trash-purge-preview",

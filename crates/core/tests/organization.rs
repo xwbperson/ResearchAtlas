@@ -1816,6 +1816,55 @@ fn confirmed_history_undo_restores_old_body_and_rejects_later_revisions() {
 }
 
 #[test]
+fn restoring_one_historical_body_uses_the_confirmed_hash_and_preserves_newer_metadata() {
+    let (_root, ws) = setup();
+    let resource = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"resource","id":resource,"fields":{"title":"资料","type":"dataset"},"body":"历史正文"}
+    ]})).unwrap();
+    let edit = |fields: Value, body: Option<&str>| {
+        let current = ws.record(resource).unwrap();
+        let operation = Uuid::new_v4();
+        ws.apply_batch(operation,json!({"operations":[
+            {"action":"update","id":resource,"expect_revision":current.revision,"expect_body_hash":current.body_hash,"fields":fields,"body":body}
+        ]})).unwrap();
+        operation
+    };
+    let history = edit(json!({}), Some("窗口打开时的正文"));
+    let restore = |baseline: Option<String>| {
+        dispatch(
+            &ws,
+            "history restore-body",
+            json!({
+                "batch_id":history,"record_id":resource,"expect_body_hash":baseline
+            }),
+        )
+    };
+    let original_hash = ws.record(resource).unwrap().body_hash;
+    edit(json!({}), Some("并发写入"));
+    assert_eq!(restore(original_hash).unwrap_err().code, "BODY_CONFLICT");
+    let confirmed_hash = ws.record(resource).unwrap().body_hash;
+    edit(json!({}), Some("确认后再次写入"));
+    assert_eq!(restore(confirmed_hash).unwrap_err().code, "BODY_CONFLICT");
+    assert_eq!(
+        ws.markdown(resource).unwrap().body.as_deref(),
+        Some("确认后再次写入")
+    );
+    let current_hash = ws.record(resource).unwrap().body_hash;
+    edit(json!({"title":"更新后的资料"}), None);
+    let restored = restore(current_hash.clone()).unwrap();
+    assert_eq!(restored["changed"], true);
+    let current = ws.markdown(resource).unwrap();
+    assert_eq!(current.record.title(), "更新后的资料");
+    assert_eq!(current.body.as_deref(), Some("历史正文"));
+    assert_eq!(restore(current_hash).unwrap()["changed"], false);
+    assert_eq!(
+        ws.record(resource).unwrap().revision,
+        current.record.revision
+    );
+}
+
+#[test]
 fn builtin_prompt_renders_context_only_when_requested_and_does_not_create_a_task() {
     let (_root, ws) = setup();
     let prompt = ws

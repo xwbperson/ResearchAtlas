@@ -1,9 +1,9 @@
-use crate::batch::Editor;
+use crate::batch::{BodyBaseline, Editor, ensure_active};
 use crate::diagnostics::{parse_id, records_for_doctor};
 use crate::domain::ensure_structure;
 use crate::journal::{Bytes, FileChanges, current_hash, digest};
 use crate::records::require_record;
-use crate::{Error, Kind, Record, Result, Workspace};
+use crate::{Error, Fields, Kind, Record, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -82,32 +82,86 @@ impl Workspace {
 
     pub fn historical_body(&self, operation: Uuid, record: Uuid) -> Result<Value> {
         self.read(|db, _| {
-            let entry = history_records(db, operation)?
-                .into_iter()
-                .find(|entry| entry.after.id == record)
-                .ok_or_else(|| Error::new("RECORD_NOT_FOUND", "该对象不在此操作批次"))?;
-            let body = if let Some((path, hash)) = entry
-                .before_body_path
-                .as_ref()
-                .zip(entry.before.as_ref().and_then(|old| old.body_hash.as_ref()))
-            {
-                let bytes = fs::read(self.resolve(path)?)?;
-                if digest(&bytes) != *hash {
-                    return Err(Error::new("HISTORY_MISMATCH", "历史正文与原记录散列不一致"));
-                }
-                Some(
-                    String::from_utf8(bytes)
-                        .map_err(|_| Error::new("INVALID_UTF8", "历史正文不可解码"))?,
-                )
-            } else {
-                None
-            };
+            let entry = history_record(db, operation, record)?;
+            let body = self.read_historical_body(&entry)?;
             let source: Option<String> = db.query_row(
                 "SELECT json_extract(result_json,'$.operation_source') FROM committed_operations WHERE operation_id=?1",
                 [operation.to_string()], |row| row.get(0),
             )?;
             Ok(json!({"operation_id":operation,"record_id":record,"operation_source":source,"body":body,"entry":entry}))
         })
+    }
+
+    fn read_historical_body(&self, entry: &HistoryEntry) -> Result<Option<String>> {
+        let Some((path, hash)) = entry
+            .before_body_path
+            .as_ref()
+            .zip(entry.before.as_ref().and_then(|old| old.body_hash.as_ref()))
+        else {
+            return Ok(None);
+        };
+        let bytes = fs::read(self.resolve(path)?)?;
+        if digest(&bytes) != *hash {
+            return Err(Error::new("HISTORY_MISMATCH", "历史正文与原记录散列不一致"));
+        }
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| Error::new("INVALID_UTF8", "历史正文不可解码"))
+    }
+
+    pub(crate) fn restore_historical_body(
+        &self,
+        operation: Uuid,
+        batch: Uuid,
+        record: Uuid,
+        expected: Option<String>,
+    ) -> Result<Value> {
+        if expected
+            .as_ref()
+            .is_some_and(|hash| !crate::domain::valid_hash(hash))
+        {
+            return Err(Error::new("INVALID_INPUT", "须提供规范的 SHA-256 正文散列"));
+        }
+        self.write_transaction(
+            operation,
+            &json!({"restore_body_from":batch,"record_id":record,"expect_body_hash":expected}),
+            |db, files| {
+                let current = require_record(db, record)?;
+                ensure_active(&current)?;
+                if !matches!(current.kind, Kind::Section | Kind::Resource | Kind::Prompt)
+                    || current.source == "builtin"
+                {
+                    return Err(Error::new("INVALID_INPUT", "该对象不支持恢复历史正文"));
+                }
+                let entry = history_record(db, batch, record)?;
+                let body = self
+                    .read_historical_body(&entry)?
+                    .ok_or_else(|| Error::new("HISTORY_MISMATCH", "此历史记录没有可恢复的正文"))?;
+                let restored_hash =
+                    digest(body.strip_prefix('\u{feff}').unwrap_or(&body).as_bytes());
+                if current.body_hash.as_deref() == Some(&restored_hash)
+                    && let Some(path) = &current.body_path
+                {
+                    let actual = current_hash(&self.resolve(path)?)?;
+                    if actual == current.body_hash {
+                        files.observe(path.clone(), actual);
+                        return Ok((false, json!({"record":current})));
+                    }
+                }
+                let mut editor = Editor::new(self, db, files, operation, "manual");
+                let saved = editor.update(
+                    current,
+                    Fields::new(),
+                    Some(body),
+                    BodyBaseline::Provided(expected),
+                )?;
+                let changes = editor.finish()?;
+                Ok((
+                    !changes.is_empty(),
+                    json!({"record":saved, "history_operation_id":batch}),
+                ))
+            },
+        )
     }
 
     pub fn preview_undo(&self, batch: Uuid) -> Result<Value> {
@@ -156,6 +210,17 @@ impl Workspace {
             },
         )
     }
+}
+
+fn history_record(db: &Connection, operation: Uuid, record: Uuid) -> Result<HistoryEntry> {
+    let mut statement = db.prepare_cached("SELECT before_json,after_json,before_body_path FROM change_entries WHERE operation_id=?1 AND record_id=?2")?;
+    let (before, after, body): (Option<String>, String, Option<String>) = statement
+        .query_row(params![operation.to_string(), record.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| Error::new("RECORD_NOT_FOUND", "该对象不在此操作批次"))?;
+    decode_entry(before, &after, body)
 }
 
 fn history_records(db: &Connection, id: Uuid) -> Result<Vec<HistoryEntry>> {

@@ -522,6 +522,17 @@ fn dispatch_inner(
         ("history", "body") => {
             workspace.historical_body(id(&payload, "operation_id")?, id(&payload, "record_id")?)
         }
+        ("history", "restore-body") => {
+            let baseline = payload.get("expect_body_hash").cloned().ok_or_else(|| {
+                Error::new("INVALID_INPUT", "请提供当前正文散列，未登记时传入 null")
+            })?;
+            workspace.restore_historical_body(
+                optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4),
+                id(&payload, "batch_id")?,
+                id(&payload, "record_id")?,
+                decode(baseline)?,
+            )
+        }
         ("history", "preview-undo") => workspace.preview_undo(id(&payload, "batch_id")?),
         ("history", "trash-purge-preview") => Ok(json!(
             workspace.preview_trash_purge(id(&payload, "batch_id")?)?

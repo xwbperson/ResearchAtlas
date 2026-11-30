@@ -169,32 +169,31 @@ export function RecordHistory({token,record,onClose,onChanged}:{
     }finally{setBusy(false);}
   }
   async function restoreBody(){
-    if(!group||!canRestore||beforeBody===null||busy||restoreConflict)return;
+    if(!group||!batch||!canRestore||busy||restoreConflict)return;
     setBusy(true);setFailure("");setNotice("");
     try{
-      const current=await request<Markdown>(token,group+" get",{id:record.id});
-      if(current.record.deleted_at||!["available","unregistered"].includes(current.state)){
-        throw new Error("当前正文需要先在编辑器中同步或通过诊断修复。");
-      }
-      if(current.body===beforeBody){
-        setBodyBaseline(current.record.body_hash);onChanged();
-        setNotice("当前正文已与所选历史正文一致。");
+      const result=await request<{changed:boolean;data:{record:Item}}>(token,"history restore-body",{
+        record_id:record.id,batch_id:batch,expect_body_hash:bodyBaseline,operation_id:crypto.randomUUID(),
+      });
+      const saved=result.data.record;
+      setBodyBaseline(saved.body_hash);
+      if(result.changed) finish("已恢复正文 · 修订 "+saved.revision);
+      else { setNotice("当前正文已与所选历史正文一致。");onChanged(); }
+    }catch(error){
+      if(errorCode(error)!=="BODY_CONFLICT") {
+        setFailure(errorText(error));
         return;
       }
-      if(current.record.body_hash!==bodyBaseline){
+      try {
+        const current=await request<Markdown>(token,group+" get",{id:record.id});
+        if(current.record.deleted_at||!["available","unregistered"].includes(current.state)){
+          throw new Error("当前正文需要先在编辑器中同步或通过诊断修复。");
+        }
         setRestoreConflict(current);
         setFailure("当前正文已变化，尚未恢复历史版本。请先核对当前内容。");
-        return;
+      } catch (readError) {
+        setFailure(errorText(readError));
       }
-      const result=await request<BatchResult>(token,group+" set-content",{
-        id:record.id,expect_revision:current.record.revision,
-        expect_body_hash:current.record.body_hash,body:beforeBody,operation_id:crypto.randomUUID(),
-      });
-      const saved=result.data.results[0];
-      if(saved)setBodyBaseline(saved.body_hash);
-      finish(saved?"已恢复正文 · 修订 "+saved.revision:"已恢复正文");
-    }catch(error){
-      setFailure(errorText(error));
     }finally{setBusy(false);}
   }
   const previous=entry?.before?.fields??{};

@@ -16,7 +16,7 @@
 | 评分 | evaluation add、evaluation history、evaluation detail、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
 | 调研提示词和任务 | prompt render、task preview、task create、task export、task history、task list、task get |
 | 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace backup-inspect、workspace restore |
-| 历史与维修 | history list、history get、history body、history import-list、history import-detail、history preview-undo、history undo、workspace repair-preview、workspace repair-apply、workspace repair-schema |
+| 历史与维修 | history list、history get、history body、history restore-body、history import-list、history import-detail、history preview-undo、history undo、workspace repair-preview、workspace repair-apply、workspace repair-schema |
 | 接口规范 | schema version、schema export --name records、workspace specifications-status、workspace refresh-specifications |
 
 在 PowerShell 中用 --input 传入 UTF-8 JSON 文件。--input - 从标准输入读取 JSON。批处理命令使用对象 ID 和修订号。首次登记资源说明需要显式传入空散列。
@@ -80,7 +80,9 @@ import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或�
 
 `history import-list` 列出已提交导入。可用 `--limit` 控制页长，并在 JSON 中将返回的 `next_cursor` 作为 `before_operation` 请求下一页。`history import-detail --operation-id <UUID>` 返回对应批次的处理结果及本地映射。用 JSON 参数 `roots_only: true` 可只返回本次导入范围内标记为根对象的包内记录。`total` 是批次总数，`matched_total` 是当前筛选总数。下一页用 `offset` 接收返回的 `next_offset`。较早的批次可按完整范围读取。确认撤销前先执行 `history preview-undo`。
 
-`history list` 可通过 JSON 中的 `record_id` 读取一个对象的历史。各条记录的 `operation_source` 表示本次操作来源，包括 `manual`、`import`、`ai`、`external_edit`、`undo`、`repair`。早期未记录来源的操作返回 null。使用 `history body` 并在 JSON 中提供 `operation_id` 和 `record_id` 可取回该次变更前经散列校验的正文及操作来源。恢复单份正文时，先读取当前版本，再将历史 `body` 与当前 `expect_revision` 和 `expect_body_hash` 一并传给对应的 `section set-content`、`resource set-content` 或 `prompt set-content`。
+`history list` 可通过 JSON 中的 `record_id` 读取一个对象的历史。各条记录的 `operation_source` 表示本次操作来源，包括 `manual`、`import`、`ai`、`external_edit`、`undo`、`repair`。早期未记录来源的操作返回 null。使用 `history body` 并在 JSON 中提供 `operation_id` 和 `record_id` 可取回该次变更前经散列校验的正文及操作来源。
+
+恢复单份正文使用 `history restore-body`。`batch_id` 指定包含该历史正文的原操作，`record_id` 指定对象，`expect_body_hash` 为当前已核对正文的 SHA-256，未登记时显式传入 null。可提供 `operation_id` 作为本次恢复的唯一编号。应用在同一事务内检查当前正文和磁盘散列，读取并恢复历史正文。当前正文变化时返回 `BODY_CONFLICT`，须重新核对后重试。仅元数据变化可以继续恢复，最新标题等字段会保留。正文已经一致时返回 `changed: false`。
 
 HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的选区和内容字段。随行附件写入同目录的 `报告名.html.assets`。移动报告时一起移动附件目录。
 
