@@ -34,8 +34,24 @@ impl Workspace {
         self.draft_unlocked(id)
     }
 
-    pub fn save_draft(&self, mut draft: Draft) -> Result<Draft> {
+    pub fn save_draft(&self, draft: Draft) -> Result<Draft> {
         let _lock = self.lock(true)?;
+        self.write_draft_locked(draft, None)
+    }
+
+    pub fn save_draft_if_matches(&self, draft: Draft, expected: Option<&Draft>) -> Result<Draft> {
+        if expected.is_some_and(|expected| expected.id != draft.id) {
+            return Err(Error::new("INVALID_INPUT", "草稿身份与对象不符"));
+        }
+        let _lock = self.lock(true)?;
+        self.write_draft_locked(draft, Some(expected))
+    }
+
+    fn write_draft_locked(
+        &self,
+        mut draft: Draft,
+        expected: Option<Option<&Draft>>,
+    ) -> Result<Draft> {
         let connection = self.connect(false)?;
         self.verify(&connection)?;
         let record = require_record(&connection, draft.id)?;
@@ -51,6 +67,20 @@ impl Workspace {
                 .is_some_and(|hash| !valid_hash(hash))
         {
             return Err(Error::new("INVALID_INPUT", "草稿缺少有效的正文基线"));
+        }
+        if let Some(expected) = expected {
+            let current = self.draft_unlocked(draft.id)?;
+            if current.as_ref() != expected {
+                return current
+                    .filter(|current| {
+                        current.body == draft.body
+                            && current.base_revision == draft.base_revision
+                            && current.base_hash == draft.base_hash
+                    })
+                    .ok_or_else(|| {
+                        Error::new("DRAFT_CONFLICT", "工作区中的草稿已被另一处操作更改")
+                    });
+            }
         }
         let target = self.draft_path(draft.id)?;
         let temporary = self.resolve(&format!(".workspace/drafts/{}.writing", Uuid::new_v4()))?;

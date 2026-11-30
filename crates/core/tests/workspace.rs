@@ -621,7 +621,7 @@ fn reference_connections_report_archived_paths_and_archived_sections_remain_sele
 }
 
 #[test]
-fn draft_clear_compares_the_complete_observed_version() {
+fn draft_writes_and_clears_can_compare_the_complete_observed_version() {
     use research_core::{Draft, Kind, RecordQuery, dispatch};
 
     let temporary = tempfile::tempdir().unwrap();
@@ -671,7 +671,22 @@ fn draft_clear_compares_the_complete_observed_version() {
     let observed = workspace.save_draft(first.clone()).unwrap();
     let mut replacement = observed.clone();
     replacement.base_revision += 1;
-    let replacement = workspace.save_draft(replacement).unwrap();
+    let save = |draft: &Draft, expected: Option<&Draft>| {
+        let mut request = json!(draft);
+        request["expected_draft"] = json!(expected);
+        dispatch(&workspace, "section draft-save", request)
+    };
+    assert_eq!(save(&replacement, None).unwrap_err().code, "DRAFT_CONFLICT");
+    let replacement: Draft =
+        serde_json::from_value(save(&replacement, Some(&observed)).unwrap()).unwrap();
+    assert_eq!(
+        save(&replacement, Some(&observed)).unwrap(),
+        json!(replacement)
+    );
+    assert_eq!(
+        save(&first, Some(&observed)).unwrap_err().code,
+        "DRAFT_CONFLICT"
+    );
     assert_eq!(
         dispatch(
             &workspace,

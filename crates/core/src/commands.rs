@@ -104,7 +104,21 @@ fn dispatch_inner(
             }}))?)
         }
         ("section", "draft-load") => Ok(json!(workspace.draft(id(&payload, "id")?)?)),
-        ("section", "draft-save") => Ok(json!(workspace.save_draft(decode(payload)?)?)),
+        ("section", "draft-save") => {
+            let mut fields = payload;
+            let expected = fields
+                .as_object_mut()
+                .expect("checked payload")
+                .remove("expected_draft")
+                .map(decode::<Option<crate::Draft>>)
+                .transpose()?;
+            let draft = decode(fields)?;
+            let saved = match expected {
+                Some(expected) => workspace.save_draft_if_matches(draft, expected.as_ref())?,
+                None => workspace.save_draft(draft)?,
+            };
+            Ok(json!(saved))
+        }
         ("section", "draft-clear") => {
             let id = id(&payload, "id")?;
             if let Some(expected) = payload.get("expected_draft") {

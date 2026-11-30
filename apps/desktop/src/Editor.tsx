@@ -121,7 +121,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const rescuedText = useRef<string | null>(null);
   const savedPromise = useRef<Promise<boolean> | null>(null);
   const knownDraft = useRef<Draft | null>(null);
-  const draftWrites = useRef(new Set<Promise<Draft>>());
+  const draftWrite = useRef<Promise<void> | null>(null);
   const discardingRef = useRef(false);
   const generation = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -141,10 +141,30 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   }, []);
 
   const storeDraft = useCallback((draft: Draft) => {
-    const writing = request<Draft>(token, "section draft-save", { ...draft });
-    draftWrites.current.add(writing);
-    void writing.then(saved => { knownDraft.current = saved; }, () => {}).finally(() => {
-      draftWrites.current.delete(writing);
+    const previous = draftWrite.current;
+    const writing = (async () => {
+      await previous;
+      let stored = false;
+      let note = "仅在内存，尚未持久化";
+      try {
+        knownDraft.current = await request<Draft>(token, "section draft-save", {
+          ...draft, expected_draft: knownDraft.current,
+        });
+        stored = latestText.current === draft.body;
+        if (stored) note = "草稿已保存在工作区";
+      } catch (error) {
+        if (errorCode(error) === "DRAFT_CONFLICT") {
+          note = "工作区已有另一份草稿。当前文字仅在内存，可复制全文或另存草稿。";
+        }
+      }
+      if (active.current && !discardingRef.current) {
+        setDraftStored(stored);
+        setNote(note);
+      }
+    })();
+    draftWrite.current = writing;
+    void writing.then(() => {
+      if (draftWrite.current === writing) draftWrite.current = null;
     });
     return writing;
   }, [token]);
@@ -190,7 +210,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     setSaving(true);
     const run = (async () => {
       try {
-        await Promise.allSettled([...draftWrites.current]);
+        await draftWrite.current;
         const savedDraft = knownDraft.current;
         const result = await request<BatchResult>(token, group + " set-content", {
           id,
@@ -224,20 +244,9 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
         if (!active.current) return false;
         setFailure(errorText(error));
         const draftBody = latestText.current;
-        let persisted = false;
-        try {
-          await storeDraft({
-            id, body: draftBody, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
-          });
-          persisted = true;
-        } catch {
-          persisted = false;
-        }
-        if (active.current) {
-          const stored = persisted && latestText.current === draftBody;
-          setDraftStored(stored);
-          setNote(stored ? "草稿已保存在工作区" : "仅在内存，尚未持久化");
-        }
+        await storeDraft({
+          id, body: draftBody, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
+        });
         if (["BODY_CONFLICT", "REVISION_CONFLICT"].includes(errorCode(error))) {
           const current = await request<Markdown>(token, group + " get", { id }).catch(() => null);
           if (active.current && current) setConflict(current);
@@ -296,12 +305,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
           setFailure("编辑期间检测到磁盘正文变化。");
           void storeDraft({
             id,body:draftBody,base_revision:loaded.record.revision,base_hash:loaded.record.body_hash,
-          }).then(()=>{if(active.current && !discardingRef.current){
-            const stored = latestText.current === draftBody;
-            setDraftStored(stored);
-            setNote(stored ? "草稿已保存在工作区" : "仅在内存，尚未持久化");
-          }})
-            .catch(()=>{if(active.current && !discardingRef.current)setNote("仅在内存，尚未持久化");});
+          });
           return;
         }
         setLoaded(current);
@@ -345,7 +349,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     setDiscarding(true);
     setFindOpen(false);
     try {
-      await Promise.allSettled([...draftWrites.current]);
+      await draftWrite.current;
       const draft = await request<Draft | null>(token, "section draft-load", { id });
       if (!sameDraft(draft, knownDraft.current)) throw new Error("工作区草稿已被其他操作更改，当前编辑内容已保留，请重新打开后处理。");
       const disk = await request<Markdown>(token, group + " get", { id });
