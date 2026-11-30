@@ -165,14 +165,20 @@ function chooseId(current: string[], id: string, include: boolean) {
 
 const TASK_KINDS:Record<string,string>={category:"方向",topic:"选题",section:"调研板块",reference:"参考文献",
   reference_evidence:"文献证据",resource:"科研资源",attachment:"新文献的附件",evaluation:"候选评估",relation:"关联"};
+const TASK_RESEARCH_FIELDS: Readonly<Record<string, string>> = {
+  title_en: "英文名称", summary: "简介", keywords: "关键词", research_as_of: "调研截止日期",
+};
 
 function TaskScopeSummary({payload, showFiles = false}:{payload:TaskPayload; showFiles?:boolean}) {
   const {scope}=payload;
   const kinds=scope.create_rules.map(rule=>TASK_KINDS[rule.kind]??rule.kind);
+  const targetFields = scope.update_rules[payload.target.id]?.fields ?? [];
+  const sectionCount = Object.keys(scope.update_rules).filter(id => id !== payload.target.id).length;
   return <>
     <dl className="metadata-grid">
       <div><dt>新增范围</dt><dd>{kinds.length?kinds.join("、"):"无新增授权"}</dd></div>
-      <div><dt>可更新板块</dt><dd>{Object.keys(scope.update_rules).length} 个</dd></div>
+      {targetFields.length > 0 && <div><dt>可更新属性</dt><dd>{targetFields.map(key => TASK_RESEARCH_FIELDS[key] ?? key).join("、")}</dd></div>}
+      <div><dt>可更新板块</dt><dd>{sectionCount} 个</dd></div>
       <div><dt>只读资料</dt><dd>{scope.read_only_refs.length} 项</dd></div>
       {scope.topic_limit!==null&&<div><dt>新增选题上限</dt><dd>{scope.topic_limit}</dd></div>}
     </dl>
@@ -202,6 +208,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
     topic_markdown: false, include_references: false, include_reference_attachments: false, include_resources: false, include_evaluations: false, include_constraints: false,
   });
   const [limit, setLimit] = useState("5");
+  const [authorizedFields, setAuthorizedFields] = useState<string[]>([]);
   const [authorizedSections, setAuthorizedSections] = useState<string[]>([]);
   const [providedSections, setProvidedSections] = useState<string[]>([]);
   const [providedMaterials, setProvidedMaterials] = useState<string[]>([]);
@@ -211,12 +218,13 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const [failure, setFailure] = useState("");
   const [note, setNote] = useState("");
   const hasAuthority = options.create_topics || options.create_directions || options.include_references || options.include_resources
-    || options.include_evaluations || authorizedSections.length > 0;
+    || options.include_evaluations || authorizedFields.length > 0 || authorizedSections.length > 0;
   const newTopics=options.create_topics&&(role==="direction"||options.create_directions);
   const max=newTopics&&limit.trim()?Number(limit):null;
   const payload={...options,target_id:target.id,task_type:taskType,create_topics:newTopics,
     topic_markdown:options.topic_markdown&&(newTopics||options.create_directions),
-    topic_limit:max,update_sections:authorizedSections,context_sections:providedSections,read_only_refs:providedMaterials};
+    topic_limit:max,update_target_fields:authorizedFields,update_sections:authorizedSections,
+    context_sections:providedSections,read_only_refs:providedMaterials};
   useEffect(() => {
     if (task) return;
     let active = true;
@@ -266,6 +274,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       include_references:type==="补充文献"||type==="领域文献调研",
       include_resources:false,include_reference_attachments:false,topic_markdown:false,
     }));
+    setAuthorizedFields([]);
     setAuthorizedSections(type==="方向前沿更新"?sections.filter(item=>field(item,"key")==="frontier").map(item=>item.id):[]);
   }
   async function prepareTask(register: boolean) {
@@ -335,6 +344,13 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       </div>
       {options.include_reference_attachments && <p className="quiet-note">附件仅随本次新建的文献导入。复用已有文献时保留已有附件；需要带入新附件可选择另建文献。</p>}
       {options.create_topics && <label>新增选题上限<input type="number" min="1" max="1000" value={limit} onChange={event => setLimit(event.target.value)}/></label>}
+      {(role === "direction" || role === "topic") && <details className="task-sections">
+        <summary>允许更新当前{role === "direction" ? "方向" : "选题"}的属性{authorizedFields.length > 0 && ` · 已选 ${authorizedFields.length} 项`}</summary>
+        <div>{Object.entries(TASK_RESEARCH_FIELDS).map(([key, title]) => <label key={key} className="check-field">
+          <input type="checkbox" checked={authorizedFields.includes(key)}
+            onChange={event => setAuthorizedFields(current => chooseId(current, key, event.target.checked))}/>{title}
+        </label>)}</div>
+      </details>}
       {!!sections.length && <details className="task-sections"><summary>选择现有板块的授权与上下文</summary>
         <div>{sections.map(item => <div className="task-section-row" key={item.id}>
           <span>{label(item)}</span>

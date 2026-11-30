@@ -9,6 +9,67 @@ fn direction(workspace: &Workspace, id: Uuid, name: &str) {
     ]})).unwrap();
 }
 
+#[test]
+fn task_return_updates_only_selected_target_fields_against_the_registered_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("工作区"), "任务属性回写").unwrap();
+    let target = Uuid::new_v4();
+    direction(&ws, target, "方向");
+    let original = ws.record(target).unwrap();
+    let options: TaskOptions =
+        serde_json::from_value(json!({"target_id":target,"update_target_fields":["summary"]}))
+            .unwrap();
+    let mut invalid = options.clone();
+    invalid.update_target_fields.insert("attention".into());
+    assert_eq!(
+        ws.register_task(Uuid::new_v4(), invalid).unwrap_err().code,
+        "INVALID_INPUT"
+    );
+    let task = ws.register_task(Uuid::new_v4(), options).unwrap();
+    let result = |name: &str, revision, fields: Value| {
+        let path = temp.path().join(name);
+        task_result(
+            &path,
+            task.payload.workspace_id,
+            task.payload.task_id,
+            "update",
+            json!([{"local":"direction"}]),
+            json!([{"record_key":"direction","kind":"category","op":"update","id":target,
+                "expect_revision":revision,"fields":fields}]),
+        );
+        request(json!({"path":path}))
+    };
+    let excessive = result(
+        "含未经授权字段",
+        original.revision,
+        json!({"summary":"拟议简介","keywords":["未授权"]}),
+    );
+    assert_import_rejected(&ws, excessive, "TASK_SCOPE_VIOLATION");
+    assert_eq!(ws.record(target).unwrap(), original);
+
+    let authorized = result("只回写简介", original.revision, json!({"summary":"新简介"}));
+    let preview = ws.preview_import(authorized.clone()).unwrap();
+    ws.apply_import(
+        Uuid::new_v4(),
+        authorized,
+        preview["plan"].as_str().unwrap().into(),
+    )
+    .unwrap();
+    let updated = ws.record(target).unwrap();
+    assert_eq!(updated.fields["summary"], "新简介");
+    assert_eq!(
+        updated.fields.get("keywords"),
+        original.fields.get("keywords")
+    );
+    let stale = result(
+        "刷新基线",
+        updated.revision,
+        json!({"summary":"另一个简介"}),
+    );
+    assert_import_rejected(&ws, stale, "REVISION_CONFLICT");
+    assert_eq!(ws.record(target).unwrap(), updated);
+}
+
 fn result_package(
     path: &Path,
     workspace: Uuid,

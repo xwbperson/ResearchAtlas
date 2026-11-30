@@ -47,6 +47,8 @@
 
 `task preview` 在不登记任务的情况下返回将使用的授权、提示词和上下文文件清单。将同一份任务参数连同响应中的 `operation_id` 与 `plan` 交给 `task create`，即可确认登记。若实际上下文与预览不一致，需重新预览。
 
+可在 `task preview` 和 `task create` 的 JSON 参数中使用 `update_target_fields`。例如 `"update_target_fields":["summary","research_as_of"]` 授权更新当前方向或具体选题的简介及调研截止日期。还可选择 `title_en`、`keywords`。省略该参数或传入空数组时只读提供这些属性。
+
 ```powershell
 $cli = 'C:\路径\到\research-cli.exe'
 $workspace = 'D:\科研工作区'

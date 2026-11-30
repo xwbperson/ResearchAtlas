@@ -176,6 +176,8 @@
 
 实际交付时，从 `task.json` 的 `baseline` 原样复制每条记录的修订号和正文散列。原值为 `null` 时保留 `null`。每个 `body` 写入回写后应保留的完整板块正文。若需新增书目或其他结构化记录，按 `scope.create_rules` 和随任务附带的交换包规范处理。
 
+更新选题简介等属性时，先核对 `scope.update_rules` 中该选题 ID 的 `fields`。按同一结构添加 `kind: "topic"`、`op: "update"` 的记录，`id` 填 `task.json` 的 `target.id`，`expect_revision` 取该选题在 `baseline` 中的修订号。`fields` 只填要更新的授权字段，例如 `{"summary":"经过调研后的选题简介"}`。省略这条记录的 `body` 与 `expect_body_hash`，把它的 `record_key` 加入 `manifest.roots` 的本地引用。
+
 如果任务只要求为原选题新增书目和关联，使用 `package_type: "selection"`，把 `task.json` 的 `target.id` 作为 `manifest.roots` 中的已有对象引用 `{"id":"实际选题 UUID"}`。书目和关联使用 `op: "create"`，关联的 `from` 引用同一选题，`from_type` 填 `"topic"`。保留 `manifest.source.task_id` 和 `manifest.source_workspace_id`，并从原任务回写。
 
 任务授权包含 `reference`、`attachment` 和相应 `relation` 时，可使用上面的文献附件记录格式，连同实际文件一起返回 ZIP。新文献必须关联本次任务目标、获准更新的板块或本次新建的对象；附件必须关联本次新建的文献。若从原选题直接关联新文献，关联记录的 `from` 写 `{"id":"<task.json 的 target.id>"}`、`from_type` 写 `"topic"`，并在 `manifest.roots` 中增加同一个 `{"id":"<task.json 的 target.id>"}`。板块更新的原有根引用仍要保留。匹配到本地已有文献时，任务只读复用该文献和已有附件；要导入新附件，可在冲突提示中选择另建文献。未授权附件的旧任务需要重新生成，不能通过返回包扩大权限。

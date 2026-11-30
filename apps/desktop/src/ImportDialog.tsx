@@ -168,6 +168,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const sourceTask = Boolean(details?.manifest.source.task_id);
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
   const returning = sourceTask && !portable;
+  const targetFieldCount = task?.payload.scope.update_rules[task.payload.target.id]?.fields.length ?? 0;
   const defaultRole = useMemo(() => details ? mountRole(details) : null, [details]);
   const parentRole = details && (selectedRoots.length ? mountRole(details, effectiveRoots) : defaultRole);
   const topicScope = parentRole === "direction";
@@ -577,7 +578,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
           <p>来源工作区 {details.manifest.source_workspace_id ?? "未声明"}</p>
           {task && <p>{task.payload.target.title} · 可新增 {task.payload.scope.create_rules.map(rule => rule.kind).join("、") || "无"}
             {task.payload.scope.topic_limit !== null && ` · 选题上限 ${task.payload.scope.topic_limit}`}
-            {` · 授权更新 ${Object.keys(task.payload.scope.update_rules).length} 个板块`}
+            {targetFieldCount > 0 && ` · 授权更新目标的 ${targetFieldCount} 项属性`}
+            {` · 授权更新 ${Object.keys(task.payload.scope.update_rules).filter(id => id !== task.payload.target.id).length} 个板块`}
             {task.status !== "open" && " · 任务已关闭或取消"}</p>}
           {taskError && <p className="form-error">{taskError}</p>}
         </div>}

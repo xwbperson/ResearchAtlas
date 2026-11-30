@@ -140,7 +140,7 @@ export interface TaskPayload {
   task_type: string; created_at: string;
   context_files: {path:string;size_bytes:number;sha256:string}[];
   scope: {topic_limit: number | null; create_rules: {kind: string}[];
-    update_rules: Record<string, unknown>; read_only_refs: string[]};
+    update_rules: Record<string, {fields: string[]; allow_body: boolean}>; read_only_refs: string[]};
 }
 export interface TaskPreview {operation_id:string;plan:string;payload:TaskPayload;prompt:string}
 export interface ResearchTask {

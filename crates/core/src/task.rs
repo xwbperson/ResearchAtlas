@@ -18,6 +18,8 @@ use uuid::Uuid;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+const TARGET_RESEARCH_FIELDS: &[&str] = &["title_en", "summary", "keywords", "research_as_of"];
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskOptions {
@@ -40,6 +42,8 @@ pub struct TaskOptions {
     pub include_resources: bool,
     #[serde(default)]
     pub include_evaluations: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub update_target_fields: BTreeSet<String>,
     #[serde(default)]
     pub update_sections: BTreeSet<Uuid>,
     #[serde(default)]
@@ -270,6 +274,18 @@ impl Workspace {
                 "请选择普通分类、方向或具体选题作为调研对象",
             ));
         }
+        if !options.update_target_fields.is_empty()
+            && (!matches!(record.role(), "direction" | "topic")
+                || !options
+                    .update_target_fields
+                    .iter()
+                    .all(|field| TARGET_RESEARCH_FIELDS.contains(&field.as_str())))
+        {
+            return Err(Error::new(
+                "INVALID_INPUT",
+                "仅支持授权更新当前方向或具体选题的英文名称、简介、关键词和调研截止日期",
+            ));
+        }
         if (options.create_topics && !matches!(record.role(), "direction" | "branch"))
             || (options.create_topics && record.role() == "branch" && !options.create_directions)
             || (options.create_directions && record.role() != "branch")
@@ -384,8 +400,9 @@ impl Workspace {
                 "body_file": body_file,
             }));
         }
-        let target_fields: BTreeMap<_, _> = ["title_en", "summary", "keywords", "research_as_of"]
-            .into_iter()
+        let target_fields: BTreeMap<_, _> = TARGET_RESEARCH_FIELDS
+            .iter()
+            .copied()
             .filter_map(|key| record.fields.get(key).map(|value| (key, value)))
             .collect();
         let child_categories: Vec<Value> = active_children(db, Kind::Category, record.id)?
@@ -751,7 +768,7 @@ impl TaskOptions {
                 &[],
             ));
         }
-        let updates = self
+        let mut updates: BTreeMap<_, _> = self
             .update_sections
             .iter()
             .map(|id| {
@@ -764,6 +781,15 @@ impl TaskOptions {
                 )
             })
             .collect();
+        if !self.update_target_fields.is_empty() {
+            updates.insert(
+                self.target_id,
+                UpdateRule {
+                    fields: self.update_target_fields.clone(),
+                    allow_body: false,
+                },
+            );
+        }
         TaskScope {
             create_rules: rules,
             update_rules: updates,
@@ -850,7 +876,7 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
         - 查看 context/existing_records.json 的 target_fields 了解目标的简介和关键词，并核对 child_categories 与 topics，避免重复提出已有方向或选题。\n\
         - 查看 context/existing_records.json 的 sections，将板块 ID 对应到名称和键；只有 allow_update 为 true 且 task.json 中授权的板块可以回写。body_file 为 null 表示未附正文。\n\
-        - 回写已有板块时，从 task.json 的 baseline 复制其 revision 和 body_hash，用作 expect_revision 和 expect_body_hash。\n\
+        - 回写已有对象时，只提交 scope.update_rules 中列出的字段，用 baseline 的 revision 填写 expect_revision。修改板块正文时还须原样复制 body_hash 至 expect_body_hash。\n\
         - {attachment_rules}\n\
         {topic_guide}- 评分是候选判断。个人兴趣由用户填写。\n\n## 授权范围\n\n{scope}\n\n## 评分模板快照\n\n{score_rules}\n",
         task_type = payload.task_type,
