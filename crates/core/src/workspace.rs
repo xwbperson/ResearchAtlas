@@ -72,6 +72,14 @@ pub struct WorkspaceInfo {
     pub reference_count: i64,
 }
 
+#[derive(Debug, Serialize)]
+pub struct WorkspaceRecoveryInfo {
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub schema_version: u32,
+    pub workspace_revision: Option<i64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
@@ -149,7 +157,7 @@ impl Workspace {
         {
             let _lock = workspace.lock(false)?;
             let connection = workspace.connect(false)?;
-            workspace.verify(&connection)?;
+            workspace.diagnostic_manifest(&connection)?;
         }
         Ok(workspace)
     }
@@ -204,6 +212,18 @@ impl Workspace {
             |row| row.get(0),
         )?;
         Ok((manifest.workspace_id, revision))
+    }
+
+    pub fn inspect_recovery_info(&self) -> Result<WorkspaceRecoveryInfo> {
+        let _lock = self.lock(false)?;
+        let db = self.connect(false)?;
+        let (manifest, workspace_revision) = self.diagnostic_manifest(&db)?;
+        Ok(WorkspaceRecoveryInfo {
+            workspace_id: manifest.workspace_id,
+            name: manifest.name,
+            schema_version: manifest.schema_version,
+            workspace_revision,
+        })
     }
 
     pub fn repair_schema(&self, confirmed: bool) -> Result<Value> {
@@ -297,8 +317,19 @@ impl Workspace {
     }
 
     pub(crate) fn verify(&self, connection: &Connection) -> Result<Manifest> {
+        let (manifest, revision) = self.diagnostic_manifest(connection)?;
+        if revision.is_none() {
+            return Err(incomplete_schema(&missing_workspace_tables(connection)?));
+        }
+        Ok(manifest)
+    }
+
+    pub(crate) fn diagnostic_manifest(
+        &self,
+        connection: &Connection,
+    ) -> Result<(Manifest, Option<i64>)> {
         let manifest_path = self.resolve("workspace.json")?;
-        verify_manifest(connection, manifest_path)
+        inspect_manifest(connection, manifest_path)
     }
 
     pub(crate) fn read<T>(
@@ -403,7 +434,10 @@ fn read_info(connection: &Connection, manifest: &Manifest) -> Result<WorkspaceIn
     )?)
 }
 
-fn verify_manifest(connection: &Connection, manifest_path: PathBuf) -> Result<Manifest> {
+fn inspect_manifest(
+    connection: &Connection,
+    manifest_path: PathBuf,
+) -> Result<(Manifest, Option<i64>)> {
     let manifest_file = File::open(manifest_path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             Error::new("NOT_A_WORKSPACE", "所选文件夹中没有工作区清单")
@@ -420,27 +454,24 @@ fn verify_manifest(connection: &Connection, manifest_path: PathBuf) -> Result<Ma
         |row| row.get(0),
     )?;
     if !meta_present {
-        return Err(incomplete_schema(&["workspace_meta"]));
+        return Ok((manifest, None));
     }
-    let metadata: (String, u32, String, String) = connection.query_row(
-            "SELECT workspace_id, schema_version, name, created_at FROM workspace_meta WHERE singleton = 1",
+    let (id, version, name, created_at, revision): (String, u32, String, String, i64) = connection.query_row(
+            "SELECT workspace_id, schema_version, name, created_at, revision FROM workspace_meta WHERE singleton = 1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )?;
-    if metadata
-        != (
-            manifest.workspace_id.to_string(),
-            manifest.schema_version,
-            manifest.name.clone(),
-            manifest.created_at.clone(),
-        )
+    if id != manifest.workspace_id.to_string()
+        || version != manifest.schema_version
+        || name != manifest.name
+        || created_at != manifest.created_at
     {
         return Err(Error::new(
             "WORKSPACE_CORRUPT",
             "工作区清单与数据库身份或版本不一致",
         ));
     }
-    Ok(manifest)
+    Ok((manifest, Some(revision)))
 }
 
 pub(crate) fn ensure_manifest_supported(manifest: &Manifest) -> Result<()> {

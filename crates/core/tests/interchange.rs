@@ -112,6 +112,47 @@ fn import_preview_diagnoses_missing_workspace_settings_without_writing() {
 }
 
 #[test]
+fn missing_core_tables_can_be_diagnosed_from_a_reopened_workspace() {
+    for (drop, tables, revision) in [
+        ("DROP TABLE records", vec!["records"], Some(0)),
+        (
+            "DROP TABLE workspace_meta; DROP TABLE workspace_settings",
+            vec!["workspace_meta", "workspace_settings"],
+            None,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Workspace::create(temp.path().join("workspace"), "缺表工作区").unwrap();
+        let id = workspace.info().unwrap().workspace_id;
+        let database = workspace.root().join("data/workspace.sqlite");
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA foreign_keys=OFF; {drop}"))
+            .unwrap();
+        let original = std::fs::read(&database).unwrap();
+
+        let error = Workspace::open(workspace.root()).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_SCHEMA_INCOMPLETE");
+        assert_eq!(error.details["missing_tables"], json!(tables));
+
+        let inspected = Workspace::inspect(workspace.root()).unwrap();
+        let info = inspected.inspect_recovery_info().unwrap();
+        assert_eq!(info.workspace_id, id);
+        assert_eq!(info.workspace_revision, revision);
+        let report = inspected.doctor().unwrap();
+        assert_eq!(report.workspace_id, id);
+        assert!(!report.healthy);
+        assert_eq!(report.issues[0].details["missing_tables"], json!(tables));
+        assert_eq!(report.issues[0].details["repairable"], false);
+        assert_eq!(
+            inspected.repair_schema(true).unwrap_err().code,
+            "WORKSPACE_SCHEMA_INCOMPLETE"
+        );
+        assert_eq!(std::fs::read(&database).unwrap(), original);
+    }
+}
+
+#[test]
 fn missing_workspace_settings_with_saved_values_requires_a_complete_backup() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(temp.path().join("workspace"), "已保存设置").unwrap();

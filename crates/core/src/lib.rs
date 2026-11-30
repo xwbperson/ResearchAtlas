@@ -60,4 +60,4 @@ pub use specifications::public_schema;
 pub use task::{ResearchTask, TaskOptions};
 pub use templates::Template;
 pub use trash::TrashPurgePreview;
-pub use workspace::{Workspace, WorkspaceInfo};
+pub use workspace::{Workspace, WorkspaceInfo, WorkspaceRecoveryInfo};

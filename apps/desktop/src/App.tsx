@@ -129,7 +129,7 @@ export function App() {
   }, [epoch, includeArchived, report, token]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || recoveryRequired) return;
     function keyboard(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -138,7 +138,7 @@ export function App() {
     }
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [token]);
+  }, [token, recoveryRequired]);
   useEffect(()=>{
     if(!token)return;
     let active=true;
@@ -336,7 +336,9 @@ export function App() {
       <Status state={starting || opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
         {starting || opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.schema_repair_required ? "需要修复数据库结构" : workspace?.recovery_required ? "需要处置事务日志" : "本地运行"}
       </Status>
-      {workspace && <><span>{workspace.info.name}</span><span className="statusbar-right">工作区修订 {workspace.info.workspace_revision}</span></>}
+      {workspace && <><span>{workspace.info.name}</span><span className="statusbar-right">
+        工作区修订 {workspace.info.workspace_revision ?? "不可用"}
+      </span></>}
     </footer>
     {create && <CreateWorkspace busy={opening} onClose={() => setCreate(false)} onCreate={name => void changeWorkspace(name)} />}
     {restore && <RestoreWorkspace onClose={()=>setRestore(false)} onRestore={recover}/>}

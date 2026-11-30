@@ -25,7 +25,7 @@ export function About({workspace}: {workspace: ActiveWorkspace}) {
     <dl className="metadata-grid">
       <div><dt>应用版本</dt><dd>{version || "正在读取"}</dd></div>
       <div><dt>工作区数据版本</dt><dd>{workspace.info.schema_version}</dd></div>
-      <div><dt>工作区修订</dt><dd>{workspace.info.workspace_revision}</dd></div>
+      <div><dt>工作区修订</dt><dd>{workspace.info.workspace_revision ?? "不可用"}</dd></div>
       <div className="path-field"><dt>工作区 ID</dt><dd>{workspace.info.workspace_id}</dd></div>
     </dl>
     <p><a className="settings-link" href="#workspace-diagnostics">查看工作区诊断</a></p>

@@ -129,7 +129,7 @@ impl Workspace {
     pub fn doctor(&self) -> Result<DoctorReport> {
         let _lock = self.lock(false)?;
         let db = self.connect(false)?;
-        let manifest = self.verify(&db)?;
+        let (manifest, _) = self.diagnostic_manifest(&db)?;
         scan(self, &db, manifest.workspace_id)
     }
 }

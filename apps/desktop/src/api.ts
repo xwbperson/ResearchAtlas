@@ -51,7 +51,7 @@ export interface Info {
 export interface ActiveWorkspace {
   token: string;
   path: string;
-  info: Info;
+  info: Info | (Pick<Info, "workspace_id" | "schema_version" | "name"> & { workspace_revision: number | null });
   recovery_required: boolean;
   schema_repair_required?: boolean;
 }

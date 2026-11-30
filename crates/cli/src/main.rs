@@ -579,10 +579,11 @@ fn response(workspace: &Workspace, command: &str, request: Value) -> Result<Valu
         .split_once(' ')
         .is_some_and(|(group, action)| diagnostic_command(group, action))
     {
-        workspace.inspect_identity()?
+        let info = workspace.inspect_recovery_info()?;
+        (info.workspace_id, info.workspace_revision)
     } else {
         let info = workspace.info()?;
-        (info.workspace_id, info.workspace_revision)
+        (info.workspace_id, Some(info.workspace_revision))
     };
     let cursor = data.get("next_cursor").cloned().unwrap_or(Value::Null);
     Ok(json!({

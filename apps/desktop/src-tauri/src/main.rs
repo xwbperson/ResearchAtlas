@@ -7,7 +7,8 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
     BackupPreview, BibliographyFormat, Error, ExportFormat, ExportHistory, ExportRequest,
     ExportScope, PackageLimits, RepairOptions, RepairPlan, RestoreDestination, Result,
-    TrashPurgePreview, Workspace, WorkspaceInfo, dispatch, dispatch_with_import_observer,
+    TrashPurgePreview, Workspace, WorkspaceInfo, WorkspaceRecoveryInfo, dispatch,
+    dispatch_with_import_observer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -102,9 +103,16 @@ struct AttachmentDropTarget {
 struct ActiveWorkspace {
     token: Uuid,
     path: String,
-    info: WorkspaceInfo,
+    info: ActiveWorkspaceInfo,
     recovery_required: bool,
     schema_repair_required: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ActiveWorkspaceInfo {
+    Ready(WorkspaceInfo),
+    Recovery(WorkspaceRecoveryInfo),
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -541,7 +549,7 @@ fn remember(app: &AppHandle, workspace: &Workspace, name: &str) -> Result<()> {
 
 fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
     let (info, blocked) = match workspace.info() {
-        Ok(info) => (info, None),
+        Ok(info) => (ActiveWorkspaceInfo::Ready(info), None),
         Err(error)
             if matches!(
                 error.code,
@@ -549,7 +557,8 @@ fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
             ) =>
         {
             let code = error.code;
-            (workspace.inspect_info().map_err(|_| error)?, Some(code))
+            let info = workspace.inspect_recovery_info().map_err(|_| error)?;
+            (ActiveWorkspaceInfo::Recovery(info), Some(code))
         }
         Err(error) => return Err(error),
     };
@@ -563,7 +572,11 @@ fn activate(app: &AppHandle, workspace: Workspace) -> Result<ActiveWorkspace> {
         record_watcher(app, token, workspace.clone()).ok()
     };
     app.state::<Session>().activate(token, workspace, watcher)?;
-    if let Err(error) = remember(app, &remembered, &info.name) {
+    let name = match &info {
+        ActiveWorkspaceInfo::Ready(info) => &info.name,
+        ActiveWorkspaceInfo::Recovery(info) => &info.name,
+    };
+    if let Err(error) = remember(app, &remembered, name) {
         eprintln!("{}", error.message);
     }
     Ok(ActiveWorkspace {
