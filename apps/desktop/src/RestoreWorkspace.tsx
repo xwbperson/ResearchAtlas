@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { ArchiveRestore, FileArchive, FolderOpen } from "lucide-react";
 import { chooseRestoreDestination, errorCode, errorText, inspectRestoreBackup, type RestoreDestination, type RestoreSource } from "./api";
-import { Button, Modal } from "./components";
+import { Button, Modal, Pagination } from "./components";
 import { BackupProgress, useBackupProgress } from "./BackupProgress";
+
+type RestoreIssue = {message: string; path?: string; recordId?: string};
+const issuePageSize = 20;
 
 export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;onClose:()=>void;onRestore:(ticket:string,job:string)=>Promise<void>}) {
   const [source,setSource]=useState<RestoreSource|null>(null);
@@ -11,25 +14,28 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
   const [busy,setBusy]=useState("");
   const [failure,setFailure]=useState("");
   const [notice,setNotice]=useState("");
+  const [issues,setIssues]=useState<RestoreIssue[]>([]);
+  const [issuePage,setIssuePage]=useState(0);
+  const [published,setPublished]=useState<{path:string; error:string}|null>(null);
   const operation=useBackupProgress(token,"restore");
   const preview=source?.preview;
 
   async function chooseBackup(){
     if(busy)return;
-    setBusy("请选择完整备份");setFailure("");setNotice("");
+    setBusy("请选择完整备份");setFailure("");setNotice("");setIssues([]);
     try{
       const selected=await operation.run(inspectRestoreBackup);
-      if(selected){setSource(selected);setDestination(null);}
+      if(selected){setSource(selected);setDestination(null);setPublished(null);}
     }catch(error){
       if(errorCode(error)==="RESTORE_CANCELLED")setNotice("已取消检查备份。");
-      else setFailure(errorText(error));
+      else {setSource(null);setDestination(null);setFailure(errorText(error));}
     }
     finally{setBusy("");}
   }
 
   async function chooseDestination(){
     if(!source||!name.trim()||busy)return;
-    setBusy("正在检查恢复位置");setFailure("");setNotice("");
+    setBusy("正在检查恢复位置");setFailure("");setNotice("");setIssues([]);
     try{
       const selected=await chooseRestoreDestination(source.ticket,name.trim());
       if(selected)setDestination(selected);
@@ -39,14 +45,28 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
 
   async function restore(){
     if(!source||!destination||busy)return;
-    setBusy("正在准备恢复");setFailure("");setNotice("");
+    setBusy("正在准备恢复");setFailure("");setNotice("");setIssues([]);setIssuePage(0);
     try{await operation.run(job=>onRestore(source.ticket,job));}
     catch(error){
-      if(errorCode(error)==="RESTORE_CANCELLED")setNotice("恢复已取消，未发布工作区。");
-      else setFailure(errorText(error));
-      if(["PLAN_STALE","INPUT_SELECTION_REQUIRED","SESSION_CHANGED"].includes(errorCode(error))){
+      const code = errorCode(error);
+      const details = error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object"
+        ? error.details : null;
+      if (code === "RESTORE_OPEN_FAILED") {
+        setPublished({path:details && "path" in details && typeof details.path === "string" ? details.path : destination.path,
+          error:details && "open_error" in details ? errorText(details.open_error) : errorText(error)});
         setSource(null);setDestination(null);
-      }else if(errorCode(error)==="OUTPUT_EXISTS")setDestination(null);
+      } else if(code==="RESTORE_CANCELLED")setNotice("恢复已取消，未发布工作区。");
+      else setFailure(errorText(error));
+      if (code === "BACKUP_INCONSISTENT" && details && "issues" in details && Array.isArray(details.issues)) {
+        setIssues(details.issues.flatMap((issue: unknown) => {
+          if (!issue || typeof issue !== "object" || !("message" in issue) || typeof issue.message !== "string") return [];
+          return [{message:issue.message, path:"path" in issue && typeof issue.path === "string" ? issue.path : undefined,
+            recordId:"record_id" in issue && typeof issue.record_id === "string" ? issue.record_id : undefined}];
+        }));
+      }
+      if(["PLAN_STALE","INPUT_SELECTION_REQUIRED","SESSION_CHANGED"].includes(code)){
+        setSource(null);setDestination(null);
+      }else if(code==="OUTPUT_EXISTS")setDestination(null);
     }finally{setBusy("");}
   }
 
@@ -79,6 +99,19 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
     {busy&&<BackupProgress operation={operation} fallback={busy}/>}
     {notice&&<p role="status" className="quiet-note">{notice}</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
+    {issues.length > 0 && <section className="diagnostic-results" aria-label="备份校验问题">
+      <h3>校验发现 {issues.length.toLocaleString()} 项问题</h3>
+      {issues.slice(issuePage * issuePageSize, (issuePage + 1) * issuePageSize).map((issue, index) =>
+        <div className="diagnostic-row" key={index}><div><strong>{issue.message}</strong>
+          {(issue.path || issue.recordId) && <small>{issue.path || issue.recordId}</small>}
+        </div></div>)}
+      <Pagination page={issuePage} pages={Math.ceil(issues.length / issuePageSize)} label="校验问题分页" onChange={setIssuePage}/>
+    </section>}
+    {published && <div className="output-result" role="status">
+      <strong>工作区已恢复到以下目录</strong><p>{published.path}</p>
+      <p>自动打开失败。可以关闭此窗口，再从「打开其他工作区」选择该目录。</p>
+      <p className="muted">{published.error}</p>
+    </div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={!!busy}>关闭</Button>
       {destination&&<Button icon={ArchiveRestore} variant="primary" onClick={()=>void restore()} disabled={!!busy}>恢复工作区</Button>}
     </div>

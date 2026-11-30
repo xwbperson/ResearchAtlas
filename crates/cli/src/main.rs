@@ -572,7 +572,10 @@ fn run(arguments: &ArgMatches) -> Result<Value> {
             })
             .transpose()?;
         let workspace = Workspace::restore_reviewed_backup(&input, &target, plan)?;
-        return response(&workspace, "workspace info", json!({}));
+        return response(&workspace, "workspace info", json!({})).map_err(|error| {
+            Error::new("RESTORE_OPEN_FAILED", "工作区目录已写入，暂时无法打开")
+                .with_details(json!({"path":workspace.root(),"open_error":error}))
+        });
     }
     let workspace = if group == "workspace" && action == "create" {
         let path = arguments

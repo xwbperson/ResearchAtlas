@@ -345,9 +345,16 @@ fn restore_rejects_a_changed_markdown_even_when_the_backup_file_manifest_matches
     }
     output.finish().unwrap();
     let target = temp.path().join("禁止发布目标区");
-    assert_eq!(
-        Workspace::restore_backup(&input, &target).unwrap_err().code,
-        "BACKUP_INCONSISTENT"
+    let error = Workspace::restore_backup(&input, &target).unwrap_err();
+    assert_eq!(error.code, "BACKUP_INCONSISTENT");
+    assert!(
+        error.details["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["code"] == "BODY_HASH_MISMATCH"
+                && issue["record_id"] == json!(section)
+                && issue["path"] == body_path)
     );
     assert!(!target.exists());
     assert_eq!(source.markdown(section).unwrap().body.as_deref(), Some(""));

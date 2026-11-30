@@ -474,7 +474,10 @@ impl Workspace {
             }
             return Err(error);
         }
-        Workspace::open(target)
+        Workspace::open(target).map_err(|error| {
+            Error::new("RESTORE_OPEN_FAILED", "工作区目录已写入，暂时无法打开")
+                .with_details(json!({"path":target,"open_error":error}))
+        })
     }
 }
 

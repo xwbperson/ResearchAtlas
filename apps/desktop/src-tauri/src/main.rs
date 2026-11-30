@@ -1465,8 +1465,13 @@ async fn restore_workspace(
                 .as_ref()
                 .map(|observe| observe as &research_core::BackupObserver<'_>),
         )?;
-        session.selected_restore(ticket)?;
-        activate(&app, workspace, WorkspaceOpen::Explicit)
+        session
+            .selected_restore(ticket)
+            .and_then(|_| activate(&app, workspace, WorkspaceOpen::Explicit))
+            .map_err(|error| {
+                Error::new("RESTORE_OPEN_FAILED", "工作区目录已写入，暂时无法打开")
+                    .with_details(serde_json::json!({"path":destination.path,"open_error":error}))
+            })
     })
     .await
 }
