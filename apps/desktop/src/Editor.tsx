@@ -12,7 +12,7 @@ import { AssetImage, AttachmentPreview, ReferenceView } from "./Materials";
 import { useInterfacePreferences, type EditorMode } from "./InterfacePreferences";
 import { MarkdownFindReplace } from "./MarkdownFindReplace";
 import { RecordHistory } from "./RecordManagement";
-import type { NavigationGuard } from "./NavigationGuard";
+import { EDITOR_STATUS, type EditorStatus, type NavigationGuard } from "./NavigationGuard";
 import "katex/dist/katex.min.css";
 
 const LOGICAL_URL=/^(attachment|ref):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -108,6 +108,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const [note, setNote] = useState("");
   const [failure, setFailure] = useState("");
   const [draftStored, setDraftStored] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [conflict, setConflict] = useState<Markdown | null>(null);
   const [saving, setSaving] = useState(false);
   const [discarding, setDiscarding] = useState(false);
@@ -133,6 +134,22 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const bodyAvailable = loaded?.state === "available" || loaded?.state === "unregistered";
   const canEdit = bodyAvailable && item.source !== "builtin" && !loaded?.record.deleted_at;
   const currentMode = canEdit ? mode : "read";
+  const statusId = useId();
+  let status: EditorStatus | null = null;
+  if (discarding) status = "discarding";
+  else if (saving) status = "saving";
+  else if (conflict) status = "conflict";
+  else if (dirty && draftStored) status = "draft";
+  else if (dirty && rescuedText.current === text) status = "rescued";
+  else if (dirty) status = failure ? "memory" : "dirty";
+  else if (failure) status = "failed";
+  else if (!loaded) status = "loading";
+  else if (loaded.state === "external_edit") status = "syncPending";
+  else if (!bodyAvailable) status = "unavailable";
+  else if (saved) status = "saved";
+
+  useLayoutEffect(() => { guard.setEditorStatus(statusId, status); }, [guard, statusId, status]);
+  useLayoutEffect(() => () => guard.setEditorStatus(statusId, null), [guard, statusId]);
 
   const setDraftText = useCallback((value: string) => {
     if (value !== latestText.current) rescuedText.current = null;
@@ -178,12 +195,14 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     if (run !== generation.current || !active.current) return;
     knownDraft.current = draft;
     setLoaded(data);
+    setSaved(false);
+    setConflict(null);
     setDraftText(draft?.body ?? data.body ?? "");
     setDraftStored(Boolean(draft));
     if (draft && draft.body !== data.body) {
       setMode("edit");
       setNote("已从工作区恢复草稿");
-      if (draft.base_hash !== data.record.body_hash) {
+      if (draft.base_hash !== data.record.body_hash || data.state === "external_edit") {
         setConflict(data);
         setFailure("草稿保存后，磁盘正文已有变化。");
       }
@@ -223,6 +242,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
         if (!saved) throw new Error("保存结果缺少对象");
         if (active.current) {
           setLoaded({ record: saved, actual_hash: saved.body_hash, body, state: "available" });
+          setSaved(true);
           setFailure("");
           setNote("正文已保存");
           setDraftStored(false);
@@ -310,6 +330,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
         }
         setLoaded(current);
         setDraftText(current.body ?? "");
+        setSaved(false);
         setFailure(""); setConflict(null); setDraftStored(false);
         setNote("已读取磁盘上的新版本");
       }).catch(error => { if (subscribed && active.current && check===run) setFailure(errorText(error)); });
@@ -371,6 +392,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       if (latestText.current !== discardedBody) throw new Error("编辑内容已改变，新内容已保留。");
       setLoaded(data);
       setDraftText(data.body ?? "");
+      setSaved(false);
       setDraftStored(false);
       setConflict(null);
       setFailure("");
@@ -486,7 +508,8 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       }}>保留编辑区内容并采用磁盘基线</Button>
     </section>}
     {!bodyAvailable && <div className="inline-alert">
-      {loaded.state === "missing" ? "正文文件缺失，需从工作区诊断处理。" : "正文当前无法作为 UTF-8 Markdown 使用。"}
+      {loaded.state === "external_edit" ? "磁盘正文有外部改动，等待工作区同步后可编辑。"
+        : loaded.state === "missing" ? "正文文件缺失，需从工作区诊断处理。" : "正文当前无法作为 UTF-8 Markdown 使用。"}
     </div>}
     {findOpen && currentMode !== "read" && <MarkdownFindReplace text={text} editor={input} searchField={searchField} onClose={closeFindReplace}/>}
     <div className={"writing-area view-" + currentMode}>
@@ -499,8 +522,9 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       {currentMode !== "edit" && <MarkdownView text={shown} token={token} guard={guard} onChanged={onSaved} />}
     </div>
     <footer className="editor-footer">
-      <Status state={failure ? "warning" : dirty ? "pending" : ""}>
-        {discarding ? "正在放弃草稿" : saving ? "正在保存" : failure ? (draftStored ? "草稿已落盘" : note || "保存失败") : dirty ? "有未保存的改动" : note || "已读取正文"}
+      <Status state={status ? EDITOR_STATUS[status].tone : ""}>
+        {note && (!status || status === "saved" || status === "draft" || status === "rescued") ? note
+          : status ? EDITOR_STATUS[status].text : "已读取正文"}
       </Status>
       <span className="muted">{text.length.toLocaleString()} 字符</span>
       <Button icon={Save} variant="primary" disabled={!dirty || !canEdit || saving || discarding}

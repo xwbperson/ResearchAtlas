@@ -132,7 +132,7 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 `workspace doctor` 检查工作区数据库缺表，并报告 `WORKSPACE_SCHEMA_INCOMPLETE` 及 `missing_tables`。元数据表缺失时，诊断响应使用工作区清单中的 `workspace_id`，`workspace_revision` 为 `null`。仅缺少 `workspace_settings` 且历史中没有科研约束或永久清理记录时，可用 `workspace repair-schema --confirmed` 补建设置表。修复前会在工作区的 `.workspace` 目录保留 SQLite 副本。若诊断显示无法补建，请从正常的完整备份另行恢复。
 
-搜索返回 `INDEX_UNAVAILABLE` 时，可执行 `workspace rebuild-index`。`workspace doctor` 通过 `search_index_needs_rebuild` 单独报告索引待更新状态。重建保持业务修订，`unavailable_bodies` 列出未纳入索引的正文所属对象。
+`workspace info` 的 `indexes_available` 表示搜索索引和文献标识索引的表结构均可用。用 `workspace doctor` 的 `search_index_needs_rebuild` 进一步检查搜索索引是否缺失记录。搜索返回 `INDEX_UNAVAILABLE` 时，可执行 `workspace rebuild-index`。重建保持业务修订，`unavailable_bodies` 列出未纳入索引的正文所属对象。
 
 选题交换包中的更新受来源工作区和对象修订约束。原任务回写还受本地持久任务中的授权及基线约束。纯新增结果可以显式选择普通新增，重新选择父级并确认包外引用映射。
 

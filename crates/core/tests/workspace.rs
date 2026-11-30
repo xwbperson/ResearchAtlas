@@ -451,9 +451,16 @@ fn missing_or_incomplete_reference_index_can_be_rebuilt_without_losing_matches()
             )
             .unwrap();
         let before = workspace.info().unwrap();
+        assert!(!before.indexes_available);
         let original = workspace.record(paper).unwrap();
         workspace.rebuild_index().unwrap();
-        assert_eq!(workspace.info().unwrap(), before);
+        assert_eq!(
+            workspace.info().unwrap(),
+            research_core::WorkspaceInfo {
+                indexes_available: true,
+                ..before
+            }
+        );
         assert_eq!(workspace.record(paper).unwrap(), original);
         assert_eq!(
             workspace.doctor().unwrap().search_index_needs_rebuild,

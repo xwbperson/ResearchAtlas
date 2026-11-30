@@ -46,6 +46,7 @@ export interface Info {
   category_count: number;
   topic_count: number;
   reference_count: number;
+  indexes_available?: boolean;
 }
 
 export interface ActiveWorkspace {

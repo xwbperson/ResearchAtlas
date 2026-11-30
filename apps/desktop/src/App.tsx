@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
@@ -12,7 +12,7 @@ import { Catalogue, Evaluations, Settings, Welcome } from "./Views";
 import { ResearchMap } from "./ResearchMap";
 import { RestoreWorkspace } from "./RestoreWorkspace";
 import { GlobalSearch } from "./GlobalSearch";
-import { NavigationGuard } from "./NavigationGuard";
+import { EDITOR_STATUS, NavigationGuard } from "./NavigationGuard";
 import { AttachmentPreview, ResourceForm } from "./Materials";
 
 type Screen = "home" | "library" | "reference" | "evaluation" | "map" | "prompt" | "settings";
@@ -333,7 +333,11 @@ export function App() {
       <Status state={starting || opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
         {starting || opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.schema_repair_required ? "需要修复数据库结构" : workspace?.recovery_required ? "需要处置事务日志" : "本地运行"}
       </Status>
-      {workspace && <><span>{workspace.info.name}</span><span className="statusbar-right">
+      {workspace && <><span className="statusbar-workspace" title={workspace.info.name}>{workspace.info.name}</span>
+        <EditorSaveStatus guard={guard}/>
+        {!workspace.recovery_required && "indexes_available" in workspace.info && workspace.info.indexes_available === false &&
+          <button type="button" className="statusbar-index" onClick={() => void navigate("settings")}>索引待重建</button>}
+        <span className="statusbar-right">
         工作区修订 {workspace.info.workspace_revision ?? "不可用"}
       </span></>}
     </footer>
@@ -423,6 +427,11 @@ function WorkspaceSwitcher({workspace, recents, disabled, onOpen, onCreate, onRe
       </details>
     </div>}
   </div>;
+}
+
+function EditorSaveStatus({guard}: {guard: NavigationGuard}) {
+  const status = useSyncExternalStore(guard.subscribeEditorStatus, guard.getEditorStatus);
+  return <span role="status">{status && <Status state={EDITOR_STATUS[status].tone}>{EDITOR_STATUS[status].text}</Status>}</span>;
 }
 
 function CreateWorkspace({busy, onClose, onCreate, operation = "create"}: {

@@ -199,6 +199,8 @@ kbd {
 .navigation button:last-child { margin-top: auto; margin-bottom: 8px; }
 .statusbar { flex: 0 0 29px; display: flex; align-items: center; gap: 15px; padding: 0 16px; border-top: 1px solid var(--line); background: var(--paper); color: var(--muted); font-size: .78rem; overflow: hidden; white-space: nowrap; }
 .statusbar-right { margin-left: auto; }
+.statusbar-workspace { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.statusbar-index { border: 0; background: transparent; color: var(--warning); padding: 0; text-decoration: underline; }
 .status-label { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: .84rem; }
 .status-label > span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
 .status-label.pending > span { background: #b87d2e; }

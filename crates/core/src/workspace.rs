@@ -69,6 +69,7 @@ pub struct WorkspaceInfo {
     pub category_count: i64,
     pub topic_count: i64,
     pub reference_count: i64,
+    pub indexes_available: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -511,6 +512,8 @@ fn require_new_sample_destination(path: &Path) -> Result<()> {
 }
 
 fn read_info(connection: &Connection, manifest: &Manifest) -> Result<WorkspaceInfo> {
+    let indexes_available = crate::queries::search_index_available(connection)?
+        && crate::records::reference_identifier_index_available(connection)?;
     Ok(connection.query_row(
         "SELECT revision,
                     (SELECT count(*) FROM records WHERE kind = 'category' AND deleted_at IS NULL),
@@ -528,6 +531,7 @@ fn read_info(connection: &Connection, manifest: &Manifest) -> Result<WorkspaceIn
                 category_count: row.get(1)?,
                 topic_count: row.get(2)?,
                 reference_count: row.get(3)?,
+                indexes_available,
             })
         },
     )?)
