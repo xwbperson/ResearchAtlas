@@ -4,7 +4,7 @@ import { applyRecordFieldBatch, errorCode, errorText, field, itemType, label, re
 import { Button, Empty, Modal, Pagination } from "./components";
 import { ReferenceView } from "./Materials";
 import type { NavigationGuard } from "./NavigationGuard";
-import { treePathLabels } from "./treePaths";
+import { treePathLabels, visibleResearchTree } from "./treePaths";
 
 export const REFERENCE_TYPES = {
   article: "期刊论文", conference: "会议论文", book: "书籍", preprint: "预印本", standard: "标准",
@@ -253,10 +253,11 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
   const [busy,setBusy]=useState(false);
   const [failure,setFailure]=useState("");
   const submitting=useRef(false);
-  const byId=new Map(tree.map(({record})=>[record.id,record]));
+  const targets = useMemo(() => visibleResearchTree(tree), [tree]);
+  const byId = useMemo(() => new Map(targets.map(({record}) => [record.id, record])), [targets]);
   const paths=useMemo(()=>treePathLabels(tree),[tree]);
   const term=search.trim().normalize("NFKC").toLocaleLowerCase();
-  const candidates=tree.filter(({record})=>!record.archived_at&&
+  const candidates=targets.filter(({record})=>
     (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(term));
   const pages=Math.max(1,Math.ceil(candidates.length/200));
   const page=Math.min(ownerPage,pages-1);
@@ -269,11 +270,11 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
     submitting.current=true;setBusy(true);setFailure("");
     try {
       const {workspace_revision}=await request<Info>(token,"workspace info");
-      const linked=new Set<string>();
+      const linked=new Map<string, Item>();
       let cursor:string|null=null;
       do {
         const page:List<Item>=await request(token,"relation list",{scope_id:owner.id,cursor,include_archived:true,limit:200});
-        for(const record of page.items) if(field(record,"relation_type")==="reference_link") linked.add(field(record,"to_id"));
+        for(const record of page.items) if(field(record,"relation_type")==="reference_link") linked.set(field(record,"to_id"), record);
         cursor=page.next_cursor;
       } while(cursor);
       const operations=items.filter(reference=>!linked.has(reference.id)).map(reference=>({
@@ -281,13 +282,15 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
           from_id:owner.id,from_type:owner.kind,to_id:reference.id,to_type:"reference"},
       }));
       if(operations.length)await request(token,"batch apply",{expect_workspace_revision:workspace_revision,operations});
-      onSaved("新增 "+operations.length+" 条关联 · 已有关联 "+(items.length-operations.length)+" 条");
+      const archived = items.filter(item => linked.get(item.id)?.archived_at).length;
+      const existing = items.length - operations.length - archived;
+      onSaved(`新增 ${operations.length} 条关联 · 已有关联 ${existing} 条` + (archived ? ` · 已归档关联 ${archived} 条` : ""));
     } catch(error){setFailure(errorText(error));}
     finally{submitting.current=false;setBusy(false);}
   }
 
   return <Modal title="关联文献到科研对象" onClose={()=>{if(!busy)onClose();}}>
-    <p className="muted">已选 {items.length} 篇文献</p>
+    <p className="muted">{items.length===1&&items[0] ? label(items[0]) : `已选 ${items.length} 篇文献`}</p>
     <label>查找对象<input type="search" value={search} disabled={busy} placeholder="输入名称或上级路径" onChange={event=>{
       setSearch(event.target.value);setOwnerPage(0);
     }} autoFocus/></label>

@@ -19,6 +19,7 @@ import { ExportDialog } from "./WorkspaceTools";
 import type { MaterialKind } from "./MaterialPicker";
 import { treeLocationChoices, treePathLabels } from "./treePaths";
 import { SimilarTopicNotice, useSimilarTopics } from "./TopicSimilarity";
+import { LinkReferences } from "./ReferenceCatalogue";
 
 const Editor = lazy(() => import("./Editor").then(module => ({ default: module.Editor })));
 const MaterialPicker = lazy(() => import("./MaterialPicker").then(module => ({default:module.MaterialPicker})));
@@ -255,6 +256,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
       {tab === "resources" && <Links token={token} owner={item} types={["reference", "resource"]} epoch={epoch}
         guard={guard} includeArchived={archived} initialSummary={referenceScope==="summary"}
         initialMaterialType={referenceScope?"reference":""}
+        referenceTargets={tree}
         onOpenOwner={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
       {tab === "attachments" && <Links token={token} owner={item} types={["attachment"]} epoch={epoch}
         guard={guard} includeArchived={archived} onOpenOwner={onSelect} onVisit={onVisit} onChanged={onChanged} onError={onError} />}
@@ -675,8 +677,8 @@ function attachmentName({link,to}:LinkRow) {
   return field(link,"display_name_override") || label(to);
 }
 
-function ReferenceGroup({group,ownerId,onOpen,onOpenOwner}:{
-  group:LinkRow[];ownerId:string;onOpen:(row:LinkRow)=>void;onOpenOwner?:(owner:Item)=>void;
+function ReferenceGroup({group,ownerId,onOpen,onOpenOwner,onReuse}:{
+  group:LinkRow[];ownerId:string;onOpen:(row:LinkRow)=>void;onOpenOwner?:(owner:Item)=>void;onReuse?:(item:Item)=>void;
 }) {
   const [open,setOpen]=useState(false);
   const [page,setPage]=useState(0);
@@ -687,6 +689,9 @@ function ReferenceGroup({group,ownerId,onOpen,onOpenOwner}:{
   return <details className="reference-group" onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>{label(reference)}<small className="muted">{group.length} 处关联</small></summary>
     {open&&<>
+      {onReuse && !reference.archived_at && <div className="reference-group-actions">
+        <Button icon={Link2} onClick={()=>onReuse(reference)}>关联到其他对象</Button>
+      </div>}
       {group.slice(index*25,(index+1)*25).map(row=>{
         const linkedOwner=row.owner;
         const path=row.owner_path?.join(" / ") || (linkedOwner ? label(linkedOwner) : "");
@@ -703,9 +708,10 @@ function ReferenceGroup({group,ownerId,onOpen,onOpenOwner}:{
   </details>;
 }
 
-export function Links({ token, owner, types, epoch, guard, includeArchived=false, initialSummary=false, initialMaterialType="", onOpenOwner, onVisit, onChanged, onError }: {
+export function Links({ token, owner, types, epoch, guard, includeArchived=false, initialSummary=false, initialMaterialType="", referenceTargets, onOpenOwner, onVisit, onChanged, onError }: {
   token: string; owner: Item; types: MaterialKind[]; epoch: number;
   guard: NavigationGuard; includeArchived?:boolean; initialSummary?:boolean; initialMaterialType?:string;
+  referenceTargets?: TreeEntry[];
   onOpenOwner?:(item:Item,revealArchived?:boolean)=>void;
   onVisit?:(item:Item)=>void; onChanged: () => void; onError: (error: unknown) => void;
 }) {
@@ -718,6 +724,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState("");
   const [activeItem,setActiveItem]=useState<LinkRow|null>(null);
+  const [reuseReference,setReuseReference]=useState<Item|null>(null);
   const [resourceForm,setResourceForm]=useState(false);
   const [folderData, setFolderData] = useState<{key:string;items:Item[]}|null>(null);
   const [folderError,setFolderError]=useState<{key:string;message:string}|null>(null);
@@ -864,12 +871,16 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const materialGroups=new Map<string,LinkRow[]>();
   for(const row of visibleRows??[]){
     if(summary&&row.to.kind==="reference"){
-      const group=referenceGroups.get(row.to.id)??[];
-      group.push(row);referenceGroups.set(row.to.id,group);
+      if (!referenceGroups.has(row.to.id)) referenceGroups.set(row.to.id,[]);
     }else{
       const key=attachments?"":row.to.kind==="reference"?"参考文献":resourceType(row.to);
       const group=materialGroups.get(key)??[];
       group.push(row);materialGroups.set(key,group);
+    }
+  }
+  if (referenceGroups.size) {
+    for (const row of rows ?? []) {
+      if (row.to.kind === "reference") referenceGroups.get(row.to.id)?.push(row);
     }
   }
   type MaterialResult = {kind:"folder";folder:Item}|{kind:"reference";id:string;group:LinkRow[]}
@@ -965,7 +976,10 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     {shownReferences.length>0&&<section className="material-group">
       <h3>参考文献</h3>
       <div className="record-list">{shownReferences.map(({id,group})=><ReferenceGroup key={id} group={group} ownerId={owner.id}
-        onOpen={openRow} onOpenOwner={onOpenOwner ? linkedOwner=>onOpenOwner(linkedOwner,includeArchived) : undefined}/>)}</div>
+        onOpen={openRow} onOpenOwner={onOpenOwner ? linkedOwner=>onOpenOwner(linkedOwner,includeArchived) : undefined}
+        onReuse={referenceTargets ? reference => void guard.check().then(ready => {
+          if (ready) setReuseReference(reference);
+        }).catch(onError) : undefined}/>)}</div>
     </section>}
     {[...shownMaterials].map(([key,group])=><section key={key} className={key?"material-group":undefined}>
       {key&&<h3>{key}</h3>}
@@ -1005,6 +1019,8 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
     {activeItem?.to.kind==="reference"&&<ReferenceView token={token} item={activeItem.to} link={activeItem.link}
       ownerPath={activeItem.owner_path} guard={guard} onClose={()=>setActiveItem(null)} onChanged={onChanged}/>}
+    {reuseReference && referenceTargets && <LinkReferences token={token} tree={referenceTargets} items={[reuseReference]}
+      onClose={()=>setReuseReference(null)} onSaved={message=>{setReuseReference(null);setNotice(message);onChanged();}}/>}
     {activeItem?.to.kind==="resource"&&<ResourceForm token={token} item={activeItem.to} link={activeItem.link}
       ownerPath={activeItem.owner_path??[label(owner)]} guard={guard} onClose={()=>setActiveItem(null)} onChanged={onChanged}>
       <Links token={token} owner={activeItem.to} types={["attachment"]} epoch={epoch}
