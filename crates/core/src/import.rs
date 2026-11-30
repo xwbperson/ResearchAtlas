@@ -256,7 +256,7 @@ impl Workspace {
             begin_operation(&tx, operation, "preview")?;
             let (report, _) = execute_import(self, &tx, &mut files, operation, &graph, &request, intent, manifest.workspace_id,
                 review.map(|(key,_)|key), observer).map_err(|mut error| {
-                    if matches!(error.code, "REFERENCE_REVIEW_REQUIRED" | "IMPORT_MAPPING_CONFLICT") && error.details.is_object() {
+                    if matches!(error.code, "REFERENCE_REVIEW_REQUIRED" | "REFERENCE_METADATA_REQUIRED" | "IMPORT_MAPPING_CONFLICT") && error.details.is_object() {
                         error.details["workspace_revision"] = json!(revision);
                         error.details["package_fingerprint"] = json!(package.fingerprint);
                     }

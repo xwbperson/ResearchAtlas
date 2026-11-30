@@ -1723,12 +1723,34 @@ fn paper_pdfs_require_identifying_metadata_and_verify_declared_sha256() {
         pdf,
         None,
     );
-    assert_eq!(
+    let mut skip = request(&source, direction);
+    let missing = workspace.preview_import(skip.clone()).unwrap_err();
+    assert_eq!(missing.code, "REFERENCE_METADATA_REQUIRED");
+    assert_eq!(missing.details["record_key"], "paper");
+    let revision = missing.details["workspace_revision"].as_i64().unwrap();
+    skip.expected_package_fingerprint = Some(
+        missing.details["package_fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
+    skip.reviewed_reference_revision = Some(revision);
+    skip.reference_choices
+        .insert("paper".into(), ReferenceChoice::Skip);
+    assert_eq!(workspace.info().unwrap().topic_count, 0);
+    apply(&workspace, skip);
+    let after_skip = workspace.info().unwrap();
+    assert_eq!(after_skip.topic_count, 1);
+    assert_eq!(after_skip.reference_count, 0);
+    assert!(
         workspace
-            .preview_import(request(&source, direction))
-            .unwrap_err()
-            .code,
-        "REFERENCE_METADATA_REQUIRED"
+            .list_records(RecordQuery {
+                kind: Some(Kind::Attachment),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .is_empty()
     );
     paper_zip(
         &source,
@@ -1745,7 +1767,7 @@ fn paper_pdfs_require_identifying_metadata_and_verify_declared_sha256() {
             .code,
         "ASSET_HASH_MISMATCH"
     );
-    assert_eq!(workspace.info().unwrap().topic_count, 0);
+    assert_eq!(workspace.info().unwrap(), after_skip);
 }
 
 #[test]
