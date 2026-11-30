@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
 import { beginExchangeJob, cancelExchangeJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endExchangeJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
@@ -9,8 +9,9 @@ import { ReferenceImportReview, type ArchivedReferenceRecord, type ReferenceChoi
 import { isUnclassifiedRoot, UNCLASSIFIED_PARENT } from "./TreeOperations";
 import { LocationPicker } from "./LocationPicker";
 import { treeLocationChoices, treePathLabels } from "./treePaths";
+import { clearPendingImport, ImportRecoveryContext, readPendingImport, savePendingImport, type PendingImport } from "./importRecovery";
 
-type Source = { ticket: string; name: string };
+type Source = { ticket: string; name: string; directory: boolean };
 type WireRoot = { local: string } | { id: string };
 type PackageRecord = { key: string; id: string | null; kind: string; title: string | null; role: string | null; operation: string;
   parent?: WireRoot | null;
@@ -107,6 +108,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   onClose: () => void; onChanged: () => void;
   onOpen?: (item:Item, revealArchived?:boolean)=>void;
 }) {
+  const recoveryKey = useContext(ImportRecoveryContext);
   const [source, setSource] = useState<Source | null>(null);
   const [details, setDetails] = useState<PackageDetails | null>(null);
   const [chosenParent, setParent] = useState<string|null>(null);
@@ -118,7 +120,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [adoptTemplate, setAdoptTemplate] = useState(false);
   const [adoptEvaluation, setAdoptEvaluation] = useState(false);
   const [ready, setReady] = useState<PreparedImport | null>(null);
-  const [unconfirmed, setUnconfirmed] = useState<PreparedImport | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(() => readPendingImport(recoveryKey));
   const [summary, setSummary] = useState<ImportResult | null>(null);
   const [reviewing,setReviewing]=useState<string|null>(null);
   const [undo,setUndo]=useState(false);
@@ -133,6 +135,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [cancelNote, setCancelNote] = useState("");
   const activeJob = useRef<string | null>(null);
   const submitting = useRef(false);
+  const retrySource = useRef<{operation: string; source: Source}|null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<string | null>(null);
   const [missingMapped, setMissingMapped] = useState<{key:string;kind:string;referenceSkip:boolean}|null>(null);
@@ -293,7 +296,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     setBusy("正在读取数据包");
     setFailure(""); setNotice("");setArchivedReferenceLink(null);setReferenceMetadataKey(null);
     try {
-      const selected = directory === undefined ? source : await chooseImport(token, directory);
+      const selected = directory === undefined ? source : await pickSource(directory);
       if (!selected) return;
       setSource(selected); setDetails(null); setReady(null); setSummary(null);
       setUndone(false);setReviewing(null);
@@ -337,40 +340,118 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     }
   }
 
+  async function pickSource(directory: boolean): Promise<Source|null> {
+    const selected = await chooseImport(token, directory);
+    return selected ? {...selected, directory} : null;
+  }
+
   function showResult(result: ImportResult) {
+    clearPendingImport(recoveryKey, result.operation_id);
+    retrySource.current = null;
     setSummary(result);
     setUnconfirmed(null);
     setReady(null);
     onChanged();
   }
 
+  function readResult(operation: string) {
+    return request<ImportResult|null>(token, "import status", {operation_id:operation});
+  }
+
+  async function applyPending(pending: PendingImport, selection: Source, job: string, recovering: boolean) {
+    let result: ImportResult;
+    try {
+      result = await importRequest<ImportResult>(token, "import apply", {
+        ...pending.options, ticket: selection.ticket, plan: pending.plan, operation_id: pending.operation,
+      }, job);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "IMPORT_CANCELLED") {
+        if (!recovering) clearPendingImport(recoveryKey, pending.operation);
+        throw error;
+      }
+      const committed = await readResult(pending.operation).catch(()=>undefined);
+      if (committed) { showResult(committed); return; }
+      if (committed === undefined || !code) {
+        setUnconfirmed(pending);
+        setReady(null);
+        const saved = readPendingImport(recoveryKey, pending.operation) !== null;
+        setFailure(`暂时无法确认本次导入是否已提交。${errorText(error)}${saved ? "" : " 批次信息暂时只能保留在当前窗口。"}`);
+        return;
+      }
+      if (!recovering || code === "PLAN_STALE") {
+        clearPendingImport(recoveryKey, pending.operation);
+        setUnconfirmed(null);
+      }
+      if (code === "SOURCE_CHANGED" || code === "INPUT_SELECTION_REQUIRED") retrySource.current = null;
+      throw error;
+    }
+    showResult(result);
+  }
+
+  async function resumeImport(retry: boolean) {
+    if (!unconfirmed || submitting.current || busy) return;
+    const pending = unconfirmed;
+    submitting.current = true;
+    setBusy("正在核对原批次");setFailure("");setNotice("");
+    try {
+      const committed = await readResult(pending.operation);
+      if (committed) { showResult(committed); return; }
+      if (!retry) {
+        clearPendingImport(recoveryKey, pending.operation);
+        retrySource.current = null;
+        setUnconfirmed(null);setReady(null);setSource(null);setDetails(null);
+        setNotice("已结束跟踪此批次。");
+        return;
+      }
+      const remembered = retrySource.current?.operation === pending.operation ? retrySource.current.source : null;
+      const selected = remembered ?? await pickSource(pending.directory);
+      if (!selected) return;
+      setBusy("正在重试原批次");
+      await withImportJob(async job => {
+        if (!remembered) {
+          const loaded = await importRequest<PackageDetails>(token, "import inspect", {
+            ticket:selected.ticket, limits:pending.options.limits,
+          }, job);
+          if (loaded.fingerprint !== pending.options.expected_package_fingerprint) {
+            setFailure("所选数据包的内容与原批次不一致，请选择原包。");
+            return;
+          }
+          setDetails(loaded);
+          retrySource.current = {operation:pending.operation, source:selected};
+        }
+        await applyPending(pending, selected, job, true);
+      });
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "IMPORT_CANCELLED") setNotice("已取消重试，仍可核对原批次。");
+      else if (code === "SOURCE_CHANGED") setFailure("原数据包已变化。请重新选择与原批次一致的数据包。");
+      else if (code === "PLAN_STALE") {
+        setSource(null);setDetails(null);
+        setFailure("工作区已变化，原计划已失效。请重新选择数据包并核对导入范围。");
+      } else setFailure(errorText(error));
+    } finally {
+      setBusy("");
+      submitting.current = false;
+    }
+  }
+
   async function runImport(write: boolean) {
-    if (!source || !details || busy || submitting.current || (!unconfirmed && unclassifiedBlocked) || (unconfirmed && !write)) return;
-    if (!unconfirmed && write && renamesNeedReview && !returning) {
+    if (!source || !details || busy || submitting.current || unclassifiedBlocked || unconfirmed) return;
+    if (write && renamesNeedReview && !returning) {
       setFailure("请先重新查看差异，确认已填写的另建名称。"); return;
     }
-    if (!unconfirmed && Object.keys(referenceChoices).length && referenceRevision === null) {
+    if (Object.keys(referenceChoices).length && referenceRevision === null) {
       clearReferenceReview();
       setFailure("文献核对依据已失效，请重新导入并核对候选。"); return;
     }
-    if (!unconfirmed && hasMergedFields && snapshotRevision === null) {
+    if (hasMergedFields && snapshotRevision === null) {
       clearSnapshotReview(); setFailure("差异核对依据已失效，请重新查看差异。"); return;
     }
     submitting.current = true;
-    setBusy(unconfirmed ? "正在核对原批次" : write ? "正在校验并导入" : "正在核对数据差异");
+    setBusy(write ? "正在校验并导入" : "正在核对数据差异");
     setFailure(""); setNotice("");setArchivedReferenceLink(null);setReferenceMetadataKey(null);setBlockedRecord(null);
     try {
-      if (unconfirmed) {
-        let committed: ImportResult | null;
-        try {
-          committed = await request<ImportResult|null>(token, "import status", {operation_id:unconfirmed.operation});
-        } catch (error) {
-          setFailure(`暂时无法核对导入结果。${errorText(error)}`);
-          return;
-        }
-        if (committed) { showResult(committed); return; }
-        setBusy("正在重试原批次");
-      }
       await withImportJob(async job => {
         const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
         if (mountUnclassified) for (const root of externalRoots) delete links[root];
@@ -400,46 +481,35 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
           allow_personal_updates: returning ? [] : personal,
           limits,
         };
-        const pending = unconfirmed ?? ((write && ready) || {
+        const prepared = (write && ready) || {
           plan: await importRequest<Preview>(token, "import preview", options, job),
           options,
           operation: crypto.randomUUID(),
-        });
+        };
         setMissing(null);
         setMissingMapped(null);
         setTemplateConflict(null); setPersonalConflict(null);
         setReferenceConflicts([]);setArchivedReferenceLink(null);
         if (!write) {
-          if (!Number.isSafeInteger(pending.plan.workspace_revision)) {
+          if (!Number.isSafeInteger(prepared.plan.workspace_revision)) {
             throw new Error("无法确认工作区修订，请重新查看差异。");
           }
-          setReady(pending);
+          setReady(prepared);
           setRenamesNeedReview(false);
-          setSnapshotRevision(pending.plan.workspace_revision);
-          setDecisions(pending.plan.report.records.filter(record => record.selectable_fields.length > 0 ||
+          setSnapshotRevision(prepared.plan.workspace_revision);
+          setDecisions(prepared.plan.report.records.filter(record => record.selectable_fields.length > 0 ||
             (details.only_create && (record.action === "reuse" || Boolean(rename[record.record_key]?.trim())))));
           return;
         }
-        let result: ImportResult;
-        try {
-          result = await importRequest<ImportResult>(token, "import apply", {
-            ...pending.options, plan: pending.plan.plan, operation_id: pending.operation,
-          }, job);
-        } catch (error) {
-          const code = errorCode(error);
-          if (code === "IMPORT_CANCELLED" && !unconfirmed) throw error;
-          const committed = await request<ImportResult|null>(token, "import status", {operation_id:pending.operation})
-            .catch(()=>undefined);
-          if (committed === undefined || (!committed && !code)) {
-            setUnconfirmed(pending);
-            setReady(null);
-            setFailure(`暂时无法确认本次导入是否已提交。${errorText(error)}`);
-            return;
-          }
-          if (!committed) { setUnconfirmed(null); throw error; }
-          result = committed;
-        }
-        showResult(result);
+        const unresolved = readPendingImport(recoveryKey);
+        if (unresolved) { setUnconfirmed(unresolved);setReady(null);return; }
+        const retryOptions = {...prepared.options};
+        delete retryOptions.ticket;
+        const pending = {operation:prepared.operation, plan:prepared.plan.plan, options:retryOptions,
+          name:source.name, directory:source.directory};
+        savePendingImport(recoveryKey, pending);
+        retrySource.current = {operation:pending.operation, source};
+        await applyPending(pending, source, job, false);
       });
     } catch (error) {
       if (errorCode(error) === "IMPORT_CANCELLED") setNotice("本次操作已取消，没有提交变更。");
@@ -612,8 +682,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
 
   const shown = summary?.data.report ?? ready?.plan.report;
   const allowedParent = !topicTarget && parentRole !== null && !returning;
-  const optionsLocked = !!busy || !!unconfirmed;
+  const optionsLocked = !!busy;
   return <Modal title={promptsOnly ? "导入提示词模板" : topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
+    {unconfirmed ? <p className="quiet-note">待核对导入批次 {unconfirmed.operation} · {unconfirmed.name}。有回执时直接显示结果；需要重试时请使用原数据包。</p> : <>
     {promptsOnly ? <p className="quiet-note">支持提示词库导出的模板包。遇到相同模板 ID 时保留本地版本。</p>
       : topicTarget ? <p className="quiet-note path-hint">目标方向 · {paths.get(topicTarget.id) ?? label(topicTarget)}</p>
       : unclassifiedContext && !details ? <p className="quiet-note">默认位置 · 未分类</p>
@@ -628,7 +699,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     {!summary && <PackageLimitFields limits={limits} disabled={optionsLocked} onChange={value => {
       setLimits(value); setDetails(null); setReady(null);
     }}/>}
-    {details && <div className="import-details">
+    </>}
+    {!unconfirmed && details && <div className="import-details">
       <h3>{details.manifest.title}</h3>
       <p className="muted">{details.records.length.toLocaleString()} 条记录 · {(details.total_bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB</p>
       {!summary && <fieldset disabled={optionsLocked} className="import-options">
@@ -856,7 +928,6 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       </fieldset>}
     </div>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
-    {unconfirmed && <p className="quiet-note">导入批次 {unconfirmed.operation}。核对时会先读取原批次结果，再按原计划重试。</p>}
     {notice && <p role="status" className="quiet-note">{notice}</p>}
     {busy && <div role="status" className="quiet-note exchange-progress">
       <p>{progressText || busy}</p>
@@ -877,12 +948,16 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
         {cancelRequested ? "正在取消" : busy === "正在读取数据包" ? "取消读取" : busy === "正在核对数据差异" ? "取消核对" : "取消导入"}
       </Button>}
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
+      {unconfirmed && <>
+        <Button onClick={()=>void resumeImport(false)} disabled={!!busy}>结束跟踪</Button>
+        <Button icon={Check} variant="primary" onClick={()=>void resumeImport(true)} disabled={!!busy}>核对并重试</Button>
+      </>}
       {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>撤销导入</Button>}
       {details && !summary && !unconfirmed && !returning && !topicTarget && <Button onClick={() => void runImport(false)}
         disabled={!!busy || unclassifiedBlocked || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>查看差异</Button>}
-      {details && !summary && <Button icon={Check} variant="primary" onClick={() => void runImport(true)}
-        disabled={!!busy || (!unconfirmed && (unclassifiedBlocked || (!returning && renamesNeedReview) || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])))}>
-        {unconfirmed ? "核对并重试" : returning ? "回写结果" : "导入"}
+      {details && !summary && !unconfirmed && <Button icon={Check} variant="primary" onClick={() => void runImport(true)}
+        disabled={!!busy || unclassifiedBlocked || (!returning && renamesNeedReview) || referenceConflicts.some(conflict=>!referenceChoices[conflict.record_key])}>
+        {returning ? "回写结果" : "导入"}
       </Button>}
     </div>
     {reviewing&&ready&&<ImportReviewDialog token={token} keyToReview={reviewing} options={ready.options} plan={ready.plan.plan}

@@ -8,6 +8,7 @@ import type { CreateKind } from "./Library";
 import { Home, Welcome } from "./Home";
 import { visibleResearchTree } from "./treePaths";
 import { EDITOR_STATUS, NavigationGuard } from "./NavigationGuard";
+import { ImportRecoveryContext, importRecoveryKey } from "./importRecovery";
 
 const Library = lazy(() => import("./Library").then(module => ({default:module.Library})));
 const CreateForm = lazy(() => import("./Library").then(module => ({default:module.CreateForm})));
@@ -346,7 +347,8 @@ export function App() {
   }
 
   const selectedItem = tree.find(({record}) => record.id === selected)?.record;
-  return <div className="app-shell">
+  return <ImportRecoveryContext.Provider value={workspace ? importRecoveryKey(workspace.info.workspace_id, workspace.path) : null}>
+  <div className="app-shell">
     <header className="topbar">
       <div className="product">
         <span className="product-icon"><Compass size={21} strokeWidth={1.75}/></span>
@@ -454,7 +456,7 @@ export function App() {
           guard={guard} onVisit={rememberVisit} onChanged={changed} onError={report}/>
       </ResourceForm>
     </DeferredDialog>}
-  </div>;
+  </div></ImportRecoveryContext.Provider>;
 }
 
 function DeferredDialog({onClose,children}: {onClose:()=>void;children:ReactNode}) {

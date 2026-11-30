@@ -238,8 +238,11 @@ impl Workspace {
             let intent = import_intent(&package, &request, manifest.workspace_id)?;
             let revision = revision(db)?;
             verify_reviewed_revision(&request, revision)?;
-            let plan = plan_fingerprint(&package, &request, manifest.workspace_id, revision)?;
-            if review.is_some_and(|(_,expected)|expected!=plan) {
+            let plan = plan_fingerprint(&package, &request, manifest.workspace_id, revision, false)?;
+            if let Some((_, expected)) = review
+                && expected != plan
+                && expected != plan_fingerprint(&package, &request, manifest.workspace_id, revision, true)?
+            {
                 return Err(Error::new("PLAN_STALE","导入依据已变化，请重新预览"));
             }
             let graph = Graph::new(&package)?;
@@ -329,7 +332,11 @@ impl Workspace {
             let intent = import_intent(&package, &request, identity)?;
             let current_revision = revision(db)?;
             verify_reviewed_revision(&request, current_revision)?;
-            if plan_fingerprint(&package, &request, identity, current_revision)? != confirmed_plan {
+            if plan_fingerprint(&package, &request, identity, current_revision, false)?
+                != confirmed_plan
+                && plan_fingerprint(&package, &request, identity, current_revision, true)?
+                    != confirmed_plan
+            {
                 return Err(Error::new(
                     "PLAN_STALE",
                     "工作区、数据包或导入选项已变化，请重新预览",
@@ -402,12 +409,21 @@ fn plan_fingerprint(
     request: &ImportRequest,
     workspace_id: Uuid,
     revision: i64,
+    legacy_with_path: bool,
 ) -> Result<String> {
+    let mut options = serde_json::to_value(request)?;
+    if !legacy_with_path {
+        // The loaded contents identify the source even if the file has moved.
+        options
+            .as_object_mut()
+            .expect("serialized import request")
+            .remove("path");
+    }
     Ok(digest(&serde_json::to_vec(&json!([
         workspace_id,
         revision,
         package.fingerprint,
-        request
+        options
     ]))?))
 }
 

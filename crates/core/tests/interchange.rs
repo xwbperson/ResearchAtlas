@@ -1561,6 +1561,46 @@ fn invalid_packages_and_outdated_plans_leave_the_workspace_unchanged() {
 }
 
 #[test]
+fn resumes_an_import_with_the_same_package_in_a_different_location() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(tmp.path().join("目标"), "调研").unwrap();
+    let original = tmp.path().join("原始位置");
+    let example = fixture("最小方向包示例");
+    for entry in walkdir::WalkDir::new(&example) {
+        let entry = entry.unwrap();
+        let path = original.join(entry.path().strip_prefix(&example).unwrap());
+        if entry.file_type().is_dir() {
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            std::fs::copy(entry.path(), &path).unwrap();
+        }
+    }
+    let request = ImportRequest {
+        path: original.clone(),
+        ..Default::default()
+    };
+    let preview = workspace.preview_import(request.clone()).unwrap();
+    let plan = preview["plan"].as_str().unwrap().to_owned();
+    let operation = Uuid::new_v4();
+    assert!(workspace.operation_status(operation).unwrap().is_none());
+
+    let moved = tmp.path().join("新位置");
+    std::fs::rename(original, &moved).unwrap();
+    let result = workspace
+        .apply_import(
+            operation,
+            ImportRequest {
+                path: moved,
+                ..request
+            },
+            plan,
+        )
+        .unwrap();
+    assert_eq!(workspace.info().unwrap().topic_count, 1);
+    assert_eq!(workspace.operation_status(operation).unwrap(), Some(result));
+}
+
+#[test]
 fn imports_the_supplied_direction_example_under_a_chosen_parent_and_replays_it() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("样例导入");
