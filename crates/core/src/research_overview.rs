@@ -6,7 +6,7 @@ use crate::{Error, Kind, Record, Result, Workspace};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 impl Workspace {
@@ -43,32 +43,41 @@ impl Workspace {
             let mut child_reference_counts = BTreeMap::new();
             let mut reference_total = references;
             if matches!(owner.role(), "direction" | "topic") {
-                let root_id = id.to_string();
-                let mut scoped_references = HashSet::new();
-                let mut reference_counts = db.prepare(&format!(
-                    "{MATERIAL_OWNERS}
-                     SELECT DISTINCT owners.research_id, reference.id
-                     FROM owners
-                     JOIN records link ON link.scope_id=owners.id AND link.kind='relation'
-                     JOIN records reference ON reference.id=json_extract(link.fields,'$.to_id')
-                     WHERE link.deleted_at IS NULL AND json_extract(link.fields,'$.relation_type')='reference_link'
-                       AND reference.kind='reference' AND reference.deleted_at IS NULL
-                       AND (?2 OR (link.archived_at IS NULL AND reference.archived_at IS NULL))
-                    "
+                let mut reference_counts = db.prepare_cached(&format!(
+                    "{MATERIAL_OWNERS}, scoped_references(research_id, reference_id) AS MATERIALIZED (
+                         SELECT DISTINCT owners.research_id, reference.id
+                         FROM owners
+                         JOIN records link ON link.scope_id=owners.id AND link.kind='relation'
+                         JOIN records reference ON reference.id=json_extract(link.fields,'$.to_id')
+                         WHERE link.deleted_at IS NULL AND json_extract(link.fields,'$.relation_type')='reference_link'
+                           AND reference.kind='reference' AND reference.deleted_at IS NULL
+                           AND (?2 OR (link.archived_at IS NULL AND reference.archived_at IS NULL))
+                     )
+                     SELECT NULL, count(DISTINCT reference_id) FROM scoped_references
+                     UNION ALL
+                     SELECT research_id, count(*) FROM scoped_references
+                         WHERE research_id<>?1 GROUP BY research_id"
                 ))?;
-                for result in reference_counts.query_map(params![root_id, archived, false], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                for result in reference_counts.query_map(params![id.to_string(), archived, false], |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?))
                 })? {
-                    let (owner_id, reference_id) = result?;
-                    if owner_id != root_id {
-                        *child_reference_counts.entry(owner_id).or_insert(0) += 1;
+                    let (owner_id, count) = result?;
+                    if let Some(owner_id) = owner_id {
+                        child_reference_counts.insert(owner_id, count);
+                    } else {
+                        reference_total = count;
                     }
-                    scoped_references.insert(reference_id);
                 }
-                reference_total = scoped_references.len() as i64;
             }
             if owner.role()=="direction" {
-                for child in active_children(db,Kind::Topic,id)?.into_iter().filter(|child|archived||child.archived_at.is_none()) {
+                let mut scored_topics = db.prepare_cached(
+                    "SELECT id FROM records WHERE kind='topic' AND scope_id=?1 AND deleted_at IS NULL
+                     AND (?2 OR archived_at IS NULL) AND json_extract(fields,'$.current_evaluation_id') IS NOT NULL
+                     ORDER BY id",
+                )?;
+                let ids = scored_topics.query_map(params![id.to_string(), archived], |row| row.get::<_, String>(0))?;
+                for child in ids {
+                    let child = require_record(db, crate::diagnostics::parse_id(&child?)?)?;
                     if let Some(mut score)=score(db,&child)? {
                         score["id"]=json!(child.id);
                         child_scores.push(score);
