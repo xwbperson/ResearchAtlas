@@ -139,6 +139,16 @@ pub(crate) fn scan(
     db: &Connection,
     workspace_id: Uuid,
 ) -> Result<DoctorReport> {
+    scan_observed(workspace, db, workspace_id, |_, _, _| Ok(()))
+}
+
+pub(crate) fn scan_observed(
+    workspace: &Workspace,
+    db: &Connection,
+    workspace_id: Uuid,
+    observe: impl Fn(&'static str, usize, usize) -> Result<()>,
+) -> Result<DoctorReport> {
+    observe("database", 0, 0)?;
     let missing = missing_workspace_tables(db)?;
     let active_journals = active_operations(workspace)?;
     let repairs = crate::repair::special_operations(workspace)?;
@@ -203,11 +213,16 @@ pub(crate) fn scan(
         issues.push(issue);
     }
     let bodies = body_files(db)?;
-    for file in bodies.iter().chain(&history_files(db)?) {
+    let history = history_files(db)?;
+    let assets = asset_hashes(db)?;
+    let files = bodies.len() + history.len() + assets.len();
+    for (index, file) in bodies.iter().chain(&history).enumerate() {
+        observe("scan_files", index, files)?;
         check_bound_file(workspace, file, &mut issues);
     }
     let mut pending_assets = 0;
-    for hash in asset_hashes(db)? {
+    for (index, hash) in assets.into_iter().enumerate() {
+        observe("scan_files", bodies.len() + history.len() + index, files)?;
         let asset = asset_by_hash(db, &hash)?
             .ok_or_else(|| Error::new("WORKSPACE_CORRUPT", "附件资产登记缺失"))?;
         match inspect_asset(workspace, asset.clone()) {
@@ -228,9 +243,12 @@ pub(crate) fn scan(
             _ => {}
         }
     }
+    observe("scan_files", files, files)?;
+    observe("scan_records", 0, 0)?;
     let records = records_for_doctor(db)?;
     let mut cache = HashSet::new();
-    for record in records.values() {
+    for (index, record) in records.values().enumerate() {
+        observe("scan_records", index, records.len())?;
         if let Err(error) = check_record(db, record, &records, &mut cache) {
             let mut issue = Diagnostic::new(error.code, error.message);
             issue.record_id = Some(record.id);
@@ -240,6 +258,7 @@ pub(crate) fn scan(
     }
     let mut task_ids = db.prepare("SELECT task_id FROM research_tasks ORDER BY task_id")?;
     for task in task_ids.query_map([], |row| row.get::<_, String>(0))? {
+        observe("scan_records", records.len(), records.len())?;
         let id = parse_id(&task?)?;
         if let Err(error) = crate::task::inspect_task(db, id, workspace_id) {
             let mut issue = Diagnostic::new(error.code, error.message);
@@ -247,6 +266,7 @@ pub(crate) fn scan(
             issues.push(issue);
         }
     }
+    observe("scan_records", records.len(), records.len())?;
     Ok(DoctorReport {
         healthy: issues.is_empty(),
         workspace_id,

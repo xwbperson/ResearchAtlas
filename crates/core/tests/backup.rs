@@ -1,8 +1,56 @@
-use research_core::{Draft, Kind, RecordQuery, RepairOptions, TaskOptions, Workspace};
+use research_core::{
+    BackupProgress, Draft, Error, Kind, RecordQuery, RepairOptions, TaskOptions, Workspace,
+};
 use serde_json::json;
 use std::{fs, path::Path};
 use uuid::Uuid;
 mod common;
+
+#[test]
+fn backup_and_restore_cancellation_leave_destinations_reusable() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("源工作区"), "调研工作区").unwrap();
+    let backup = temporary.path().join("完整备份.zip");
+    let inspect_stage = |stage, code| {
+        move |event: BackupProgress| {
+            if event.stage == stage && (event.processed > 0 || stage == "publishing") {
+                return Err(Error::new(code, "test observer cancelled operation"));
+            }
+            Ok(())
+        }
+    };
+    let cancel_backup = inspect_stage("writing", "BACKUP_CANCELLED");
+    let error = source
+        .backup_observed(&backup, Some(&cancel_backup))
+        .unwrap_err();
+    assert_eq!(error.code, "BACKUP_CANCELLED");
+    assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 1);
+    source.backup(&backup).unwrap();
+    let before = fs::read(&backup).unwrap();
+    let preview = Workspace::inspect_backup(&backup).unwrap();
+    let target = temporary.path().join("原有空目录");
+    fs::create_dir(&target).unwrap();
+
+    for stage in ["unpacking", "checking_files", "publishing"] {
+        let cancel_restore = inspect_stage(stage, "RESTORE_CANCELLED");
+        let error = Workspace::restore_backup_observed(
+            &backup,
+            &target,
+            Some(&preview.plan),
+            Some(&cancel_restore),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "RESTORE_CANCELLED");
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 3);
+        assert_eq!(fs::read(&backup).unwrap(), before);
+    }
+    let restored =
+        Workspace::restore_reviewed_backup(&backup, &target, Some(&preview.plan)).unwrap();
+    assert_eq!(restored.info().unwrap().workspace_id, preview.workspace_id);
+    assert!(restored.doctor().unwrap().healthy);
+}
 
 #[test]
 fn backup_restores_workspace_identity_body_history_and_persistent_tasks() {

@@ -151,13 +151,13 @@ export interface ExportProgressEvent {
   stage:"reading"|"selecting"|"gathering"|"history"|"rendering"|"writing"|"finalizing"|"publishing";
   processed:number; total:number; cancellable:boolean;
 }
-export function beginExchangeJob(token:string, job:string, kind:"import"|"export") {
+export function beginExchangeJob(token:string|null, job:string, kind:"import"|"export"|"backup"|"restore") {
   return invoke<void>("begin_exchange_job", {token, job, kind});
 }
-export function cancelExchangeJob(token:string, job:string) {
+export function cancelExchangeJob(token:string|null, job:string) {
   return invoke<boolean>("cancel_exchange_job", {token, job});
 }
-export function endExchangeJob(token:string, job:string) {
+export function endExchangeJob(token:string|null, job:string) {
   return invoke<void>("end_exchange_job", {token, job});
 }
 export function importRequest<T>(token: string, command: "import inspect" | "import preview" | "import apply", payload: Record<string, unknown>, progressId: string) {
@@ -207,8 +207,8 @@ export function exportResearch(token: string, format: ExportFormat, scope: Recor
   return invoke<{path: string; index_path?: string; report_files?: number; attachment_directory?: string | null; attachment_files?: number} | null>(
     "export_research", { token, format, scope, limits, directoryName, plan:plan??null, progressId:progressId??null });
 }
-export function backupWorkspace(token: string) {
-  return invoke<{path: string; draft_files: number} | null>("back_up_workspace", { token });
+export function backupWorkspace(token: string, progressId?:string) {
+  return invoke<{path: string; draft_files: number} | null>("back_up_workspace", { token, progressId });
 }
 export interface RestoreSource {
   ticket:string;path:string;
@@ -216,14 +216,14 @@ export interface RestoreSource {
     created_at:string;files:number;bytes:number;body_files:number;asset_files:number;history_files:number;draft_files:number};
 }
 export interface RestoreDestination {path:string;existing_empty:boolean}
-export function inspectRestoreBackup() {
-  return invoke<RestoreSource|null>("inspect_restore_backup");
+export function inspectRestoreBackup(progressId?:string) {
+  return invoke<RestoreSource|null>("inspect_restore_backup", {progressId});
 }
 export function chooseRestoreDestination(ticket:string,name:string) {
   return invoke<RestoreDestination|null>("choose_restore_destination",{ticket,name});
 }
-export function restoreWorkspace(ticket:string) {
-  return invoke<ActiveWorkspace>("restore_workspace", {ticket});
+export function restoreWorkspace(ticket:string, progressId?:string) {
+  return invoke<ActiveWorkspace>("restore_workspace", {ticket,progressId});
 }
 export function cloneWorkspace(token: string, name: string) {
   return invoke<ActiveWorkspace | null>("clone_workspace", { token, name });

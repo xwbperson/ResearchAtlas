@@ -2,28 +2,34 @@ import { useState } from "react";
 import { ArchiveRestore, FileArchive, FolderOpen } from "lucide-react";
 import { chooseRestoreDestination, errorCode, errorText, inspectRestoreBackup, type RestoreDestination, type RestoreSource } from "./api";
 import { Button, Modal } from "./components";
+import { BackupProgress, useBackupProgress } from "./BackupProgress";
 
-export function RestoreWorkspace({onClose,onRestore}: {onClose:()=>void;onRestore:(ticket:string)=>Promise<void>}) {
+export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;onClose:()=>void;onRestore:(ticket:string,job:string)=>Promise<void>}) {
   const [source,setSource]=useState<RestoreSource|null>(null);
   const [destination,setDestination]=useState<RestoreDestination|null>(null);
   const [name,setName]=useState("");
   const [busy,setBusy]=useState("");
   const [failure,setFailure]=useState("");
+  const [notice,setNotice]=useState("");
+  const operation=useBackupProgress(token,"restore");
   const preview=source?.preview;
 
   async function chooseBackup(){
     if(busy)return;
-    setBusy("正在读取备份清单");setFailure("");
+    setBusy("请选择完整备份");setFailure("");setNotice("");
     try{
-      const selected=await inspectRestoreBackup();
+      const selected=await operation.run(inspectRestoreBackup);
       if(selected){setSource(selected);setDestination(null);}
-    }catch(error){setFailure(errorText(error));}
+    }catch(error){
+      if(errorCode(error)==="RESTORE_CANCELLED")setNotice("已取消检查备份。");
+      else setFailure(errorText(error));
+    }
     finally{setBusy("");}
   }
 
   async function chooseDestination(){
     if(!source||!name.trim()||busy)return;
-    setBusy("正在检查恢复位置");setFailure("");
+    setBusy("正在检查恢复位置");setFailure("");setNotice("");
     try{
       const selected=await chooseRestoreDestination(source.ticket,name.trim());
       if(selected)setDestination(selected);
@@ -33,10 +39,11 @@ export function RestoreWorkspace({onClose,onRestore}: {onClose:()=>void;onRestor
 
   async function restore(){
     if(!source||!destination||busy)return;
-    setBusy("正在校验备份文件和数据库并恢复");setFailure("");
-    try{await onRestore(source.ticket);}
+    setBusy("正在准备恢复");setFailure("");setNotice("");
+    try{await operation.run(job=>onRestore(source.ticket,job));}
     catch(error){
-      setFailure(errorText(error));
+      if(errorCode(error)==="RESTORE_CANCELLED")setNotice("恢复已取消，未发布工作区。");
+      else setFailure(errorText(error));
       if(["PLAN_STALE","INPUT_SELECTION_REQUIRED","SESSION_CHANGED"].includes(errorCode(error))){
         setSource(null);setDestination(null);
       }else if(errorCode(error)==="OUTPUT_EXISTS")setDestination(null);
@@ -69,7 +76,8 @@ export function RestoreWorkspace({onClose,onRestore}: {onClose:()=>void;onRestor
       <p>{destination.path}</p>
       <p className="muted">恢复时会复核文件散列和数据库，保留备份中的工作区 ID。</p>
     </div>}
-    {busy&&<p role="status" className="quiet-note">{busy}</p>}
+    {busy&&<BackupProgress operation={operation} fallback={busy}/>}
+    {notice&&<p role="status" className="quiet-note">{notice}</p>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={!!busy}>关闭</Button>
       {destination&&<Button icon={ArchiveRestore} variant="primary" onClick={()=>void restore()} disabled={!!busy}>恢复工作区</Button>}

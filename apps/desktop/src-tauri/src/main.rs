@@ -5,10 +5,10 @@ mod window_state;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use research_core::{
-    BackupPreview, BibliographyFormat, Error, ExportFormat, ExportHistory, ExportProgress,
-    ExportRequest, ExportScope, PackageLimits, RepairOptions, RepairPlan, RestoreDestination,
-    Result, TrashPurgePreview, Workspace, WorkspaceInfo, WorkspaceRecoveryInfo, dispatch,
-    dispatch_with_import_observer, preview_export_from_payload,
+    BackupPreview, BackupProgress, BibliographyFormat, Error, ExportFormat, ExportHistory,
+    ExportProgress, ExportRequest, ExportScope, PackageLimits, RepairOptions, RepairPlan,
+    RestoreDestination, Result, TrashPurgePreview, Workspace, WorkspaceInfo, WorkspaceRecoveryInfo,
+    dispatch, dispatch_with_import_observer, preview_export_from_payload,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,7 +31,7 @@ struct Session {
     recent_updates: Mutex<()>,
     active: Mutex<Option<(Uuid, Workspace)>>,
     imports: Mutex<BTreeMap<Uuid, (Uuid, PathBuf)>>,
-    exchange_jobs: Mutex<BTreeMap<Uuid, (Uuid, Arc<ExchangeJob>)>>,
+    exchange_jobs: Mutex<BTreeMap<Uuid, (Option<Uuid>, Arc<ExchangeJob>)>>,
     repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
     restore: Mutex<Option<RestoreGrant>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
@@ -47,6 +47,8 @@ const PUBLISHING: u8 = 2;
 enum ExchangeKind {
     Import,
     Export,
+    Backup,
+    Restore,
 }
 
 struct ExchangeJob {
@@ -68,6 +70,8 @@ impl ExchangeJob {
         match self.kind {
             ExchangeKind::Import => Error::new("IMPORT_JOB_ACTIVE", "导入操作仍在进行"),
             ExchangeKind::Export => Error::new("EXPORT_JOB_ACTIVE", "导出操作仍在进行"),
+            ExchangeKind::Backup => Error::new("BACKUP_JOB_ACTIVE", "备份操作仍在进行"),
+            ExchangeKind::Restore => Error::new("RESTORE_JOB_ACTIVE", "恢复操作仍在进行"),
         }
     }
 
@@ -98,6 +102,12 @@ impl ExchangeJob {
                     Error::new("IMPORT_CANCELLED", "导入已取消，未提交本次变更")
                 }
                 ExchangeKind::Export => Error::new("EXPORT_CANCELLED", "导出已取消，未发布文件"),
+                ExchangeKind::Backup => {
+                    Error::new("BACKUP_CANCELLED", "备份已取消，未发布备份文件")
+                }
+                ExchangeKind::Restore => {
+                    Error::new("RESTORE_CANCELLED", "恢复已取消，未发布工作区")
+                }
             }),
             _ => Err(self.busy_error()),
         }
@@ -215,11 +225,11 @@ impl Session {
 
     fn with_exchange_job<T>(
         &self,
-        token: Uuid,
+        token: Option<Uuid>,
         id: Uuid,
         action: impl FnOnce(&Arc<ExchangeJob>) -> Result<T>,
     ) -> Result<T> {
-        self.with_selected(token, |_| {
+        self.with_current(token, || {
             let jobs = self.exchange_jobs.lock().map_err(|_| session_error())?;
             let job = jobs
                 .get(&id)
@@ -230,9 +240,24 @@ impl Session {
         })
     }
 
+    fn with_current<T>(
+        &self,
+        token: Option<Uuid>,
+        action: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let active = self.active.lock().map_err(|_| session_error())?;
+        if active.as_ref().map(|(token, _)| *token) != token {
+            return Err(Error::new(
+                "SESSION_CHANGED",
+                "工作区已切换，请重新打开操作页面",
+            ));
+        }
+        action()
+    }
+
     fn start_exchange(
         &self,
-        token: Uuid,
+        token: Option<Uuid>,
         id: Uuid,
         kind: ExchangeKind,
     ) -> Result<ActiveExchangeCall> {
@@ -820,11 +845,14 @@ async fn select_workspace(
 #[tauri::command]
 fn begin_exchange_job(
     state: State<'_, Session>,
-    token: Uuid,
+    token: Option<Uuid>,
     job: Uuid,
     kind: ExchangeKind,
 ) -> Result<()> {
-    state.with_selected(token, |_| {
+    if token.is_none() && kind != ExchangeKind::Restore {
+        return Err(Error::new("SESSION_CHANGED", "请先打开工作区"));
+    }
+    state.with_current(token, || {
         let mut jobs = state.exchange_jobs.lock().map_err(|_| session_error())?;
         if jobs.contains_key(&job) {
             return Err(Error::new("EXCHANGE_JOB_EXISTS", "操作标识已使用"));
@@ -835,13 +863,13 @@ fn begin_exchange_job(
 }
 
 #[tauri::command]
-fn cancel_exchange_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<bool> {
+fn cancel_exchange_job(state: State<'_, Session>, token: Option<Uuid>, job: Uuid) -> Result<bool> {
     state.with_exchange_job(token, job, |operation| operation.request_cancel())
 }
 
 #[tauri::command]
-fn end_exchange_job(state: State<'_, Session>, token: Uuid, job: Uuid) -> Result<()> {
-    state.with_selected(token, |_| {
+fn end_exchange_job(state: State<'_, Session>, token: Option<Uuid>, job: Uuid) -> Result<()> {
+    state.with_current(token, || {
         let mut jobs = state.exchange_jobs.lock().map_err(|_| session_error())?;
         if let Some((session, operation)) = jobs.get(&job) {
             if *session != token || operation.in_use.load(Ordering::SeqCst) {
@@ -859,7 +887,13 @@ fn export_observer<'a>(
     job: Uuid,
     active: &'a ActiveExchangeCall,
 ) -> impl Fn(ExportProgress) -> Result<()> + 'a {
-    let last = Mutex::new((None, Instant::now() - Duration::from_secs(1)));
+    let publish = exchange_observer(
+        app,
+        Some(token),
+        job,
+        active,
+        "researchatlas-export-progress",
+    );
     move |event| {
         let (stage, processed, total) = match event {
             ExportProgress::Reading { records } => ("reading", records as u64, 0),
@@ -873,16 +907,29 @@ fn export_observer<'a>(
             ExportProgress::Finalizing => ("finalizing", 0, 0),
             ExportProgress::Publishing => ("publishing", 0, 0),
         };
-        let publishing = matches!(event, ExportProgress::Publishing);
+        publish(stage, processed, total)
+    }
+}
+
+fn exchange_observer<'a>(
+    app: &'a AppHandle,
+    token: Option<Uuid>,
+    job: Uuid,
+    active: &'a ActiveExchangeCall,
+    channel: &'static str,
+) -> impl Fn(&'static str, u64, u64) -> Result<()> + 'a {
+    let last = Mutex::new((None, Instant::now() - Duration::from_secs(1)));
+    move |stage, processed, total| {
+        let publishing = stage == "publishing";
         let mut previous = last.lock().map_err(|_| session_error())?;
         let now = Instant::now();
         let changed = previous.0 != Some(stage)
             || now.duration_since(previous.1) >= Duration::from_millis(150);
         if changed || publishing {
             app.state::<Session>()
-                .with_selected(token, |_| active.0.checkpoint(publishing))?;
+                .with_current(token, || active.0.checkpoint(publishing))?;
             *previous = (Some(stage), now);
-            let _ = app.emit("researchatlas-export-progress", serde_json::json!({
+            let _ = app.emit(channel, serde_json::json!({
                 "token": token, "job": job, "stage": stage, "processed": processed, "total": total,
                 "cancellable": !publishing,
             }));
@@ -891,6 +938,16 @@ fn export_observer<'a>(
         }
         Ok(())
     }
+}
+
+fn backup_observer<'a>(
+    app: &'a AppHandle,
+    token: Option<Uuid>,
+    job: Uuid,
+    active: &'a ActiveExchangeCall,
+) -> impl Fn(BackupProgress) -> Result<()> + 'a {
+    let publish = exchange_observer(app, token, job, active, "researchatlas-backup-progress");
+    move |event| publish(event.stage, event.processed, event.total)
 }
 
 #[tauri::command]
@@ -961,7 +1018,7 @@ async fn research_request(
             "export preview" => ExchangeKind::Export,
             _ => return Err(Error::new("INVALID_INPUT", "此命令不支持进度跟踪")),
         };
-        Some((id, state.start_exchange(token, id, kind)?))
+        Some((id, state.start_exchange(Some(token), id, kind)?))
     } else {
         None
     };
@@ -1120,7 +1177,7 @@ async fn export_research(
         let session = app.state::<Session>();
         let ws = session.selected(token)?;
         let running = progress_id
-            .map(|job| session.start_exchange(token, job, ExchangeKind::Export))
+            .map(|job| session.start_exchange(Some(token), job, ExchangeKind::Export))
             .transpose()?;
         let output = match format {
             ExportFormat::Directory
@@ -1198,10 +1255,21 @@ async fn export_task_archive(
 }
 
 #[tauri::command]
-async fn back_up_workspace(app: AppHandle, token: Uuid) -> Result<Option<Value>> {
+async fn back_up_workspace(
+    app: AppHandle,
+    token: Uuid,
+    progress_id: Option<Uuid>,
+) -> Result<Option<Value>> {
     worker(move || {
         let session = app.state::<Session>();
         let ws = session.selected(token)?;
+        let running = progress_id
+            .map(|job| {
+                session
+                    .start_exchange(Some(token), job, ExchangeKind::Backup)
+                    .map(|active| (job, active))
+            })
+            .transpose()?;
         let Some(path) = choose_output(
             &app,
             "保存完整工作区备份",
@@ -1212,16 +1280,35 @@ async fn back_up_workspace(app: AppHandle, token: Uuid) -> Result<Option<Value>>
             return Ok(None);
         };
         session.selected(token)?;
-        ws.backup(&path).map(Some)
+        let observe = running
+            .as_ref()
+            .map(|(job, active)| backup_observer(&app, Some(token), *job, active));
+        ws.backup_observed(
+            &path,
+            observe
+                .as_ref()
+                .map(|observe| observe as &research_core::BackupObserver<'_>),
+        )
+        .map(Some)
     })
     .await
 }
 
 #[tauri::command]
-async fn inspect_restore_backup(app: AppHandle) -> Result<Option<RestoreSource>> {
+async fn inspect_restore_backup(
+    app: AppHandle,
+    progress_id: Option<Uuid>,
+) -> Result<Option<RestoreSource>> {
     worker(move || {
         let session = app.state::<Session>();
         let current = session.current_token()?;
+        let running = progress_id
+            .map(|job| {
+                session
+                    .start_exchange(current, job, ExchangeKind::Restore)
+                    .map(|active| (job, active))
+            })
+            .transpose()?;
         let Some(backup) = app
             .dialog()
             .file()
@@ -1234,7 +1321,15 @@ async fn inspect_restore_backup(app: AppHandle) -> Result<Option<RestoreSource>>
         let source = backup
             .into_path()
             .map_err(|_| Error::new("INVALID_INPUT", "请选择本地备份文件"))?;
-        let preview = Workspace::inspect_backup(&source)?;
+        let observe = running
+            .as_ref()
+            .map(|(job, active)| backup_observer(&app, current, *job, active));
+        let preview = Workspace::inspect_backup_observed(
+            &source,
+            observe
+                .as_ref()
+                .map(|observe| observe as &research_core::BackupObserver<'_>),
+        )?;
         let ticket = Uuid::new_v4();
         session.save_restore(
             RestoreGrant {
@@ -1287,17 +1382,34 @@ async fn choose_restore_destination(
 }
 
 #[tauri::command]
-async fn restore_workspace(app: AppHandle, ticket: Uuid) -> Result<ActiveWorkspace> {
+async fn restore_workspace(
+    app: AppHandle,
+    ticket: Uuid,
+    progress_id: Option<Uuid>,
+) -> Result<ActiveWorkspace> {
     worker(move || {
         let session = app.state::<Session>();
         let grant = session.selected_restore(ticket)?;
+        let running = progress_id
+            .map(|job| {
+                session
+                    .start_exchange(grant.session, job, ExchangeKind::Restore)
+                    .map(|active| (job, active))
+            })
+            .transpose()?;
         let destination = grant
             .destination
             .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "请先选择并预览恢复位置"))?;
-        let workspace = Workspace::restore_reviewed_backup(
+        let observe = running
+            .as_ref()
+            .map(|(job, active)| backup_observer(&app, grant.session, *job, active));
+        let workspace = Workspace::restore_backup_observed(
             &grant.source,
             &destination.path,
             Some(&grant.preview.plan),
+            observe
+                .as_ref()
+                .map(|observe| observe as &research_core::BackupObserver<'_>),
         )?;
         session.selected_restore(ticket)?;
         activate(&app, workspace)

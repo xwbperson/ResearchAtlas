@@ -1,22 +1,28 @@
-use crate::archive::{BundleEntry, preflight, write_bundle};
-use crate::assets::{asset_by_hash, inspect_asset, outside_workspace};
-use crate::diagnostics::{BoundFile, asset_hashes, body_files, history_files, observed_file, scan};
+use crate::archive::{ArchiveProgress, BundleEntry, preflight, write_bundle_observed};
+use crate::assets::{asset_by_hash, inspect_asset_observed, outside_workspace};
+use crate::diagnostics::{
+    BoundFile, asset_hashes, body_files, history_files, observed_file, scan_observed,
+};
 use crate::domain::valid_hash;
-use crate::journal::{digest, file_digest};
+use crate::journal::{digest, file_digest_observed};
 use crate::package::{
-    FileDeclaration, PackageLimits, available_space, checked_zip, path_key, unpack_zip,
+    FileDeclaration, PackageLimits, available_space, checked_zip_observed, path_key,
+    unpack_zip_observed,
 };
 use crate::paths::{durable_rename, is_reparse_point, path_below};
 use crate::workspace::{DB_PATH, Manifest, ensure_manifest_supported, now, write_new};
-use crate::{Draft, Error, Kind, Result, Workspace};
-use rusqlite::Connection;
+use crate::{Draft, Error, ImportProgress, Kind, Result, Workspace};
+use rusqlite::{
+    Connection,
+    backup::{Backup, StepResult},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -72,6 +78,39 @@ pub struct RestoreDestination {
     pub existing_empty: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct BackupProgress {
+    pub stage: &'static str,
+    pub processed: u64,
+    pub total: u64,
+}
+
+pub type BackupObserver<'a> = dyn Fn(BackupProgress) -> Result<()> + 'a;
+
+fn progress(
+    observer: Option<&BackupObserver<'_>>,
+    stage: &'static str,
+    processed: u64,
+    total: u64,
+) -> Result<()> {
+    observer.map_or(Ok(()), |observe| {
+        observe(BackupProgress {
+            stage,
+            processed,
+            total,
+        })
+    })
+}
+
+fn zip_progress(observer: Option<&BackupObserver<'_>>, event: ImportProgress) -> Result<()> {
+    progress(
+        observer,
+        event.stage,
+        event.processed as u64,
+        event.total as u64,
+    )
+}
+
 pub(crate) fn backup_limits() -> PackageLimits {
     PackageLimits {
         entries: 1_000_000,
@@ -83,6 +122,14 @@ pub(crate) fn backup_limits() -> PackageLimits {
 
 impl Workspace {
     pub fn backup(&self, output: &Path) -> Result<Value> {
+        self.backup_observed(output, None)
+    }
+
+    pub fn backup_observed(
+        &self,
+        output: &Path,
+        observer: Option<&BackupObserver<'_>>,
+    ) -> Result<Value> {
         let output = outside_workspace(self, output)?;
         if output.exists() {
             return Err(Error::new(
@@ -90,10 +137,13 @@ impl Workspace {
                 "备份文件已存在，请选择新的位置",
             ));
         }
-        self.synchronize_markdown()?;
+        progress(observer, "synchronizing", 0, 0)?;
+        self.synchronize_markdown_observed(|done, total| {
+            progress(observer, "synchronizing", done as u64, total as u64)
+        })?;
         self.read(|db, manifest| {
             let revision = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
-            let report = scan(self, db, manifest.workspace_id)?;
+            let report = scan_observed(self, db, manifest.workspace_id, |stage, done, total| progress(observer, stage, done as u64, total as u64))?;
             if !report.healthy {
                 return Err(Error::new("BACKUP_INCONSISTENT", "工作区完整性检查失败，备份未生成")
                     .with_details(json!({"issues": report.issues})));
@@ -101,22 +151,27 @@ impl Workspace {
             let output_parent = output.parent().ok_or_else(|| Error::new("INVALID_OUTPUT_PATH","无法找到备份目录"))?;
             let stage = tempfile::Builder::new().prefix(".researchatlas-backup-").tempdir_in(output_parent)?;
             let snapshot = stage.path().join("workspace.sqlite");
-            database_snapshot(db, &snapshot)?;
-            let (snapshot_hash, snapshot_size) = file_digest(&snapshot)?;
+            database_snapshot_observed(db, &snapshot, |done, total| progress(observer, "snapshot", done as u64, total as u64))?;
+            progress(observer, "gathering", 0, 0)?;
+            let (snapshot_hash, snapshot_size) = file_digest_observed(&snapshot, || progress(observer, "gathering", 0, 0))?;
             let mut entries = BTreeMap::new();
             entries.insert(DB_PATH.into(), BundleEntry::file(DB_PATH, snapshot, snapshot_hash, snapshot_size)?);
             for file in body_files(db)?.into_iter().chain(history_files(db)?) {
+                progress(observer, "gathering", entries.len() as u64, 0)?;
                 add_bound(self, &mut entries, file)?;
             }
             let drafts = self.draft_files()?;
             for (id, relative) in &drafts {
+                progress(observer, "gathering", entries.len() as u64, 0)?;
                 let path = self.resolve(relative)?;
                 let bytes = checked_draft(db, *id, relative, &path)?;
                 entries.insert(relative.clone(), BundleEntry::file(relative, path, digest(&bytes), bytes.len() as u64)?);
             }
             for hash in asset_hashes(db)? {
+                let collected = entries.len() as u64;
+                progress(observer, "gathering", collected, 0)?;
                 let asset = asset_by_hash(db,&hash)?.ok_or_else(|| Error::new("WORKSPACE_CORRUPT","缺少资产登记"))?;
-                let info = inspect_asset(self, asset)?;
+                let info = inspect_asset_observed(self, asset, || progress(observer, "gathering", collected, 0))?;
                 if info.availability == "pending" { continue; }
                 if info.availability != "available" {
                     return Err(Error::new("BACKUP_INCONSISTENT", "共享附件在备份期间出现故障"));
@@ -135,9 +190,11 @@ impl Workspace {
             }
             let specifications = self.resolve("specifications")?;
             for file in directory_files(&specifications)? {
+                progress(observer, "gathering", entries.len() as u64, 0)?;
                 let relative = format!("specifications/{file}");
                 add_unbound(self, &mut entries, &relative)?;
             }
+            progress(observer, "finalizing", 0, 0)?;
             let backup = BackupManifest {
                 format: BACKUP_FORMAT.into(), schema_version:if drafts.is_empty(){1}else{BACKUP_WITH_DRAFTS}, workspace_id:manifest.workspace_id,
                 workspace_schema_version:manifest.schema_version, workspace_revision:revision, created_at:now(),
@@ -147,7 +204,11 @@ impl Workspace {
             let entries = std::iter::once(header).chain(entries.into_values()).collect::<Vec<_>>();
             let limits = backup_limits();
             let (count, bytes) = preflight(&entries,&limits)?;
-            write_bundle(&entries,&output,false,bytes)?;
+            write_bundle_observed(&entries,&output,false,bytes,&mut |event| match event {
+                ArchiveProgress::Writing {bytes, total} => progress(observer,"writing",bytes,total),
+                ArchiveProgress::Finalizing => progress(observer,"finalizing",0,0),
+                ArchiveProgress::Publishing => progress(observer,"publishing",0,0),
+            })?;
             Ok(json!({"path":output,"format":BACKUP_FORMAT,"workspace_id":manifest.workspace_id,"workspace_revision":revision,
                 "entries":count,"bytes":bytes,"pending_assets":report.pending_assets,"draft_files":drafts.len()}))
         })
@@ -158,22 +219,38 @@ impl Workspace {
     }
 
     pub fn inspect_backup(input: &Path) -> Result<BackupPreview> {
+        Self::inspect_backup_observed(input, None)
+    }
+
+    pub fn inspect_backup_observed(
+        input: &Path,
+        observer: Option<&BackupObserver<'_>>,
+    ) -> Result<BackupPreview> {
+        progress(observer, "zip_entries", 0, 0)?;
         let metadata = fs::symlink_metadata(input)?;
         if !metadata.is_file() || is_reparse_point(&metadata) {
             return Err(Error::new("UNSAFE_PATH", "请选择完整备份的普通 ZIP 文件"));
         }
-        let (mut archive, bytes) = checked_zip(input, &backup_limits()).map_err(|error| {
+        let observe_zip = |event| zip_progress(observer, event);
+        let (mut archive, bytes) = checked_zip_observed(
+            input,
+            &backup_limits(),
+            observer.map(|_| &observe_zip as &crate::ImportObserver<'_>),
+        )
+        .map_err(|error| {
             if error.code == "INVALID_PACKAGE" {
                 Error::new("INVALID_BACKUP", error.message)
             } else {
                 error
             }
         })?;
+        progress(observer, "manifest", 0, 0)?;
         let backup = read_backup_header(&mut archive)?;
         let plan = backup_plan(&backup)?;
         let expected = archive_files(&backup)?;
         let mut actual = HashSet::new();
         for index in 0..archive.len() {
+            progress(observer, "manifest", index as u64, archive.len() as u64)?;
             let entry = archive
                 .by_index(index)
                 .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
@@ -219,6 +296,12 @@ impl Workspace {
                 .filter(|path| path.starts_with(prefix))
                 .count()
         };
+        progress(
+            observer,
+            "manifest",
+            archive.len() as u64,
+            archive.len() as u64,
+        )?;
         Ok(BackupPreview {
             plan,
             name: manifest.name,
@@ -258,7 +341,22 @@ impl Workspace {
         target: &Path,
         plan: Option<&str>,
     ) -> Result<Self> {
-        Self::restore_into(input, &workspace_destination(target)?, false, plan)
+        Self::restore_backup_observed(input, target, plan, None)
+    }
+
+    pub fn restore_backup_observed(
+        input: &Path,
+        target: &Path,
+        plan: Option<&str>,
+        observer: Option<&BackupObserver<'_>>,
+    ) -> Result<Self> {
+        Self::restore_into(
+            input,
+            &workspace_destination(target)?,
+            false,
+            plan,
+            observer,
+        )
     }
 
     pub fn clone_to(&self, target: &Path) -> Result<Self> {
@@ -278,7 +376,7 @@ impl Workspace {
             .tempdir_in(parent)?;
         let snapshot = stage.path().join("workspace.zip");
         self.backup(&snapshot)?;
-        Self::restore_into(&snapshot, &target, true, None)
+        Self::restore_into(&snapshot, &target, true, None, None)
     }
 
     fn restore_into(
@@ -286,12 +384,14 @@ impl Workspace {
         target: &Path,
         independent: bool,
         plan: Option<&str>,
+        observer: Option<&BackupObserver<'_>>,
     ) -> Result<Self> {
         let parent = target
             .parent()
             .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "恢复位置缺少上级目录"))?;
         let input = input.canonicalize()?;
         check_restore_target(&input, target)?;
+        progress(observer, "manifest", 0, 0)?;
         precheck_format(&input, plan)?;
         let stage = tempfile::Builder::new()
             .prefix(".researchatlas-restore-")
@@ -299,13 +399,19 @@ impl Workspace {
         let root = stage.path().join("workspace");
         fs::create_dir(&root)?;
         let limits = backup_limits();
-        unpack_zip(&input, &root, &limits)?;
+        let observe_zip = |event| zip_progress(observer, event);
+        unpack_zip_observed(
+            &input,
+            &root,
+            &limits,
+            observer.map(|_| &observe_zip as &crate::ImportObserver<'_>),
+        )?;
         let header = root.join(HEADER);
         let backup: BackupManifest = serde_json::from_reader(File::open(&header)?)
             .map_err(|error| Error::new("INVALID_BACKUP", error.to_string()))?;
         backup.validate_format()?;
         check_backup_plan(&backup, plan)?;
-        verify_archive(&root, &backup)?;
+        verify_archive(&root, &backup, observer)?;
         let workspace = Self::restored_layout(&root)?;
         let info = workspace.info()?;
         if info.workspace_id != backup.workspace_id
@@ -320,12 +426,13 @@ impl Workspace {
         workspace.read(|db, manifest| {
             let unexpected: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') OR (type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'))", [], |row| row.get(0))?;
             if unexpected { return Err(Error::new("INVALID_BACKUP","备份数据库含应用不支持的对象")); }
-            let report = scan(&workspace,db,manifest.workspace_id)?;
+            let report = scan_observed(&workspace,db,manifest.workspace_id, |stage, done, total| progress(observer, stage, done as u64, total as u64))?;
             if !report.healthy {
                 return Err(Error::new("BACKUP_INCONSISTENT","文件清单虽可读取，工作区快照完整性校验失败")
                     .with_details(json!({"issues":report.issues})));
             }
             for (id, relative) in workspace.draft_files()? {
+                progress(observer, "drafts", 0, 0)?;
                 checked_draft(db, id, &relative, &workspace.resolve(&relative)?)?;
             }
             Ok(())
@@ -352,10 +459,21 @@ impl Workspace {
             workspace.verify(&connection)?;
         }
         fs::remove_file(header)?;
-        if ensure_empty_target(target)? {
+        let existing_empty = ensure_empty_target(target)?;
+        progress(observer, "publishing", 0, 0)?;
+        if existing_empty {
             fs::remove_dir(target)?;
         }
-        durable_rename(&root, target, false)?;
+        if let Err(error) = durable_rename(&root, target, false) {
+            if existing_empty
+                && let Err(rollback) = fs::create_dir(target)
+                && rollback.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(Error::new("RESTORE_OUTPUT_FAILED", "恢复目录未发布，原空目录未能重新创建")
+                    .with_details(json!({"path":target,"write_error":error,"rollback_error":rollback.to_string()})));
+            }
+            return Err(error);
+        }
         Workspace::open(target)
     }
 }
@@ -385,16 +503,59 @@ fn workspace_destination(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn database_snapshot(source: &Connection, destination: &Path) -> Result<()> {
+    database_snapshot_observed(source, destination, |_, _| Ok(()))
+}
+
+fn database_snapshot_observed(
+    source: &Connection,
+    destination: &Path,
+    observe: impl FnMut(usize, usize) -> Result<()>,
+) -> Result<()> {
     let mut destination = Connection::open(destination)?;
-    {
-        let backup = rusqlite::backup::Backup::new(source, &mut destination)?;
-        backup.run_to_completion(256, Duration::ZERO, None)?;
-    }
+    copy_sqlite_snapshot(source, &mut destination, observe)?;
     destination.pragma_update(None, "synchronous", "FULL")?;
     destination
         .close()
         .map_err(|(_, error)| Error::from(error))?;
     Ok(())
+}
+
+pub(crate) fn copy_sqlite_snapshot(
+    source: &Connection,
+    destination: &mut Connection,
+    mut observe: impl FnMut(usize, usize) -> Result<()>,
+) -> Result<()> {
+    observe(0, 0)?;
+    let backup = Backup::new(source, destination)?;
+    let mut busy_since = None;
+    loop {
+        let step = backup.step(256)?;
+        let state = backup.progress();
+        let total = state.pagecount.max(0);
+        observe(
+            (total - state.remaining.clamp(0, total)) as usize,
+            total as usize,
+        )?;
+        match step {
+            StepResult::Done => return Ok(()),
+            StepResult::More => busy_since = None,
+            StepResult::Busy | StepResult::Locked => {
+                if busy_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(3) {
+                    return Err(Error::new(
+                        "WORKSPACE_LOCKED",
+                        "暂时无法复制工作区数据库，请稍后重试",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                return Err(Error::new(
+                    "DATABASE_ERROR",
+                    "复制工作区数据库时返回未知状态",
+                ));
+            }
+        }
+    }
 }
 
 fn ensure_empty_target(target: &Path) -> Result<bool> {
@@ -566,11 +727,18 @@ fn archive_files(backup: &BackupManifest) -> Result<BTreeMap<&str, &FileDeclarat
     Ok(declared)
 }
 
-fn verify_archive(root: &Path, backup: &BackupManifest) -> Result<()> {
+fn verify_archive(
+    root: &Path,
+    backup: &BackupManifest,
+    observer: Option<&BackupObserver<'_>>,
+) -> Result<()> {
     let declared = archive_files(backup)?;
-    for file in declared.values() {
+    let total = declared.len() as u64;
+    for (index, file) in declared.values().enumerate() {
+        let checkpoint = || progress(observer, "checking_files", index as u64, total);
+        checkpoint()?;
         let path = path_below(root, &file.path)?;
-        let (hash, size) = file_digest(&path)?;
+        let (hash, size) = file_digest_observed(&path, checkpoint)?;
         if file.sha256.as_deref() != Some(&hash) || file.size_bytes != Some(size) {
             return Err(Error::new(
                 "INVALID_BACKUP",
@@ -578,6 +746,7 @@ fn verify_archive(root: &Path, backup: &BackupManifest) -> Result<()> {
             ));
         }
     }
+    progress(observer, "checking_files", total, total)?;
     let actual = directory_files(root)?;
     if declared.len() + 1 != actual.len()
         || actual

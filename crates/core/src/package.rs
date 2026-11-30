@@ -958,11 +958,7 @@ fn observed_file_digest(
     Ok((format!("{:x}", hash.finalize()), size))
 }
 
-pub(crate) fn checked_zip(zip: &Path, limits: &PackageLimits) -> Result<(ZipArchive<File>, u64)> {
-    checked_zip_observed(zip, limits, None)
-}
-
-fn checked_zip_observed(
+pub(crate) fn checked_zip_observed(
     zip: &Path,
     limits: &PackageLimits,
     observer: Option<&ImportObserver<'_>>,
@@ -1010,11 +1006,7 @@ fn checked_zip_observed(
     Ok((archive, total))
 }
 
-pub(crate) fn unpack_zip(zip: &Path, root: &Path, limits: &PackageLimits) -> Result<()> {
-    unpack_zip_observed(zip, root, limits, None)
-}
-
-fn unpack_zip_observed(
+pub(crate) fn unpack_zip_observed(
     zip: &Path,
     root: &Path,
     limits: &PackageLimits,

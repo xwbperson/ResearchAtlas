@@ -235,8 +235,8 @@ export function App() {
     }
   }
 
-  function recover(ticket: string) {
-    return switchWorkspace(() => restoreWorkspace(ticket));
+  function recover(ticket: string, progressId: string) {
+    return switchWorkspace(() => restoreWorkspace(ticket, progressId));
   }
 
   async function createIndependentCopy(name: string) {
@@ -335,7 +335,7 @@ export function App() {
       </span></>}
     </footer>
     {create && <CreateWorkspace busy={opening} onClose={() => setCreate(false)} onCreate={name => void changeWorkspace(name)} />}
-    {restore && <RestoreWorkspace onClose={()=>setRestore(false)} onRestore={recover}/>}
+    {restore && <RestoreWorkspace token={workspace?.token ?? null} onClose={()=>setRestore(false)} onRestore={recover}/>}
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={name => void createIndependentCopy(name)} />}
     {workspace&&homeCreate&&<CreateForm token={workspace.token} target={{kind:homeCreate}} tree={visibleResearchTree(tree)}
       onCancel={()=>setHomeCreate(null)} onCreated={item=>{setHomeCreate(null);changed();void openItem(item);}}/>}

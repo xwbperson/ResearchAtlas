@@ -39,7 +39,7 @@ mod tree_edit;
 mod workspace;
 
 pub use assets::{AssetInfo, AttachmentAdd};
-pub use backup::{BackupPreview, RestoreDestination};
+pub use backup::{BackupObserver, BackupPreview, BackupProgress, RestoreDestination};
 pub use bibliography::BibliographyFormat;
 pub use commands::{dispatch, dispatch_with_import_observer, preview_export_from_payload};
 pub use diagnostics::{Diagnostic, DoctorReport};

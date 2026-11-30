@@ -5,6 +5,7 @@ import { applyRepair, backupWorkspace, beginExchangeJob, cancelExchangeJob, choo
 import { Button, Modal, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { UpdateTargets } from "./UpdateTargets";
+import { BackupProgress, useBackupProgress } from "./BackupProgress";
 
 const FORMATS: Array<[ExportFormat, string]> = [
   ["zip", "标准 ZIP 数据包"], ["directory", "标准目录包"], ["markdown", "Markdown 报告"],
@@ -412,6 +413,8 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
   const token = workspace.token;
+  const backupProgress = useBackupProgress(token,"backup");
+  const backupLabel = "请选择备份保存位置";
 
   const diagnose = useCallback(async () => {
     setBusy("正在检查工作区"); setFailure("");
@@ -427,14 +430,18 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
   }, [diagnose, workspace.recovery_required]);
 
   async function backup() {
-    setBusy("正在检查和保存备份"); setFailure(""); setNotice("");
+    if (busy) return;
+    setBusy(backupLabel); setFailure(""); setNotice("");
     try {
-      const result = await backupWorkspace(token);
+      const result = await backupProgress.run(job=>backupWorkspace(token,job));
       if (result) {
         setNotice(`完整备份已保存到 ${result.path}，包含 ${result.draft_files.toLocaleString()} 份草稿。`);
         onChanged();
       }
-    } catch (error) { setFailure(errorText(error)); } finally { setBusy(""); }
+    } catch (error) {
+      if (errorCode(error)==="BACKUP_CANCELLED") setNotice("备份已取消，未发布备份文件。");
+      else setFailure(errorText(error));
+    } finally { setBusy(""); }
   }
 
   async function rebuild() {
@@ -498,7 +505,8 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
       {journalBlocked && <Button variant="primary" icon={ClipboardCheck} onClick={() => void prepare(null, null)} disabled={Boolean(busy)}>保全现场并预览处置</Button>}
     </div>
     <p className="quiet-note">完整备份会保存已落盘的草稿。仅在内存中的编辑内容需先保存或另存。</p>
-    {busy && <p className="quiet-note" role="status">{busy}</p>}
+    {busy === backupLabel ? <BackupProgress operation={backupProgress} fallback={backupLabel}/>
+      : busy && <p className="quiet-note" role="status">{busy}</p>}
     {notice && <p className="quiet-note" role="status">{notice}</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {report && <div className="diagnostic-results">

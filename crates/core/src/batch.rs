@@ -1178,9 +1178,19 @@ impl Workspace {
     }
 
     pub fn synchronize_markdown(&self) -> Result<usize> {
+        self.synchronize_markdown_observed(|_, _| Ok(()))
+    }
+
+    pub(crate) fn synchronize_markdown_observed(
+        &self,
+        observe: impl Fn(usize, usize) -> Result<()>,
+    ) -> Result<usize> {
         let mut changed = self.read(|db, _| {
             let mut changed = Vec::new();
-            for file in crate::diagnostics::body_files(db)? {
+            let files = crate::diagnostics::body_files(db)?;
+            let total = files.len();
+            for (index, file) in files.into_iter().enumerate() {
+                observe(index, total)?;
                 let Some(id) = file.record else { continue };
                 let path = self.resolve(&file.path)?;
                 if current_hash(&path)?.is_some_and(|hash| hash != file.hash)
@@ -1189,6 +1199,7 @@ impl Workspace {
                     changed.push(id);
                 }
             }
+            observe(total, total)?;
             Ok(changed)
         })?;
         if changed.is_empty() {

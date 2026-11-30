@@ -12,17 +12,12 @@ use crate::records::{
 };
 use crate::templates::{Template, equivalent_template, persist_template, template_by_version};
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
-use rusqlite::{
-    Connection, OptionalExtension,
-    backup::{Backup, StepResult},
-    params,
-};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod papers;
@@ -51,37 +46,6 @@ pub(crate) fn progress(
         })?;
     }
     Ok(())
-}
-
-fn copy_preview_database(
-    source: &Connection,
-    destination: &mut Connection,
-    observer: Option<&ImportObserver<'_>>,
-) -> Result<()> {
-    progress(observer, "snapshot", 0, 0)?;
-    let backup = Backup::new(source, destination)?;
-    let mut busy_since = None;
-    loop {
-        let step = backup.step(256)?;
-        let state = backup.progress();
-        let total = state.pagecount.max(0) as usize;
-        let remaining = state.remaining.clamp(0, state.pagecount.max(0)) as usize;
-        progress(observer, "snapshot", total - remaining, total)?;
-        match step {
-            StepResult::Done => return Ok(()),
-            StepResult::More => busy_since = None,
-            StepResult::Busy | StepResult::Locked => {
-                if busy_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(3) {
-                    return Err(Error::new(
-                        "WORKSPACE_LOCKED",
-                        "暂时无法复制预览数据库，请稍后重试",
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => return Err(Error::new("DATABASE_ERROR", "复制预览数据库时返回未知状态")),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -263,7 +227,9 @@ impl Workspace {
             }
             let graph = Graph::new(&package)?;
             let mut simulation = Connection::open_in_memory()?;
-            copy_preview_database(db, &mut simulation, observer)?;
+            crate::backup::copy_sqlite_snapshot(db, &mut simulation, |processed, total| {
+                progress(observer, "snapshot", processed, total)
+            })?;
             simulation.pragma_update(None, "foreign_keys", true)?;
             simulation.pragma_update(None, "trusted_schema", false)?;
             crate::workspace::require_workspace_tables(&simulation)?;
