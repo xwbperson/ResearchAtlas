@@ -35,16 +35,23 @@ function byteCount(value: number) {
   while (scaled >= 1024 && unit < units.length - 1) { scaled /= 1024; unit++; }
   return `${scaled.toLocaleString(undefined, {maximumFractionDigits: unit ? 1 : 0})} ${units[unit]}`;
 }
-function mountRole(details: PackageDetails, roots = details.manifest.roots): "direction" | "branch" | null {
+function mountRole(details: PackageDetails, recordsByKey: ReadonlyMap<string, PackageRecord>, selected: readonly string[] = []): "direction" | "branch" | null {
+  if (selected.length) {
+    const kinds = new Set(selected.map(key => recordsByKey.get(key)?.kind));
+    if (kinds.size !== 1) return null;
+    if (kinds.has("topic")) return "direction";
+    if (kinds.has("category")) return "branch";
+    return null;
+  }
+  const roots = details.manifest.roots;
   const {package_type} = details.manifest;
   if (package_type === "topic") return "direction";
   if (package_type === "direction" && roots.some(root => "id" in root && !details.records.some(row=>row.id===root.id))) {
     return "direction";
   }
   if (package_type === "selection" || package_type === "workspace_exchange") {
-    const byKey = new Map(details.records.map(row=>[row.key,row]));
     const byId = new Map(details.records.filter(row=>row.id).map(row=>[row.id,row]));
-    const kinds = new Set(roots.map(root=>("local" in root ? byKey.get(root.local) : byId.get(root.id))?.kind));
+    const kinds = new Set(roots.map(root=>("local" in root ? recordsByKey.get(root.local) : byId.get(root.id))?.kind));
     if (kinds.has("topic")) return kinds.has("category") || kinds.has(undefined) ? null : "direction";
     if (!kinds.has("category")) return null;
   }
@@ -157,20 +164,20 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [referenceRevision, setReferenceRevision] = useState<number | null>(null);
   const [referenceMetadataKey, setReferenceMetadataKey] = useState<string | null>(null);
   const [archivedReferenceLink,setArchivedReferenceLink]=useState<(ArchivedReferenceRecord&{key:string})|null>(null);
-  const recordByKey = new Map(details?.records.map(record => [record.key, record]));
+  const recordByKey = useMemo(() => new Map(details?.records.map(record => [record.key, record])), [details]);
   const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
   const topicTarget = context?.kind === "category" && context.fields.role === "direction" ? context : null;
   const unclassifiedEntry = unclassifiedContext || Boolean(context && isUnclassifiedRoot(context));
-  const internalIds = new Set(details?.records.map(record => record.id));
-  const effectiveRoots: WireRoot[] | undefined = selectedRoots.length ? selectedRoots.map(local => ({local})) : details?.manifest.roots;
-  const externalRoots = effectiveRoots?.flatMap(root => "id" in root && !internalIds.has(root.id) ? [root.id] : []) ?? [];
+  const internalIds = useMemo(() => new Set(details?.records.map(record => record.id)), [details]);
+  const externalRoots = selectedRoots.length ? []
+    : details?.manifest.roots.flatMap(root => "id" in root && !internalIds.has(root.id) ? [root.id] : []) ?? [];
   const type = details?.manifest.package_type;
   const sourceTask = Boolean(details?.manifest.source.task_id);
   const sourceSnapshot = details?.records.some(record => record.operation === "snapshot");
   const returning = sourceTask && !portable;
   const targetFieldCount = task?.payload.scope.update_rules[task.payload.target.id]?.fields.length ?? 0;
-  const defaultRole = useMemo(() => details ? mountRole(details) : null, [details]);
-  const parentRole = details && (selectedRoots.length ? mountRole(details, effectiveRoots) : defaultRole);
+  const parentRole = useMemo(() => details ? mountRole(details, recordByKey, selectedRoots) : null,
+    [details, recordByKey, selectedRoots]);
   const topicScope = parentRole === "direction";
   const candidates = useMemo(() => tree.filter(({record}) => record.kind === "category" && record.fields.role === parentRole),
     [parentRole, tree]);
@@ -189,16 +196,20 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const mountAtRoot = parent === "root";
   const mountUnclassified = parent === UNCLASSIFIED_PARENT;
   const unclassifiedBlocked = unclassifiedEntry && Boolean(details) && (returning || parentRole === null);
-  const scopeRows = details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [];
-  const canChooseScope = Boolean(topicTarget) || type === "field" || type === "selection";
+  const scopeRows = useMemo(() => details?.records.filter(record => record.role === "direction" || record.kind === "topic") ?? [], [details]);
+  const canChooseScope = !promptsOnly && (Boolean(topicTarget) || type === "field" || type === "direction" || type === "selection" || type === "workspace_exchange");
   const scope = useMemo(() => canChooseScope && details
     ? packageSelection(details.records, details.manifest.roots) : packageSelection([], []), [canChooseScope, details]);
-  const selectTopics = Boolean(topicTarget) || type === "selection" && defaultRole === "direction";
-  const selectMixed = type === "selection" && defaultRole === null;
-  const scopeName = selectMixed ? "分类、方向或选题" : selectTopics ? "选题" : "分类或方向";
+  const eligibleScopePaths = useMemo(() => topicTarget ? scope.rows.filter(({record}) => record.kind === "topic") : scope.rows,
+    [scope, topicTarget]);
+  const scopeHasTopics = eligibleScopePaths.some(({record}) => record.kind === "topic");
+  const scopeHasCategories = eligibleScopePaths.some(({record}) => record.kind === "category");
+  const scopeName = scopeHasTopics ? scopeHasCategories ? "分类、方向或选题" : "选题" : "分类或方向";
   const scopeKeys = useMemo(() => new Set(selectedRoots), [selectedRoots]);
-  const eligibleScopePaths = useMemo(() => scope.rows.filter(({record}) => selectMixed ||
-    (selectTopics ? record.kind === "topic" : record.kind === "category")), [scope, selectMixed, selectTopics]);
+  const singleRoot = selectedRoots.length === 1 ? eligibleScopePaths.find(({record}) => record.key === selectedRoots[0]) : undefined;
+  const selectedDestination = topicTarget ? paths.get(topicTarget.id) ?? label(topicTarget)
+    : mountUnclassified ? topicScope ? "未分类 / 待归类选题" : "未分类"
+    : mountAtRoot ? "" : parent ? paths.get(parent) ?? parent : null;
   const scopeTerm = scopeQuery.trim().normalize("NFKC").toLocaleLowerCase();
   const scopeMatches = useMemo(() => eligibleScopePaths.filter(({record, searchText}) =>
     (!onlySelectedRoots || scopeKeys.has(record.key)) && searchText.includes(scopeTerm)),
@@ -591,7 +602,12 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
           {canMountAtRoot&&<option value="root">把选中根记录挂到工作区根目录</option>}
           {canUseUnclassified&&<option value={UNCLASSIFIED_PARENT}>未分类</option>}
         </LocationPicker>}
-        {allowedParent && parent && parent !== "root" && <p className="quiet-note path-hint">所选位置 · {mountUnclassified?"未分类":paths.get(parent) ?? parent}</p>}
+        {allowedParent && parent && parent !== "root" && !singleRoot && <p className="quiet-note path-hint">所选位置 · {mountUnclassified?"未分类":paths.get(parent) ?? parent}</p>}
+        {singleRoot && !returning && selectedDestination !== null && <dl className="metadata-grid">
+          <div><dt>来源路径</dt><dd className="path-hint">{singleRoot.path}</dd></div>
+          <div><dt>拟挂载路径</dt><dd className="path-hint">{[selectedDestination, rename[singleRoot.record.key]?.trim() || singleRoot.record.title || singleRoot.record.key].filter(Boolean).join(" / ")}</dd></div>
+        </dl>}
+        {selectedRoots.length > 1 && parentRole === null && !returning && <p className="quiet-note">所选节点包含分类或方向和具体选题，将沿用包内层级。</p>}
         {missing && !returning && <div className="output-result">
           <h4>映射包外引用</h4><p className="muted">来源 ID {missing}</p>
           <label>查找本地对象<input type="search" value={externalQuery} onChange={event=>{
