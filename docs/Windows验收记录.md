@@ -8,7 +8,7 @@
 
 ## 构建与复测
 
-在项目根目录运行以下命令。Windows 安装验收需要当前用户及本机范围均没有已安装的 ResearchAtlas。
+在项目根目录运行以下命令。Windows 安装验收使用 PowerShell 7，需要当前用户及本机范围均没有已安装的 ResearchAtlas。请使用当前源码生成的安装包。验收脚本使用独立的程序配置、WebView2 配置和合成工作区，并检查桌面实际启动至该工作区。卸载后用从本次安装保留的同一 CLI 复查工作区身份和数据散列。
 
 ```powershell
 cargo fmt --all --check

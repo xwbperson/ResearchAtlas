@@ -556,15 +556,25 @@ async fn worker<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'st
         .map_err(|_| session_error())?
 }
 
-fn recent_file(app: &AppHandle) -> Result<PathBuf> {
+fn app_config_directory(app: &AppHandle) -> Result<PathBuf> {
+    if let Some(directory) = std::env::var_os("RESEARCHATLAS_APP_CONFIG_DIR") {
+        let path = PathBuf::from(directory);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(Error::new("APP_CONFIG", "应用配置目录必须是现有的绝对路径"));
+        }
+        return path.canonicalize().map_err(Into::into);
+    }
     app.path()
         .app_config_dir()
-        .map(|path| path.join("recent-workspaces.json"))
         .map_err(|error| Error::new("APP_CONFIG", error.to_string()))
 }
 
+fn recent_file(app: &AppHandle) -> Result<PathBuf> {
+    Ok(app_config_directory(app)?.join("recent-workspaces.json"))
+}
+
 fn last_workspace_file(app: &AppHandle) -> Result<PathBuf> {
-    Ok(recent_file(app)?.with_file_name("last-workspace.json"))
+    Ok(app_config_directory(app)?.join("last-workspace.json"))
 }
 
 fn read_recents(file: &Path) -> Result<Vec<RecentWorkspace>> {
@@ -1111,10 +1121,7 @@ fn choose_output(
 }
 
 fn export_history(app: &AppHandle) -> Result<ExportHistory> {
-    let path = app
-        .path()
-        .app_config_dir()
-        .map_err(|error| Error::new("APP_CONFIG", error.to_string()))?;
+    let path = app_config_directory(app)?;
     Ok(ExportHistory::new(path.join("export-history.sqlite")))
 }
 

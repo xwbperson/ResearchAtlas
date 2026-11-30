@@ -26,10 +26,7 @@ impl Placement {
 pub(crate) struct WindowState(Mutex<Option<Placement>>);
 
 fn config_file(window: &Window) -> Option<PathBuf> {
-    window
-        .app_handle()
-        .path()
-        .app_config_dir()
+    crate::app_config_directory(window.app_handle())
         .ok()
         .map(|path| path.join("window-state.json"))
 }
