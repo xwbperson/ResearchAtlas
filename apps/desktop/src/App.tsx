@@ -243,8 +243,8 @@ export function App() {
     if (token) await switchWorkspace(() => cloneWorkspace(token, name)).catch(report);
   }
 
-  async function openItem(item: Item, revealArchived = false) {
-    if (!token || !await guard.check()) return;
+  async function openItem(item: Item, revealArchived = false): Promise<boolean> {
+    if (!token || !await guard.check()) return false;
     if (item.kind === "category" || item.kind === "topic") {
       if (revealArchived || item.archived_at) setIncludeArchived(true);
       setSelected(item.id); setSectionId(null); setScreen("library");
@@ -261,13 +261,14 @@ export function App() {
         if (revealArchived || item.archived_at || owner.archived_at) setIncludeArchived(true);
         setScreen(owner.kind === "reference" ? "reference" : "library");
       } catch (error) {
-        report(error);return;
+        report(error);return false;
       }
     } else {
-      return;
+      return false;
     }
     rememberVisit(item);
     setSearch(false);
+    return true;
   }
 
   const selectedItem = tree.find(({record}) => record.id === selected)?.record;
@@ -310,7 +311,7 @@ export function App() {
         {screen === "library" && <Library key={workspace.token} token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} selected={selected} sectionId={sectionId} sectionVisit={sectionVisit} epoch={epoch}
           guard={guard} archived={includeArchived} onArchiveToggle={()=>setIncludeArchived(value=>!value)}
-          onSelect={item => void openItem(item)} onCompare={item=>void compareOwner(item)} onMap={item=>void openMapAt(item)}
+          onSelect={openItem} onCompare={item=>void compareOwner(item)} onMap={item=>void openMapAt(item)}
           onVisit={rememberVisit} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token} workspaceId={workspace.info.workspace_id}
           group={screen} selected={selected} sectionId={sectionId} sectionVisit={sectionVisit} epoch={epoch} guard={guard} tree={tree} includeArchived={includeArchived}

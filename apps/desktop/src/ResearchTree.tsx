@@ -60,6 +60,19 @@ function byParent(tree:TreeEntry[]) {
   return result;
 }
 
+function searchText(value: string) {
+  return value.trim().normalize("NFKC").toLocaleLowerCase();
+}
+
+function revealTreeRow(viewport: HTMLElement, row: HTMLElement) {
+  const bounds = viewport.getBoundingClientRect();
+  const rowBounds = row.getBoundingClientRect();
+  const pinned = viewport.querySelector<HTMLElement>(".tree-unclassified");
+  const top = bounds.top + (row === pinned ? 0 : pinned?.getBoundingClientRect().height ?? 0);
+  if (rowBounds.top < top) viewport.scrollTop -= top - rowBounds.top;
+  else if (rowBounds.bottom > bounds.bottom) viewport.scrollTop += rowBounds.bottom - bounds.bottom;
+}
+
 export function treeIcon(record:Item) {
   return record.kind==="topic"?FileText:record.fields.role==="direction"?Target:Folder;
 }
@@ -69,7 +82,7 @@ type ActiveDrop = {id:string; placement:DropPlacement};
 type Menu = {id:string; x:number; y:number; origin:HTMLButtonElement};
 
 export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCreateUnclassified,onImportUnclassified,archived,onArchiveToggle,onMove,onRename,onManage,onImport,onExport}: {
-  workspaceId:string;tree:TreeEntry[];selected:string|null;onSelect:(item:Item)=>void;onCreate:()=>void;
+  workspaceId:string;tree:TreeEntry[];selected:string|null;onSelect:(item:Item)=>Promise<boolean>;onCreate:()=>void;
   onCreateUnclassified:()=>void;onImportUnclassified:()=>void;
   archived:boolean;onArchiveToggle:()=>void;onMove:(items:Item[],destination?:TreeDestination)=>void;
   onRename:(item:Item)=>void;onManage:(item:Item)=>void;
@@ -84,6 +97,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
   const [searchPage,setSearchPage]=useState(0);
   const [selecting,setSelecting]=useState(false);
   const [checked,setChecked]=useState(new Set<string>());
+  const [focused,setFocused]=useState<string|null>(null);
   const [drop,setDrop]=useState<ActiveDrop|null>(null);
   const [menu,setMenu]=useState<Menu|null>(null);
   const [showEmptyUnclassified,setShowEmptyUnclassified]=useState(false);
@@ -92,24 +106,37 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
   const listRef=useRef<HTMLDivElement>(null);
   const rowRefs=useRef(new Map<string,HTMLDivElement>());
   const scrollToSelected=useRef<string|null>(null);
+  const focusAfterSearch=useRef<string|null>(null);
   const children=useMemo(()=>byParent(tree),[tree]);
-  const roots=children.get(null)??[];
-  const unclassified=roots.find(isUnclassifiedRoot);
+  const unclassified=children.get(null)?.find(isUnclassifiedRoot);
   const known=useMemo(()=>new Map(tree.map(({record})=>[record.id,record])),[tree]);
+  const selectedKnown=selected!==null && known.has(selected);
   const selectedPath=selected ? ancestorIds(selected,known).join(",") : "";
-  const checkedRows=tree.flatMap(({record})=>checked.has(record.id)?[record]:[]);
-  const normalized=query.trim().normalize("NFKC").toLocaleLowerCase();
-  const paths=useMemo(()=>treePathLabels(tree),[tree]);
+  const checkedRows=useMemo(()=>tree.flatMap(({record})=>checked.has(record.id)?[record]:[]),[checked,tree]);
+  const normalized=searchText(query);
+  const filtering=Boolean(normalized);
+  const searchPaths=useMemo(()=>{
+    const paths=filtering ? treePathLabels(tree) : new Map<string,string>();
+    for(const [id,path] of paths) paths.set(id,searchText(path));
+    return paths;
+  },[filtering,tree]);
   const searchMatches=useMemo(()=>normalized ? tree.filter(({record})=>record.id!==unclassified?.id &&
-    (paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(normalized)) : [],
-    [tree,normalized,unclassified,paths]);
+    searchPaths.get(record.id)?.includes(normalized)) : [],
+    [tree,normalized,unclassified,searchPaths]);
   const searchPages=Math.max(1,Math.ceil(searchMatches.length/searchPageSize));
   const searchIndex=Math.min(searchPage,searchPages-1);
   useEffect(()=>{storePreference(key,[...expanded]);},[key,expanded]);
-  useEffect(()=>{
-    if (!selectedPath) return;
-    setExpanded(previous=>new Set([...previous,...selectedPath.split(",")]));
-  },[selected,selectedPath]);
+  useLayoutEffect(()=>{
+    if (!selectedKnown || !selected) return;
+    scrollToSelected.current=selected;
+    setFocused(selected);
+    setQuery("");
+    setSearchPage(0);
+    if (selectedPath) {
+      const ancestors=selectedPath.split(",");
+      setExpanded(previous=>ancestors.every(id=>previous.has(id)) ? previous : new Set([...previous,...ancestors]));
+    }
+  },[selected,selectedKnown,selectedPath]);
   useLayoutEffect(()=>{
     const element=menuRef.current;
     if(!menu||!element)return;
@@ -130,33 +157,46 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
     return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);};
   },[menu]);
 
-  const visible:TreeEntry[]=[];
-  if(normalized) {
-    visible.push(...searchMatches.slice(searchIndex*searchPageSize,(searchIndex+1)*searchPageSize));
-    if(unclassified)visible.unshift({record:unclassified,depth:0});
-  } else {
-    const pending=roots.filter(record=>record!==unclassified).reverse().map(record=>({record,depth:0}));
-    if(unclassified)pending.push({record:unclassified,depth:0});
+  const visible=useMemo(()=>{
+    if(filtering) {
+      const matches=searchMatches.slice(searchIndex*searchPageSize,(searchIndex+1)*searchPageSize);
+      if(unclassified) matches.unshift({record:unclassified,depth:0});
+      return matches;
+    }
+    const entries:TreeEntry[]=[];
+    const pending=(children.get(null)??[]).filter(record=>record!==unclassified).reverse().map(record=>({record,depth:0}));
+    if(unclassified) pending.push({record:unclassified,depth:0});
     while(pending.length){
       const next=pending.pop();
-      if(!next)break;
-      visible.push(next);
-      if(expanded.has(next.record.id))for(const record of [...(children.get(next.record.id)??[])].reverse())pending.push({record,depth:next.depth+1});
+      if(!next) break;
+      entries.push(next);
+      if(expanded.has(next.record.id)) {
+        for(const record of [...(children.get(next.record.id)??[])].reverse()) {
+          pending.push({record,depth:next.depth+1});
+        }
+      }
     }
-  }
+    return entries;
+  },[children,expanded,filtering,searchMatches,searchIndex,unclassified]);
+  const visibleIds=useMemo(()=>{
+    const ids=visible.map(({record})=>record.id);
+    if(!unclassified) ids.unshift(UNCLASSIFIED_PARENT);
+    return ids;
+  },[visible,unclassified]);
+  const tabStop=focused && visibleIds.includes(focused) ? focused
+    : selected && visibleIds.includes(selected) ? selected : visibleIds[0];
   useLayoutEffect(()=>{
     if(normalized||!scrollToSelected.current)return;
     const viewport=listRef.current;
     const row=rowRefs.current.get(scrollToSelected.current);
     if(!viewport||!row)return;
-    const bounds=viewport.getBoundingClientRect();
-    const selectedBounds=row.getBoundingClientRect();
-    const pinned=viewport.querySelector<HTMLElement>(".tree-unclassified");
-    const top=bounds.top+(row===pinned?0:pinned?.getBoundingClientRect().height??0);
-    if(selectedBounds.top<top)viewport.scrollTop-=top-selectedBounds.top;
-    else if(selectedBounds.bottom>bounds.bottom)viewport.scrollTop+=selectedBounds.bottom-bounds.bottom;
+    revealTreeRow(viewport,row);
+    if(focusAfterSearch.current===scrollToSelected.current) {
+      row.querySelector<HTMLButtonElement>(".tree-node")?.focus({preventScroll:true});
+      focusAfterSearch.current=null;
+    }
     scrollToSelected.current=null;
-  },[normalized,expanded,tree,unclassified]);
+  },[normalized,selected,selectedPath,visible]);
 
   function toggleChecked(id:string) {
     setChecked(previous=>{
@@ -166,27 +206,62 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
     });
   }
 
-  function select(record:Item, modifier:boolean) {
+  async function select(record:Item, modifier:boolean, keyboard:boolean) {
     if(selecting||modifier){setSelecting(true);toggleChecked(record.id);return;}
+    if(!await onSelect(record)) return;
     if(normalized) {
       scrollToSelected.current=record.id;
+      focusAfterSearch.current=keyboard?record.id:null;
       setExpanded(previous=>new Set([...previous,...ancestorIds(record.id,known)]));
-      setQuery("");
+      setQuery(current=>current===query ? "" : current);
     }
-    onSelect(record);
   }
 
   function openMenu(record:Item|string, origin:HTMLButtonElement, x:number, y:number) {
     setMenu({id:typeof record === "string" ? record : record.id,origin,x,y});
   }
 
-  function keyed(event:KeyboardEvent<HTMLButtonElement>, record:Item) {
-    if(event.key==="F2"){
+  function toggleExpanded(id:string) {
+    setExpanded(previous=>{
+      const next=new Set(previous);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+
+  function focusNode(id:string|undefined|null) {
+    const row=id ? rowRefs.current.get(id) : undefined;
+    const viewport=listRef.current;
+    if(!row||!viewport)return;
+    row.querySelector<HTMLButtonElement>(".tree-node")?.focus({preventScroll:true});
+    revealTreeRow(viewport,row);
+  }
+
+  function keyed(event:KeyboardEvent<HTMLButtonElement>, record?:Item) {
+    const id=record?.id??UNCLASSIFIED_PARENT;
+    if(event.key==="F2"&&record){
       event.preventDefault();onRename(record);
     } else if(event.key==="ContextMenu"||(event.shiftKey&&event.key==="F10")){
       event.preventDefault();
       const rect=event.currentTarget.getBoundingClientRect();
-      openMenu(record,event.currentTarget,rect.left,rect.bottom);
+      openMenu(id,event.currentTarget,rect.left,rect.bottom);
+    } else if (["ArrowUp","ArrowDown","Home","End"].includes(event.key)) {
+      event.preventDefault();
+      const index=visibleIds.indexOf(id);
+      const next=event.key==="Home" ? visibleIds[0] : event.key==="End" ? visibleIds.at(-1)
+        : visibleIds[index+(event.key==="ArrowDown" ? 1 : -1)];
+      focusNode(next);
+    } else if (!filtering && (event.key==="ArrowLeft" || event.key==="ArrowRight")) {
+      event.preventDefault();
+      if (!record) {
+        setShowEmptyUnclassified(event.key==="ArrowRight");
+      } else if (event.key==="ArrowLeft") {
+        if (expanded.has(id)) toggleExpanded(id); else focusNode(record.scope_id);
+      } else {
+        const firstChild=children.get(id)?.[0];
+        if (expanded.has(id)) focusNode(firstChild?.id);
+        else if (firstChild||record===unclassified) toggleExpanded(id);
+      }
     }
   }
 
@@ -226,8 +301,7 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
     }}/>
     <label className="tree-filter"><input type="checkbox" checked={archived} onChange={onArchiveToggle}/>显示已归档</label>
     {normalized&&<div className="tree-search-results">
-      <span role="status">匹配 {searchMatches.length + ((unclassified?label(unclassified):"未分类")
-        .normalize("NFKC").toLocaleLowerCase().includes(normalized)?1:0)} 个节点</span>
+      <span role="status">匹配 {searchMatches.length + (searchText(unclassified?label(unclassified):"未分类").includes(normalized)?1:0)} 个节点</span>
       <Pagination page={searchIndex} pages={searchPages} label="分类树筛选结果分页" onChange={page=>{
         setSearchPage(page);listRef.current?.scrollTo({top:0});
       }}/>
@@ -237,7 +311,9 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
       <Button onClick={()=>onMove(checkedRows)} disabled={!checkedRows.length}>批量移动</Button>
     </div>}
     <div className="tree-list" ref={listRef}>
-      {!unclassified&&<div className="tree-row tree-unclassified" style={{paddingInlineStart:4}}
+      {!unclassified&&<div className="tree-row tree-unclassified" style={{paddingInlineStart:4}} ref={element=>{
+        if(element)rowRefs.current.set(UNCLASSIFIED_PARENT,element);else rowRefs.current.delete(UNCLASSIFIED_PARENT);
+      }}
         data-drop={drop?.id===UNCLASSIFIED_PARENT?"inside":undefined}
         onDragOver={event=>{
           if(!acceptsUnclassified(event))return;
@@ -256,14 +332,10 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
           event.preventDefault();onMove(source,{parent_id:UNCLASSIFIED_PARENT});
         }}>
         <button type="button" className="tree-node tree-empty-unclassified" aria-expanded={showEmptyUnclassified}
+          tabIndex={tabStop===UNCLASSIFIED_PARENT?0:-1} onFocus={()=>setFocused(UNCLASSIFIED_PARENT)}
           onClick={()=>setShowEmptyUnclassified(open=>!open)}
           onContextMenu={event=>{event.preventDefault();openMenu(UNCLASSIFIED_PARENT,event.currentTarget,event.clientX,event.clientY);}}
-          onKeyDown={event=>{
-            if(event.key==="ContextMenu"||(event.shiftKey&&event.key==="F10")){
-              event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();
-              openMenu(UNCLASSIFIED_PARENT,event.currentTarget,rect.left,rect.bottom);
-            }
-          }}>
+          onKeyDown={event=>keyed(event)}>
           {showEmptyUnclassified?<ChevronDown size={14}/>:<ChevronRight size={14}/>}<Inbox size={16}/><span>未分类</span>
         </button>
       </div>}
@@ -302,14 +374,15 @@ export function ResearchTree({workspaceId,tree,selected,onSelect,onCreate,onCrea
               :{parent_id:record.scope_id,anchor:{id:target.id,side:target.placement}});
           }}>
           {(count>0||pinned)&&!normalized ? <button type="button" className="tree-toggle" aria-label={open?"折叠下级":"展开下级"}
-            aria-expanded={open} onClick={()=>setExpanded(previous=>{
-              const next=new Set(previous);if(next.has(record.id))next.delete(record.id);else next.add(record.id);return next;
-            })}>{open?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="tree-toggle"/>}
-          {selecting&&<input className="tree-check" type="checkbox" aria-label={`选择 ${label(record)}`}
+            tabIndex={-1} aria-expanded={open} onClick={()=>toggleExpanded(record.id)}>{open?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="tree-toggle"/>}
+          {selecting&&<input className="tree-check" type="checkbox" tabIndex={-1} aria-label={`选择 ${label(record)}`}
             checked={checked.has(record.id)} onChange={()=>toggleChecked(record.id)}/>}
           <button type="button" className="tree-node" title={label(record)} aria-label={label(record)}
+            tabIndex={tabStop===record.id?0:-1} onFocus={()=>setFocused(record.id)}
             aria-current={selected===record.id?"true":undefined}
-            onClick={event=>select(record,event.ctrlKey||event.metaKey)} onKeyDown={event=>keyed(event,record)}
+            aria-expanded={!filtering&&(count>0||pinned)?open:undefined}
+            aria-pressed={selecting?checked.has(record.id):undefined}
+            onClick={event=>void select(record,event.ctrlKey||event.metaKey,event.detail===0)} onKeyDown={event=>keyed(event,record)}
             onContextMenu={event=>{event.preventDefault();openMenu(record,event.currentTarget,event.clientX,event.clientY);}}
             draggable={!normalized} onDragStart={event=>{
               drag.current=checked.has(record.id)?checkedRows:[record];

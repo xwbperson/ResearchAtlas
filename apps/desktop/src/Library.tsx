@@ -42,7 +42,7 @@ export function Library({ token, workspaceId, tree, selected, sectionId, section
   guard: NavigationGuard;
   archived: boolean;
   onArchiveToggle: () => void;
-  onSelect: (item: Item) => void;
+  onSelect: (item: Item) => Promise<boolean>;
   onCompare: (item: Item) => void;
   onMap: (item: Item) => void;
   onVisit: (item: Item) => void;
