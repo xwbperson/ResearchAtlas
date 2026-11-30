@@ -76,8 +76,8 @@ export function ContentProgress({token,owner,epoch}: {token:string;owner:string;
   </div>;
 }
 
-export function ApplyContentTemplate({token,item,onClose,onChanged}:{
-  token:string;item:Item;onClose:()=>void;onChanged:()=>void;
+export function ApplyContentTemplate({token,item,preferredSectionKey,onClose,onChanged}:{
+  token:string;item:Item;preferredSectionKey?:string;onClose:()=>void;onChanged:()=>void;
 }){
   const [templates,setTemplates]=useState<Template[]>([]);
   const [key,setKey]=useState("");
@@ -92,13 +92,17 @@ export function ApplyContentTemplate({token,item,onClose,onChanged}:{
       if(!active)return;
       const candidates=list.filter(template=>template.kind==="content"&&template.applicable_to.includes(role));
       setTemplates(candidates);
-      const selected=candidates.find(template=>template.id===item.fields.content_template_id&&template.version===item.fields.content_template_version)??candidates[0];
+      const preferred = preferredSectionKey ? candidates.filter(template => {
+        const sections = template.definition.sections;
+        return Array.isArray(sections) && sections.some(section => section?.key === preferredSectionKey && section.personal !== true);
+      }).sort((left, right) => Number(right.builtin) - Number(left.builtin) || right.version - left.version)[0] : undefined;
+      const selected = preferred ?? candidates.find(template=>template.id===item.fields.content_template_id&&template.version===item.fields.content_template_version) ?? candidates[0];
       if(selected)setKey(previous=>candidates.some(candidate=>candidate.id+"/"+candidate.version===previous)
         ? previous : selected.id+"/"+selected.version);
       else setFailure("没有适用的内容模板。");
     }).catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
-  },[item.fields.content_template_id,item.fields.content_template_version,role,token,retry]);
+  },[item.fields.content_template_id,item.fields.content_template_version,preferredSectionKey,role,token,retry]);
   const template=templates.find(candidate=>candidate.id+"/"+candidate.version===key);
   const application=preview?.key===key?preview.data:null;
   useEffect(()=>{

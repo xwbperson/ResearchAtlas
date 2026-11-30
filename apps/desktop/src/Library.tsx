@@ -139,7 +139,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
   const [task, setTask] = useState(false);
   const [management,setManagement]=useState(false);
   const [history,setHistory]=useState(false);
-  const [template,setTemplate]=useState(false);
+  const [template,setTemplate]=useState<{preferredSectionKey?: string} | null>(null);
   const [linking,setLinking]=useState(false);
   const direction = item.kind === "category" && item.fields.role === "direction";
   const branch = item.kind === "category" && !direction;
@@ -191,6 +191,12 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
     } catch(error) {onError(error);}
   }
 
+  async function openContentTemplate(preferredSectionKey?: string) {
+    try {
+      if (await guard.check()) setTemplate({preferredSectionKey});
+    } catch (error) { onError(error); }
+  }
+
   return <>
     <div className="detail-top">
       <nav className="breadcrumbs" aria-label="分类路径">
@@ -229,7 +235,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
         {words(item, "keywords").map((keyword, index) => <span className="tag" key={keyword + index}>{keyword}</span>)}
       </div>
       <div className="detail-progress"><ContentProgress token={token} owner={item.id} epoch={epoch}/>
-        <Button variant="ghost" onClick={()=>void guard.check().then(ready=>{if(ready)setTemplate(true);}).catch(onError)}>应用内容模板</Button></div>
+        <Button variant="ghost" onClick={() => void openContentTemplate()}>应用内容模板</Button></div>
     </div>
     <nav className="tabs" aria-label="详情页签">
       {tabs.map(value => <button type="button" key={value} aria-current={value === tab ? "page" : undefined}
@@ -248,7 +254,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
       </div>}
       {tab === "content" && <Sections token={token} owner={item} chosen={jumpSection} chosenVersion={sectionVisit} epoch={epoch} includeArchived={archived}
         guard={guard} onVisit={onVisit} onChanged={onChanged} onError={onError}
-        onImport={onImport} onExport={section=>onExport([section])} onApplyTemplate={()=>setTemplate(true)}/>}
+        onImport={onImport} onExport={section=>onExport([section])} onApplyTemplate={() => void openContentTemplate()}/>}
       {tab === "children" && <ResearchChildren token={token} branch={branch} items={directChildren} tree={tree} data={overview.data}
         loading={!overview.data&&!overview.failure} memory={childMemory}
         onOpen={onSelect} onMove={onMove} onCreateBranch={()=>onCreate("branch")}
@@ -265,10 +271,12 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
     </div>
     {edit && <EditItem token={token} item={item} onCancel={() => setEdit(false)} onSaved={() => { setEdit(false); onChanged(); }} />}
     {prompt && <PromptPreview token={token} target={item} onClose={() => setPrompt(false)} />}
-    {task && <TaskDialog token={token} target={item} onClose={() => setTask(false)} onChanged={onChanged} />}
+    {task && <TaskDialog token={token} target={item} epoch={epoch} onClose={() => setTask(false)} onChanged={onChanged}
+      onApplyTemplate={sectionKey => void openContentTemplate(sectionKey)}/>}
     {management&&<RecordManagement token={token} item={item} tree={tree} onChanged={onChanged} onClose={()=>setManagement(false)}/>}
     {history&&<RecordHistory token={token} record={item} onChanged={onChanged} onClose={()=>setHistory(false)}/>}
-    {template&&<ApplyContentTemplate token={token} item={item} onChanged={onChanged} onClose={()=>setTemplate(false)}/>}
+    {template&&<ApplyContentTemplate token={token} item={item} preferredSectionKey={template.preferredSectionKey}
+      onChanged={onChanged} onClose={() => setTemplate(null)}/>}
     {linking&&<Suspense fallback={<p className="muted" role="status">正在加载资料选择器</p>}>
       <MaterialPicker token={token} owner={item} types={["reference","resource","attachment"]}
         guard={guard} onClose={()=>setLinking(false)} onSaved={onChanged}/>

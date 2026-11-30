@@ -192,11 +192,14 @@ function TaskScopeSummary({payload, showFiles = false}:{payload:TaskPayload; sho
   </>;
 }
 
-export function TaskDialog({ token, target, onClose, onChanged }: {
-  token: string; target: Item; onClose: () => void; onChanged: () => void;
+export function TaskDialog({ token, target, epoch, onClose, onChanged, onApplyTemplate }: {
+  token: string; target: Item; epoch: number; onClose: () => void; onChanged: () => void;
+  onApplyTemplate: (preferredSectionKey: string) => void;
 }) {
   const role = field(target, "role", target.kind);
-  const [sections, setSections] = useState<Item[]>([]);
+  const [sections, setSections] = useState<Item[] | null>(null);
+  const [sectionAttempt, setSectionAttempt] = useState(0);
+  const [sectionFailure, setSectionFailure] = useState("");
   const [materials, setMaterials] = useState<{ item: Item; sources: Set<string> }[] | null>(null);
   const [materialAttempt, setMaterialAttempt] = useState(0);
   const [materialFailure, setMaterialFailure] = useState("");
@@ -209,7 +212,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   });
   const [limit, setLimit] = useState("5");
   const [authorizedFields, setAuthorizedFields] = useState<string[]>([]);
-  const [authorizedSections, setAuthorizedSections] = useState<string[]>([]);
+  const [sectionSelection, setSectionSelection] = useState<string[] | null>([]);
   const [providedSections, setProvidedSections] = useState<string[]>([]);
   const [providedMaterials, setProvidedMaterials] = useState<string[]>([]);
   const [reviewed, setReviewed] = useState<TaskPreview | null>(null);
@@ -217,6 +220,10 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
   const [note, setNote] = useState("");
+  const frontier = sections?.find(item => field(item, "key") === "frontier");
+  const authorizedSections = sectionSelection ?? (frontier ? [frontier.id] : []);
+  const needsFrontier = taskType === "方向前沿更新" && !frontier;
+  const waitingForFrontier = sectionSelection === null && !sections && !sectionFailure;
   const hasAuthority = options.create_topics || options.create_directions || options.include_references || options.include_resources
     || options.include_evaluations || authorizedFields.length > 0 || authorizedSections.length > 0;
   const newTopics=options.create_topics&&(role==="direction"||options.create_directions);
@@ -228,12 +235,18 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
   useEffect(() => {
     if (task) return;
     let active = true;
+    setSectionFailure("");
     void readAll(token,"section list",{scope_id:target.id}).then(items => {
-      if (active) setSections(items.filter(item => item.fields.personal !== true)
-        .sort((left, right) => Number(left.fields.sort_order ?? 0) - Number(right.fields.sort_order ?? 0)));
-    }).catch(error => { if (active) setFailure(errorText(error)); });
+      if (!active) return;
+      const eligible = items.filter(item => item.fields.personal !== true)
+        .sort((left, right) => Number(left.fields.sort_order ?? 0) - Number(right.fields.sort_order ?? 0));
+      const ids = new Set(eligible.map(item => item.id));
+      setSections(eligible);
+      setSectionSelection(current => current?.filter(id => ids.has(id)) ?? null);
+      setProvidedSections(current => current.filter(id => ids.has(id)));
+    }).catch(error => { if (active) setSectionFailure(errorText(error)); });
     return () => { active = false; };
-  }, [target.id, task, token]);
+  }, [target.id, task, token, epoch, sectionAttempt]);
   useEffect(() => {
     if (!materialAttempt || task) return;
     let active = true;
@@ -275,10 +288,10 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       include_resources:false,include_reference_attachments:false,topic_markdown:false,
     }));
     setAuthorizedFields([]);
-    setAuthorizedSections(type==="方向前沿更新"?sections.filter(item=>field(item,"key")==="frontier").map(item=>item.id):[]);
+    setSectionSelection(type === "方向前沿更新" ? null : []);
   }
   async function prepareTask(register: boolean) {
-    if (busy || !hasAuthority) return;
+    if (busy || !hasAuthority || waitingForFrontier) return;
     setFailure(""); setNote("");
     if (max !== null && (!Number.isInteger(max) || max < 1 || max > 1000)) {
       setFailure("新增选题上限应为 1 到 1000 的整数。"); return;
@@ -351,11 +364,19 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
             onChange={event => setAuthorizedFields(current => chooseId(current, key, event.target.checked))}/>{title}
         </label>)}</div>
       </details>}
-      {!!sections.length && <details className="task-sections"><summary>选择现有板块的授权与上下文</summary>
+      {sectionFailure ? <div className="task-sections">
+        <p className="form-error" role="alert">{sectionFailure}</p>
+        <Button onClick={() => setSectionAttempt(attempt => attempt + 1)}>重新读取板块</Button>
+      </div> : !sections ? <p className="muted" role="status">正在读取可授权的板块</p> : null}
+      {!sectionFailure && sections && role === "direction" && (!sections.length || needsFrontier) && <div className="quiet-note">
+        <p>{needsFrontier ? "此方向还没有可更新的前沿进展板块。" : "此方向还没有可更新的调研板块。"}应用模板后可继续选择要回写的板块。</p>
+        <Button onClick={() => onApplyTemplate(needsFrontier ? "frontier" : "overview")}>应用内容模板</Button>
+      </div>}
+      {!!sections?.length && <details className="task-sections"><summary>选择现有板块的授权与上下文{authorizedSections.length > 0 && ` · 允许更新 ${authorizedSections.length} 项`}</summary>
         <div>{sections.map(item => <div className="task-section-row" key={item.id}>
           <span>{label(item)}</span>
           <label className="check-field"><input type="checkbox" checked={authorizedSections.includes(item.id)}
-            onChange={event => setAuthorizedSections(current => chooseId(current,item.id,event.target.checked))}/>允许更新</label>
+            onChange={event => setSectionSelection(chooseId(authorizedSections, item.id, event.target.checked))}/>允许更新</label>
           <label className="check-field"><input type="checkbox" checked={providedSections.includes(item.id)}
             onChange={event => setProvidedSections(current => chooseId(current,item.id,event.target.checked))}/>附上正文</label>
         </div>)}</div>
@@ -387,8 +408,8 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
         <Button icon={FileArchive} variant="primary" onClick={() => void publish()} disabled={Boolean(busy)}>导出任务包</Button>
       </> : <>
         {reviewed ? <Button onClick={() => { setReviewed(null); setFailure(""); }} disabled={Boolean(busy)}>返回设置</Button>
-          : <Button icon={Eye} onClick={() => void prepareTask(false)} disabled={Boolean(busy) || !hasAuthority}>预览任务</Button>}
-        <Button icon={Sparkles} variant="primary" onClick={() => void prepareTask(true)} disabled={Boolean(busy) || !hasAuthority}>登记任务</Button>
+          : <Button icon={Eye} onClick={() => void prepareTask(false)} disabled={Boolean(busy) || !hasAuthority || waitingForFrontier}>预览任务</Button>}
+        <Button icon={Sparkles} variant="primary" onClick={() => void prepareTask(true)} disabled={Boolean(busy) || !hasAuthority || waitingForFrontier}>登记任务</Button>
       </>}
     </div>
   </Modal>;
