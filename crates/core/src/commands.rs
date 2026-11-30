@@ -36,6 +36,11 @@ fn dispatch_inner(
             payload.get("include_archived") == Some(&Value::Bool(true)),
         ),
         ("workspace", "doctor") => Ok(json!(workspace.doctor()?)),
+        ("workspace", "specifications-status") => workspace.specifications_status(),
+        ("workspace", "refresh-specifications") => {
+            let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);
+            workspace.refresh_specifications(operation)
+        }
         ("workspace", "repair-schema") => workspace.repair_schema(payload["confirmed"] == true),
         ("workspace", "constraints") => Ok(json!(workspace.research_constraints()?)),
         ("workspace", "save-constraints") => {

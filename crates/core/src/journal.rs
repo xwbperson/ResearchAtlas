@@ -308,9 +308,16 @@ impl Journal {
         }
         let mut paths = HashSet::new();
         for entry in &journal.entries {
-            let managed = ["content/", "prompts/", "assets/sha256/", "history/"]
-                .iter()
-                .any(|prefix| entry.path.starts_with(prefix));
+            let managed = [
+                "content/",
+                "prompts/",
+                "assets/sha256/",
+                "history/",
+                "specifications/",
+            ]
+            .iter()
+            .any(|prefix| entry.path.starts_with(prefix))
+                || entry.path == "AGENTS.md";
             let hashes_valid = entry.before.iter().chain(&entry.after).all(|hash| {
                 hash.len() == 64
                     && hash

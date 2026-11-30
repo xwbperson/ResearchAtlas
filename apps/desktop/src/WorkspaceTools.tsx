@@ -279,6 +279,74 @@ export function PackageLimitFields({limits, disabled, onChange}: {limits: Packag
   </details>;
 }
 
+interface SpecificationStatus {
+  files: {path:string;status:"current"|"missing"|"outdated"|"modified"}[];
+  managed_state: "present"|"missing"|"invalid";
+  missing_preserved: string[];
+}
+interface SpecificationRefresh {
+  changed: boolean;
+  data: {updated_files:string[];preserved_files:string[]};
+}
+
+export function WorkspaceSpecifications({token, disabled, onChanged}: {
+  token:string;disabled:boolean;onChanged:()=>void;
+}) {
+  const [status,setStatus]=useState<SpecificationStatus|null>(null);
+  const [failure,setFailure]=useState("");
+  const [notice,setNotice]=useState("");
+  const [preserved,setPreserved]=useState<string[]>([]);
+  const [busy,setBusy]=useState(false);
+  const [attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    if(disabled){setStatus(null);return;}
+    let active=true;
+    setStatus(null);setFailure("");
+    void request<SpecificationStatus>(token,"workspace specifications-status")
+      .then(result=>{if(active)setStatus(result);})
+      .catch(error=>{if(active)setFailure(errorText(error));});
+    return()=>{active=false;};
+  },[token,disabled,attempt]);
+  async function refresh(){
+    if(busy||disabled)return;
+    setBusy(true);setFailure("");setNotice("");setPreserved([]);
+    const operation=crypto.randomUUID();
+    try{
+      let result:SpecificationRefresh;
+      try{
+        result=await request<SpecificationRefresh>(token,"workspace refresh-specifications",{operation_id:operation});
+      }catch(error){
+        const committed=await request<SpecificationRefresh|null>(token,"batch status",{operation_id:operation}).catch(()=>null);
+        if(!committed)throw error;
+        result=committed;
+      }
+      setPreserved(result.data.preserved_files);
+      setNotice(result.changed ? `已更新 ${result.data.updated_files.length} 个规范文件。` : "工作区 AI 规范已是当前版本。");
+      setAttempt(value=>value+1);if(result.changed)onChanged();
+    }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
+  }
+  const pending=status?.files.filter(file=>file.status!=="current")??[];
+  const modified=pending.filter(file=>file.status==="modified").length;
+  return <div className="workspace-specifications">
+    <div className="inline-actions"><Button onClick={()=>void refresh()} disabled={busy||disabled}>
+      {busy?"正在更新规范":"更新工作区 AI 规范"}</Button>
+      <Button onClick={()=>setAttempt(value=>value+1)} disabled={busy||disabled}>检查规范</Button></div>
+    <p className="quiet-note">更新会保留已修改或无法识别的原文件；工作区的 AGENTS.local.md 不会被覆盖。</p>
+    {!disabled&&!status&&!failure&&<p className="muted" role="status">正在检查工作区 AI 规范</p>}
+    {status&&<p className="muted" role="status">{pending.length
+      ? `有 ${pending.length} 个规范文件需要更新或补齐${modified?`，其中 ${modified} 个原文件会保留`:""}。`
+      : status.managed_state!=="present" ? "规范文件内容一致，更新后可登记管理状态。"
+      : "工作区 AI 规范与当前程序一致。"}</p>}
+    {status?.managed_state==="invalid"&&<p className="form-error" role="alert">规范管理记录无法读取，更新时会保留原记录。</p>}
+    {!!status?.missing_preserved.length&&<p className="form-error" role="alert">部分已保留的原说明缺失：{status.missing_preserved.join("、")}</p>}
+    {pending.length>0&&<details><summary>查看需要更新的文件</summary><ul>{pending.map(file=><li key={file.path}>
+      {file.path} · {file.status==="missing"?"缺失":file.status==="outdated"?"有新版本":"已修改或版本未知"}</li>)}</ul></details>}
+    {notice&&<p className="quiet-note" role="status">{notice}</p>}
+    {preserved.length>0&&<details><summary>查看已保留的原文件</summary><ul>{preserved.map(path=><li key={path}>{path}</li>)}</ul></details>}
+    {failure&&<p className="form-error" role="alert">{failure}</p>}
+  </div>;
+}
+
 export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}: {
   workspace: ActiveWorkspace; onRestore: () => void; onClone: () => void; onChanged: () => void;
 }) {

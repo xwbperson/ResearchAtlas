@@ -627,6 +627,9 @@ fn preserve(
         .into_iter()
         .map(str::to_owned)
         .collect();
+    if observed_file(workspace, "AGENTS.local.md")?.is_some() {
+        paths.insert("AGENTS.local.md".to_owned());
+    }
     let mut expected = BTreeMap::new();
     for folder in [".workspace/journal", ".workspace/staging", "history"] {
         for file in directory_files(&workspace.resolve(folder)?)? {

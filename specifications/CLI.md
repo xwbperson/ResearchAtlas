@@ -17,9 +17,11 @@
 | 调研提示词和任务 | prompt render、task preview、task create、task export、task list |
 | 交换和备份 | import inspect、import preview、import apply、export package、export html、workspace backup、workspace backup-inspect、workspace restore |
 | 历史与维修 | history list、history get、history body、history import-list、history import-detail、history preview-undo、history undo、workspace repair-preview、workspace repair-apply、workspace repair-schema |
-| 接口规范 | schema version、schema export --name records |
+| 接口规范 | schema version、schema export --name records、workspace specifications-status、workspace refresh-specifications |
 
 在 PowerShell 中用 --input 传入 UTF-8 JSON 文件。--input - 从标准输入读取 JSON。批处理命令使用对象 ID 和修订号。首次登记资源说明需要显式传入空散列。
+
+`workspace specifications-status` 只读检查工作区内置的 AI 说明和规范，报告当前、缺失、旧版或修改过的文件。`workspace refresh-specifications` 直接更新当前程序提供的文件；修改过或版本未知的原文件先保存到 `specifications/user-preserved/`，原 `AGENTS.md` 会在新说明中列出，`AGENTS.local.md` 不会被覆盖。可通过 JSON 的 `operation_id` 指定幂等操作 ID，更新由工作区事务日志保护。完整备份包含保留的原说明及存在时的 `AGENTS.local.md`。
 
 `workspace research-overview` 返回下级方向及选题数量、直接关联的资料数量、已设为当前的评分和调研板块摘要。方向概览还返回各直属选题的当前评分、维度原始值及文献数量：每个选题统计其自身和所属板块关联的不同文献，同一文献多处引用只计一次。默认排除归档的选题、板块、关联及文献。需要计入归档子项时，可在 JSON 请求中传入 `include_archived: true`。
 

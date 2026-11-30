@@ -4,7 +4,7 @@ import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, 
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./Editor";
-import { ExportDialog, ResearchPreferences, WorkspaceMaintenance } from "./WorkspaceTools";
+import { ExportDialog, ResearchPreferences, WorkspaceMaintenance, WorkspaceSpecifications } from "./WorkspaceTools";
 import { PromptPreview, TaskHistory } from "./ResearchActions";
 import { ComparisonDialog, EvaluationScopeDialog, displayScore, type EvaluationOverview } from "./Evaluation";
 import { filterEvaluations, type EvaluationFilters } from "./evaluationFilters";
@@ -746,6 +746,7 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
       <Button onClick={onExport} disabled={workspace.recovery_required}>导出资料</Button>
       <Button icon={History} onClick={()=>setExchangeHistory(true)} disabled={workspace.recovery_required}>查看交换历史</Button>
       <Button onClick={()=>setExchangeHelp(true)}>格式与 CLI 帮助</Button>
+      <WorkspaceSpecifications token={workspace.token} disabled={workspace.recovery_required} onChanged={onChanged}/>
     </section>
     <InterfaceSettings/>
     <About workspace={workspace}/>

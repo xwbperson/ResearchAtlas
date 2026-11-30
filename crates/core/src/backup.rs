@@ -107,6 +107,11 @@ impl Workspace {
             for file in ["workspace.json", "AGENTS.md"] {
                 add_unbound(self, &mut entries, file)?;
             }
+            if let Some((hash, size)) = observed_file(self, "AGENTS.local.md")? {
+                entries.insert("AGENTS.local.md".into(), BundleEntry::file(
+                    "AGENTS.local.md", self.resolve("AGENTS.local.md")?, hash, size,
+                )?);
+            }
             let specifications = self.resolve("specifications")?;
             for file in directory_files(&specifications)? {
                 let relative = format!("specifications/{file}");
@@ -482,16 +487,18 @@ fn archive_files(backup: &BackupManifest) -> Result<BTreeMap<&str, &FileDeclarat
     let mut declared = BTreeMap::new();
     let mut names = HashSet::new();
     for file in &backup.files {
-        let allowed = matches!(file.path.as_str(), "workspace.json" | "AGENTS.md" | DB_PATH)
-            || [
-                "content/",
-                "prompts/",
-                "assets/sha256/",
-                "history/",
-                "specifications/",
-            ]
-            .iter()
-            .any(|prefix| file.path.starts_with(prefix));
+        let allowed = matches!(
+            file.path.as_str(),
+            "workspace.json" | "AGENTS.md" | "AGENTS.local.md" | DB_PATH
+        ) || [
+            "content/",
+            "prompts/",
+            "assets/sha256/",
+            "history/",
+            "specifications/",
+        ]
+        .iter()
+        .any(|prefix| file.path.starts_with(prefix));
         if !allowed
             || !names.insert(path_key(&file.path)?)
             || declared.insert(file.path.as_str(), file).is_some()

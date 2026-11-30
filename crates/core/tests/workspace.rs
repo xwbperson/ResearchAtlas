@@ -4,6 +4,127 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn specification_updates_preserve_custom_files_and_full_backup_restores_them() {
+    use std::fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("科研工作区");
+    let workspace = Workspace::create(&root, "规范更新").unwrap();
+    let original_agents = "# 现有用户说明\n保留我的研究习惯。\n".as_bytes();
+    let original_cli = "自定义接口说明\n".as_bytes();
+    let local = "# 我的工作区专用要求\n".as_bytes();
+    fs::write(root.join("AGENTS.md"), original_agents).unwrap();
+    fs::write(root.join("specifications/CLI.md"), original_cli).unwrap();
+    fs::write(root.join("AGENTS.local.md"), local).unwrap();
+
+    let status = workspace.specifications_status().unwrap();
+    for path in ["AGENTS.md", "specifications/CLI.md"] {
+        assert!(
+            status["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["path"] == path && row["status"] == "modified")
+        );
+    }
+    let result = workspace.refresh_specifications(Uuid::new_v4()).unwrap();
+    let preserved = result["data"]["preserved_files"].as_array().unwrap();
+    let saved_agents = preserved
+        .iter()
+        .find_map(|path| path.as_str().filter(|path| path.ends_with("/AGENTS.md")))
+        .unwrap();
+    let saved_cli = preserved
+        .iter()
+        .find_map(|path| {
+            path.as_str()
+                .filter(|path| path.ends_with("/specifications/CLI.md"))
+        })
+        .unwrap();
+    assert_eq!(fs::read(root.join(saved_agents)).unwrap(), original_agents);
+    assert_eq!(fs::read(root.join(saved_cli)).unwrap(), original_cli);
+    assert!(
+        fs::read_to_string(root.join("AGENTS.md"))
+            .unwrap()
+            .contains(saved_agents)
+    );
+    assert_eq!(fs::read(root.join("AGENTS.local.md")).unwrap(), local);
+    assert!(
+        workspace.specifications_status().unwrap()["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["status"] == "current")
+    );
+    assert_eq!(
+        workspace.refresh_specifications(Uuid::new_v4()).unwrap()["changed"],
+        false
+    );
+
+    let backup = temporary.path().join("科研备份.zip");
+    workspace.backup(&backup).unwrap();
+    let restored_path = temporary.path().join("恢复工作区");
+    let restored = Workspace::restore_backup(&backup, &restored_path).unwrap();
+    assert_eq!(
+        fs::read(restored_path.join("AGENTS.local.md")).unwrap(),
+        local
+    );
+    assert_eq!(
+        fs::read(restored_path.join(saved_agents)).unwrap(),
+        original_agents
+    );
+    assert_eq!(
+        fs::read(restored_path.join(saved_cli)).unwrap(),
+        original_cli
+    );
+    assert!(
+        restored.specifications_status().unwrap()["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["status"] == "current")
+    );
+}
+
+#[test]
+fn legacy_or_invalid_specification_state_preserves_unrecognized_files() {
+    use std::fs;
+
+    for invalid in [false, true] {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("旧工作区");
+        let workspace = Workspace::create(&root, "旧版规范").unwrap();
+        let marker = root.join("specifications/managed-files.json");
+        if invalid {
+            fs::write(&marker, b"{invalid").unwrap();
+        } else {
+            fs::remove_file(&marker).unwrap();
+        }
+        fs::write(root.join("AGENTS.md"), b"custom legacy guide").unwrap();
+        let result = workspace.refresh_specifications(Uuid::new_v4()).unwrap();
+        let preserved = result["data"]["preserved_files"].as_array().unwrap();
+        let saved = preserved
+            .iter()
+            .find_map(|path| path.as_str().filter(|path| path.ends_with("/AGENTS.md")))
+            .unwrap();
+        assert_eq!(fs::read(root.join(saved)).unwrap(), b"custom legacy guide");
+        if invalid {
+            let saved_marker = preserved
+                .iter()
+                .find_map(|path| {
+                    path.as_str()
+                        .filter(|path| path.ends_with("/specifications/managed-files.json"))
+                })
+                .unwrap();
+            assert_eq!(fs::read(root.join(saved_marker)).unwrap(), b"{invalid");
+        }
+        assert_eq!(
+            workspace.specifications_status().unwrap()["managed_state"],
+            "present"
+        );
+    }
+}
+
+#[test]
 fn reference_candidates_include_identifier_and_title_matches_without_silent_duplicates() {
     use research_core::dispatch;
     use serde_json::Value;

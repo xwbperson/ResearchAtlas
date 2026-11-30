@@ -414,7 +414,7 @@ impl Workspace {
         );
         context.insert(
             "specifications/调研任务与外部接口.md".into(),
-            include_str!("../../../docs/v0.1.4/07_提示词与外部操作接口.md").into(),
+            crate::specifications::task_interface_specification(),
         );
         let payload = TaskPayload {
             task_format_version: 1,

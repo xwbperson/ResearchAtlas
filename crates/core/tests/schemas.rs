@@ -162,6 +162,9 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
         task_value
     );
     assert_eq!(files["prompt.md"], task.prompt);
+    assert!(files.contains_key("specifications/CLI.md"));
+    assert!(files["specifications/调研任务与外部接口.md"].contains("](CLI.md)"));
+    assert!(!files["specifications/调研任务与外部接口.md"].contains("../../specifications/CLI.md"));
     let entries = task_value["context_files"].as_array().unwrap();
     assert_eq!(files.len(), entries.len() + 2);
     for row in entries {
