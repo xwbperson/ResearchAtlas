@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { BookOpen, ChevronDown, ChevronRight, Download, FileText, Folder, GitFork, Hash, LocateFixed, Maximize2, Paperclip, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
-import { errorCode, errorText, field, label, request, researchStatus, saveMapImage, type GraphEdge, type ResearchGraph,
+import { errorCode, errorText, field, label, readTreeSnapshot, request, researchStatus, saveMapImage, type GraphEdge, type ResearchGraph,
   type Item, type List, type SearchHit, type TreeEntry } from "./api";
 import { Button, Empty, Pagination } from "./components";
 import type { EvaluationOverview } from "./Evaluation";
@@ -78,6 +78,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const [counts,setCounts]=useState(initial.counts);
   const [keywords,setKeywords]=useState(initial.keywords);
   const [treeData,setTreeData]=useState<{archived:boolean;items:TreeEntry[]}|null>(null);
+  const treeStamp=useRef<{token:string;stamp:string}|null>(null);
   const [treeFailure,setTreeFailure]=useState("");
   const [retry,setRetry]=useState(0);
   const [scores,setScores]=useState<EvaluationOverview[]>([]);
@@ -120,8 +121,11 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   },[workspaceId,mode,selectedRoot,levels,hops,limit,relation,includeAttachments,direction,includeArchived,badges,counts,keywords,nodeKinds]);
   useEffect(()=>{
     let active=true;setTreeFailure("");
-    void request<TreeEntry[]>(token,"category tree",{include_archived:includeArchived}).then(items=>{
-      if(active)setTreeData({archived:includeArchived,items});
+    void readTreeSnapshot(token,includeArchived,treeStamp.current?.token===token?treeStamp.current.stamp:null).then(snapshot=>{
+      if(active&&snapshot.items){
+        treeStamp.current={token,stamp:snapshot.stamp};
+        setTreeData({archived:includeArchived,items:snapshot.items});
+      }
     }).catch(error=>{if(active)setTreeFailure(errorText(error));});
     return()=>{active=false;};
   },[token,epoch,includeArchived,retry]);

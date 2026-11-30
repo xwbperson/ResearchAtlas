@@ -34,6 +34,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "普通分类与选题方向",
         &[
             "tree",
+            "tree-snapshot",
             "list",
             "get",
             "create",

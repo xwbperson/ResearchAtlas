@@ -4,6 +4,81 @@ use uuid::Uuid;
 mod common;
 
 #[test]
+fn tree_snapshot_skips_unrelated_changes_and_detects_owner_revisions_and_archive_scope() {
+    use research_core::{Kind, RecordQuery, dispatch};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = Workspace::create(temporary.path().join("workspace"), "分类树刷新").unwrap();
+    let [direction, topic] = std::array::from_fn(|_| Uuid::new_v4());
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"方向","role":"direction"}},
+        {"action":"create","id":topic,"kind":"topic","fields":{"title":"选题","direction_id":direction}}
+    ]})).unwrap();
+
+    let snapshot = |known: Option<&serde_json::Value>, include_archived| {
+        dispatch(
+            &workspace,
+            "category tree-snapshot",
+            json!({
+                "known_stamp":known,"include_archived":include_archived
+            }),
+        )
+        .unwrap()
+    };
+    let initial = snapshot(None, false);
+    assert_eq!(initial["items"].as_array().unwrap().len(), 2);
+    workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"reference","fields":{"title":"独立文献","type":"article"}}
+    ]})).unwrap();
+    let unchanged = snapshot(Some(&initial["stamp"]), false);
+    assert_eq!(unchanged["stamp"], initial["stamp"]);
+    assert!(unchanged["items"].is_null());
+
+    let section = workspace
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let before = workspace.record(topic).unwrap();
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"update","id":section.id,"expect_revision":section.revision,
+                 "expect_body_hash":section.body_hash,"body":"新的调研正文"}
+            ]}),
+        )
+        .unwrap();
+    let edited = snapshot(Some(&initial["stamp"]), false);
+    assert_ne!(edited["stamp"], initial["stamp"]);
+    let after = workspace.record(topic).unwrap();
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(edited["items"][1]["record"]["revision"], after.revision);
+
+    workspace
+        .apply_batch(
+            Uuid::new_v4(),
+            json!({"operations":[
+                {"action":"archive","id":topic,"expect_revision":after.revision,"archived":true}
+            ]}),
+        )
+        .unwrap();
+    let visible = snapshot(Some(&edited["stamp"]), false);
+    assert_eq!(visible["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshot(Some(&visible["stamp"]), true)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn batch_reference_status_change_checks_all_revisions_and_preserves_other_fields() {
     use research_core::dispatch;
 

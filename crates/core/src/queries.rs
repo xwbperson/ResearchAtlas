@@ -1,12 +1,13 @@
 use crate::journal::FileChanges;
 use crate::records::{
-    active_children, active_tree_records, index_reference_identifiers, normalize, record_by_id,
-    require_record, required_string,
+    ACTIVE_TREE_FILTER, active_children, active_tree_records, index_reference_identifiers,
+    normalize, record_by_id, require_record, required_string,
 };
 use crate::{Error, Kind, Record, RecordQuery, Result, Workspace};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -22,6 +23,19 @@ pub struct TreeQuery {
 pub struct TreeEntry {
     pub depth: u32,
     pub record: Record,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct TreeSnapshotQuery {
+    include_archived: bool,
+    known_stamp: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TreeSnapshot {
+    stamp: String,
+    items: Option<Vec<TreeEntry>>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -225,86 +239,24 @@ impl Workspace {
     }
 
     pub fn tree(&self, query: TreeQuery) -> Result<Vec<TreeEntry>> {
-        self.read(|db, _| {
-            let mut stack = Vec::new();
-            let mut by_parent: Option<HashMap<Option<Uuid>, Vec<Record>>> = None;
-            if let Some(root) = query.root {
-                let root = require_record(db, root)?;
-                if !matches!(root.kind, Kind::Category | Kind::Topic) || root.deleted_at.is_some() {
-                    return Err(Error::new("INVALID_PARENT", "请选择活动分类、方向或选题"));
-                }
-                stack.push((0, root));
+        self.read(|db, _| tree_entries(db, query))
+    }
+
+    pub(crate) fn tree_snapshot(&self, query: TreeSnapshotQuery) -> Result<TreeSnapshot> {
+        self.read(|db, manifest| {
+            let stamp = tree_stamp(db, manifest.workspace_id, query.include_archived)?;
+            let items = if query.known_stamp.as_deref() == Some(stamp.as_str()) {
+                None
             } else {
-                let mut roots = if query.depth.is_none() {
-                    let mut groups: HashMap<Option<Uuid>, Vec<Record>> = HashMap::new();
-                    for record in active_tree_records(db, query.include_archived)? {
-                        groups.entry(record.scope_id).or_default().push(record);
-                    }
-                    let roots = groups
-                        .remove(&None)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|record| record.kind == Kind::Category)
-                        .collect();
-                    by_parent = Some(groups);
-                    roots
-                } else {
-                    let mut roots = Vec::new();
-                    let mut cursor = None;
-                    loop {
-                        let page = crate::records::record_page(
-                            db,
-                            RecordQuery {
-                                kind: Some(Kind::Category),
-                                root_only: true,
-                                cursor,
-                                limit: Some(1000),
-                                include_archived: query.include_archived,
-                                ..Default::default()
-                            },
-                        )?;
-                        roots.extend(page.items);
-                        cursor = page.next_cursor;
-                        if cursor.is_none() {
-                            break;
-                        }
-                    }
-                    roots
-                };
-                sort_tree_children(&mut roots);
-                stack.extend(roots.into_iter().rev().map(|root| (0, root)));
-            }
-            let mut result = Vec::new();
-            let mut visited = HashSet::new();
-            while let Some((depth, record)) = stack.pop() {
-                if record.archived_at.is_some() && !query.include_archived {
-                    continue;
-                }
-                if !visited.insert(record.id) {
-                    return Err(Error::new("WORKSPACE_CORRUPT", "分类树存在循环"));
-                }
-                if depth < query.depth.unwrap_or(u32::MAX) && record.kind == Kind::Category {
-                    let child_kind = if record.role() == "branch" {
-                        Kind::Category
-                    } else {
-                        Kind::Topic
-                    };
-                    let mut children = if let Some(groups) = &mut by_parent {
-                        groups
-                            .remove(&Some(record.id))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|child| child.kind == child_kind)
-                            .collect()
-                    } else {
-                        active_children(db, child_kind, record.id)?
-                    };
-                    sort_tree_children(&mut children);
-                    stack.extend(children.into_iter().rev().map(|child| (depth + 1, child)));
-                }
-                result.push(TreeEntry { depth, record });
-            }
-            Ok(result)
+                Some(tree_entries(
+                    db,
+                    TreeQuery {
+                        include_archived: query.include_archived,
+                        ..Default::default()
+                    },
+                )?)
+            };
+            Ok(TreeSnapshot { stamp, items })
         })
     }
 
@@ -477,6 +429,111 @@ impl Workspace {
             },
         )
     }
+}
+
+fn tree_stamp(db: &Connection, workspace: Uuid, include_archived: bool) -> Result<String> {
+    // Compare stored rows without parsing their fields or walking the hierarchy.
+    let mut hash = Sha256::new();
+    hash.update(workspace.as_bytes());
+    hash.update([u8::from(include_archived)]);
+    let mut statement = db.prepare(&format!(
+        "SELECT json_array(id,kind,scope_id,body_path,body_hash,revision,created_at,updated_at,archived_at,source), fields
+         FROM records WHERE {ACTIVE_TREE_FILTER} ORDER BY id"
+    ))?;
+    let mut rows = statement.query([include_archived])?;
+    while let Some(row) = rows.next()? {
+        for column in 0..2 {
+            let data = row.get_ref(column)?.as_bytes().map_err(|error| {
+                Error::new("WORKSPACE_CORRUPT", "分类树记录无法读取")
+                    .with_details(serde_json::json!({"reason":error.to_string()}))
+            })?;
+            hash.update((data.len() as u64).to_le_bytes());
+            hash.update(data);
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn tree_entries(db: &Connection, query: TreeQuery) -> Result<Vec<TreeEntry>> {
+    let mut stack = Vec::new();
+    let mut by_parent: Option<HashMap<Option<Uuid>, Vec<Record>>> = None;
+    if let Some(root) = query.root {
+        let root = require_record(db, root)?;
+        if !matches!(root.kind, Kind::Category | Kind::Topic) || root.deleted_at.is_some() {
+            return Err(Error::new("INVALID_PARENT", "请选择活动分类、方向或选题"));
+        }
+        stack.push((0, root));
+    } else {
+        let mut roots = if query.depth.is_none() {
+            let mut groups: HashMap<Option<Uuid>, Vec<Record>> = HashMap::new();
+            for record in active_tree_records(db, query.include_archived)? {
+                groups.entry(record.scope_id).or_default().push(record);
+            }
+            let roots = groups
+                .remove(&None)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|record| record.kind == Kind::Category)
+                .collect();
+            by_parent = Some(groups);
+            roots
+        } else {
+            let mut roots = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page = crate::records::record_page(
+                    db,
+                    RecordQuery {
+                        kind: Some(Kind::Category),
+                        root_only: true,
+                        cursor,
+                        limit: Some(1000),
+                        include_archived: query.include_archived,
+                        ..Default::default()
+                    },
+                )?;
+                roots.extend(page.items);
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            roots
+        };
+        sort_tree_children(&mut roots);
+        stack.extend(roots.into_iter().rev().map(|root| (0, root)));
+    }
+    let mut result = Vec::new();
+    let mut visited = HashSet::new();
+    while let Some((depth, record)) = stack.pop() {
+        if record.archived_at.is_some() && !query.include_archived {
+            continue;
+        }
+        if !visited.insert(record.id) {
+            return Err(Error::new("WORKSPACE_CORRUPT", "分类树存在循环"));
+        }
+        if depth < query.depth.unwrap_or(u32::MAX) && record.kind == Kind::Category {
+            let child_kind = if record.role() == "branch" {
+                Kind::Category
+            } else {
+                Kind::Topic
+            };
+            let mut children = if let Some(groups) = &mut by_parent {
+                groups
+                    .remove(&Some(record.id))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|child| child.kind == child_kind)
+                    .collect()
+            } else {
+                active_children(db, child_kind, record.id)?
+            };
+            sort_tree_children(&mut children);
+            stack.extend(children.into_iter().rev().map(|child| (depth + 1, child)));
+        }
+        result.push(TreeEntry { depth, record });
+    }
+    Ok(result)
 }
 
 fn cached_material_record(

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExtern
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
-import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, pickWorkspace, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
+import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, pickWorkspace, readTreeSnapshot, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import type { CreateKind } from "./Library";
 import { Home, visibleResearchTree, Welcome } from "./Home";
@@ -49,6 +49,7 @@ export function App() {
   const [sectionVisit, setSectionVisit] = useState(0);
   const [epoch, setEpoch] = useState(0);
   const [tree, setTree] = useState<TreeEntry[]>([]);
+  const treeStamp = useRef<{token:string;stamp:string}|null>(null);
   const [includeArchived,setIncludeArchived]=useState(false);
   const [loading, setLoading] = useState(false);
   const [synchronizing, setSynchronizing] = useState(false);
@@ -74,6 +75,7 @@ export function App() {
   const changed = useCallback(() => setEpoch(current => current + 1), []);
   const report = useCallback((error: unknown) => setError(errorText(error)), []);
   const activate = useCallback((next: ActiveWorkspace) => {
+    treeStamp.current = null;
     setTree([]); setSelected(null); setSectionId(null); setIncludeArchived(false); setScreen(next.recovery_required ? "settings" : "home");
     setComparisonOwner(null);
     setMapCenter(null);
@@ -117,11 +119,14 @@ export function App() {
     setLoading(true);
     void Promise.all([
       request<Info>(token, "workspace info"),
-      request<TreeEntry[]>(token, "category tree", {include_archived:includeArchived}),
-    ]).then(([info, tree]) => {
+      readTreeSnapshot(token,includeArchived,treeStamp.current?.token===token?treeStamp.current.stamp:null),
+    ]).then(([info, snapshot]) => {
       if (!active) return;
       setWorkspace(current => current?.token === token ? { ...current, info, recovery_required: false, schema_repair_required: false } : current);
-      setTree(tree);
+      if(snapshot.items){
+        treeStamp.current={token,stamp:snapshot.stamp};
+        setTree(snapshot.items);
+      }
     }).catch(error => {
       if (!active) return;
       const schemaBlocked = errorCode(error) === "WORKSPACE_SCHEMA_INCOMPLETE";

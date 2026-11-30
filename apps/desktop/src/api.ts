@@ -59,6 +59,12 @@ export interface ActiveWorkspace {
 
 export interface RecentWorkspace { name: string; path: string }
 export interface TreeEntry { depth: number; record: Item }
+
+export function readTreeSnapshot(token:string, includeArchived:boolean, knownStamp:string|null) {
+  return request<{stamp:string;items:TreeEntry[]|null}>(token,"category tree-snapshot",{
+    include_archived:includeArchived,known_stamp:knownStamp,
+  });
+}
 export interface GraphEdge {
   id: string; from: string; to: string; kind: string; note: string | null;
   source?: string; source_note?: string | null; revision?: number;

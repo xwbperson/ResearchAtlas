@@ -103,6 +103,7 @@ fn dispatch_inner(
         }
         ("workspace", "rebuild-index") => workspace.rebuild_index(),
         ("category", "tree") => Ok(json!(workspace.tree(decode(payload)?)?)),
+        ("category", "tree-snapshot") => Ok(json!(workspace.tree_snapshot(decode(payload)?)?)),
         ("topic", "similar") => workspace.similar_topics(decode(payload)?),
         ("relation", "graph") => workspace.research_graph(decode(payload)?),
         ("relation", "materials") => Ok(json!(workspace.material_links(decode(payload)?)?)),
