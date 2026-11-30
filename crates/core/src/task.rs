@@ -311,7 +311,10 @@ impl Workspace {
                 "type",
                 "authors",
                 "year",
+                "venue",
+                "publisher",
                 "doi",
+                "identifiers",
                 "url",
                 "organization",
                 "version",
@@ -358,11 +361,23 @@ impl Workspace {
                 "body_file": body_file,
             }));
         }
+        let target_fields: BTreeMap<_, _> = ["title_en", "summary", "keywords", "research_as_of"]
+            .into_iter()
+            .filter_map(|key| record.fields.get(key).map(|value| (key, value)))
+            .collect();
+        let child_categories: Vec<Value> = active_children(db, Kind::Category, record.id)?
+            .iter()
+            .map(|child| {
+                json!({"id": child.id, "title": child.title(), "revision": child.revision,
+                    "role": child.role(), "archived": child.archived_at.is_some()})
+            })
+            .collect();
         let topics: Vec<Value> = active_children(db, Kind::Topic, record.id)?
             .iter()
-            .map(
-                |topic| json!({"id": topic.id, "title": topic.title(), "revision": topic.revision}),
-            )
+            .map(|topic| {
+                json!({"id": topic.id, "title": topic.title(), "revision": topic.revision,
+                    "archived": topic.archived_at.is_some()})
+            })
             .collect();
         let mut ancestry =
             vec![json!({"id":record.id,"role":record.role(),"title":record.title()})];
@@ -386,7 +401,8 @@ impl Workspace {
             serde_json::to_string_pretty(&ancestry)?,
         );
         context.insert("context/existing_records.json".into(),
-            serde_json::to_string_pretty(&json!({"target": target, "topics": topics, "sections": sections, "baseline": baseline,
+            serde_json::to_string_pretty(&json!({"target": target, "target_fields": target_fields,
+                "child_categories": child_categories, "topics": topics, "sections": sections, "baseline": baseline,
                 "read_only_materials": materials, "content_template": {"id": target_template.id,"version":target_template.version},
                 "current_evaluation_id": record.identifier("current_evaluation_id")?}))?);
         context.insert(
@@ -745,6 +761,7 @@ fn render_prompt(payload: &TaskPayload, templates: &[Template]) -> String {
         - 区分有出处的事实、分析判断和待验证推测。文献列出实际来源和定位。缺少证据时留空。\n\
         - 使用 ResearchAtlas 交换包 1.0，并返回原任务 ID {task_id} 和工作区 ID {workspace_id}。\n\
         - 输出范围以工作区保存的任务约束为准。按明确的稳定 ID 引用已有对象。\n\
+        - 查看 context/existing_records.json 的 target_fields 了解目标的简介和关键词，并核对 child_categories 与 topics，避免重复提出已有方向或选题。\n\
         - 查看 context/existing_records.json 的 sections，将板块 ID 对应到名称和键；只有 allow_update 为 true 且 task.json 中授权的板块可以回写。body_file 为 null 表示未附正文。\n\
         - 回写已有板块时，从 task.json 的 baseline 复制其 revision 和 body_hash，用作 expect_revision 和 expect_body_hash。\n\
         - {attachment_rules}\n\

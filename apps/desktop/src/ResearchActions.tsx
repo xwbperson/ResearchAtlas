@@ -274,6 +274,7 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       {task.output_path && <p className="output-result">{task.output_path}</p>}
     </> : <>
       <fieldset className="task-options" disabled={!!busy}>
+      <p className="quiet-note">任务包会带上当前对象的简介、关键词、分类路径和直属子节点清单。板块正文与文献可按需选取。</p>
       <label>任务类型<select value={taskType} onChange={event => chooseType(event.target.value)}>
         {taskTypes.map(type => <option key={type}>{type}</option>)}
       </select></label>

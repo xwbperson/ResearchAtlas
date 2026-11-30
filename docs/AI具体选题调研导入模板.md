@@ -139,6 +139,8 @@
 
 ## 回写一个已有选题
 
+先读取任务包内 `context/existing_records.json` 的 `target_fields`，结合目标选题的简介、关键词和调研截止日期确定调研范围。若选了已有文献作为材料，可通过 `read_only_materials` 中的 DOI、其他标识或原始链接定位来源。
+
 收到本机导出的任务 ZIP 时，以包内 `task.json` 的实际授权和基线为准。`context/existing_records.json` 的 `sections` 列出本次选中板块的 UUID、`key` 和标题；`allow_update: true` 且同时列在 `task.json` 的 `scope.update_rules` 中的板块才可回写。`body_file` 是本次附带的原文路径，为 `null` 时表示没有附带原文；若任务要求接续原文，应请用户重新生成任务并勾选「附上正文」，不要猜测或覆盖未知原文。旧任务包可能没有 `sections` 映射，需重新生成任务或请用户补充映射。
 
 无附件的任务结果优先返回一个 UTF-8 JSON。下例演示更新一个板块。填写实际任务 ID、工作区 ID、板块 UUID 和基线，多个获准更新的板块各增加一条记录和对应的 `roots` 引用。

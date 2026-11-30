@@ -76,9 +76,11 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
     ws.apply_batch(Uuid::new_v4(),json!({"operations":[
         {"action":"create","id":parent,"kind":"category","fields":{"role":"branch","title":"示例领域"}},
         {"action":"create","id":direction,"kind":"category","fields":{"role":"direction","title":"示例方向","parent_id":parent,
+            "summary":"示例方向的调研边界","keywords":["示例关键词"],
             "content_template_id":content.id,"content_template_version":content.version}},
         {"action":"create","id":topic,"kind":"topic","fields":{"title":"现有选题","direction_id":direction}},
-        {"action":"create","id":reference,"kind":"reference","fields":{"type":"article","title":"选定的文献","doi":"10.0000/task-synthetic"}},
+        {"action":"create","id":reference,"kind":"reference","fields":{"type":"article","title":"选定的文献",
+            "doi":"10.0000/task-synthetic","identifiers":{"arxiv":"2601.00001"}}},
         {"action":"create","id":resource,"kind":"resource","fields":{"type":"dataset","title":"未选定的资料"}},
         {"action":"create","id":evaluation,"kind":"evaluation","fields":{"owner_id":direction,"owner_type":"category",
             "owner_role_at_evaluation":"direction","template_snapshot":{"template_id":Uuid::new_v4(),"version":1,"title":"旧评分",
@@ -188,6 +190,8 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
     assert_eq!(tree[0]["id"], json!(parent));
     assert_eq!(tree[1]["id"], json!(direction));
     let records: Value = serde_json::from_str(&files["context/existing_records.json"]).unwrap();
+    assert_eq!(records["target_fields"]["summary"], "示例方向的调研边界");
+    assert_eq!(records["target_fields"]["keywords"], json!(["示例关键词"]));
     assert_eq!(records["topics"][0]["id"], json!(topic));
     assert_eq!(records["sections"].as_array().unwrap().len(), 1);
     assert_eq!(records["sections"][0]["id"], json!(public.id));
@@ -207,6 +211,7 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
     assert_eq!(materials.len(), 1);
     assert_eq!(materials[0]["id"], json!(reference));
     assert_eq!(materials[0]["fields"]["doi"], "10.0000/task-synthetic");
+    assert_eq!(materials[0]["fields"]["identifiers"]["arxiv"], "2601.00001");
     let templates: Vec<Value> = serde_json::from_str(&files["templates/versions.json"]).unwrap();
     assert!(
         templates
@@ -220,4 +225,23 @@ fn official_schemas_accept_the_supplied_examples_and_generated_task() {
             .join("specifications/records.schema.json")
             .is_file()
     );
+
+    let branch_task = ws
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({"target_id":parent,"create_directions":true})).unwrap(),
+        )
+        .unwrap();
+    let output = temp.path().join("领域探索.zip");
+    ws.export_task(branch_task.payload.task_id, &output)
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(fs::File::open(output).unwrap()).unwrap();
+    let records: Value =
+        serde_json::from_reader(archive.by_name("context/existing_records.json").unwrap()).unwrap();
+    assert_eq!(
+        records["child_categories"],
+        json!([{"id":direction,"title":"示例方向",
+            "role":"direction","revision":ws.record(direction).unwrap().revision,"archived":false}])
+    );
+    assert_eq!(records["topics"], json!([]));
 }
