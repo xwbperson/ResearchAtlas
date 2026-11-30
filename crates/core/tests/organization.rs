@@ -1863,6 +1863,81 @@ fn confirmed_history_undo_restores_old_body_and_rejects_later_revisions() {
 }
 
 #[test]
+fn undo_checks_disk_changes_even_when_the_original_batch_only_changed_metadata() {
+    let (_root, ws) = setup();
+    let resource = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"resource","id":resource,"fields":{"title":"原题名","type":"dataset"},"body":"应用内保存的正文"}
+    ]})).unwrap();
+    let original = ws.record(resource).unwrap();
+    let renamed = Uuid::new_v4();
+    ws.apply_batch(renamed,json!({"operations":[
+        {"action":"update","id":resource,"expect_revision":original.revision,"fields":{"title":"修改后的题名"}}
+    ]})).unwrap();
+    let preview = ws.preview_undo(renamed).unwrap();
+    let revision = preview["workspace_revision"].as_i64().unwrap();
+    let path = ws.root().join(original.body_path.unwrap());
+    std::fs::write(&path, "未登记的外部修改").unwrap();
+
+    assert_eq!(ws.preview_undo(renamed).unwrap_err().code, "BODY_CONFLICT");
+    let result = ws.apply_undo(Uuid::new_v4(), renamed, revision, true);
+    assert_eq!(result.unwrap_err().code, "BODY_CONFLICT");
+    assert_eq!(ws.info().unwrap().workspace_revision, revision);
+    assert_eq!(ws.record(resource).unwrap().title(), "修改后的题名");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "未登记的外部修改");
+}
+
+#[test]
+fn undo_cannot_hide_objects_still_used_by_an_open_research_task() {
+    let (_root, ws) = setup();
+    let direction = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(),json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"无线调研","role":"direction"}}
+    ]})).unwrap();
+    let resource = Uuid::new_v4();
+    let created = Uuid::new_v4();
+    ws.apply_batch(created,json!({"operations":[
+        {"action":"create","kind":"resource","id":resource,"fields":{"title":"任务使用的资料","type":"dataset"}}
+    ]})).unwrap();
+    let original = ws.record(resource).unwrap();
+    let task = ws
+        .register_task(
+            Uuid::new_v4(),
+            serde_json::from_value(json!({
+                "target_id":direction,"create_topics":true,"read_only_refs":[resource]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ws.record(resource).unwrap().revision, original.revision);
+
+    let revision = ws.info().unwrap().workspace_revision;
+    let error = ws.preview_undo(created).unwrap_err();
+    assert_eq!(error.code, "UNDO_CONFLICT");
+    assert_eq!(error.details["task_id"], json!(task.payload.task_id));
+    assert_eq!(error.details["record_id"], json!(resource));
+    let applied = ws.apply_undo(Uuid::new_v4(), created, revision, true);
+    assert_eq!(applied.unwrap_err().code, "UNDO_CONFLICT");
+    assert!(ws.record(resource).unwrap().deleted_at.is_none());
+    assert_eq!(ws.info().unwrap().workspace_revision, revision);
+
+    ws.close_task(task.payload.task_id, false).unwrap();
+    let preview = ws.preview_undo(created).unwrap();
+    ws.apply_undo(
+        Uuid::new_v4(),
+        created,
+        preview["workspace_revision"].as_i64().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert!(ws.record(resource).unwrap().deleted_at.is_some());
+    assert_eq!(
+        ws.research_task(task.payload.task_id).unwrap().status,
+        "closed"
+    );
+}
+
+#[test]
 fn restoring_one_historical_body_uses_the_confirmed_hash_and_preserves_newer_metadata() {
     let (_root, ws) = setup();
     let resource = Uuid::new_v4();

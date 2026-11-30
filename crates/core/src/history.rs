@@ -321,14 +321,40 @@ fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
         .filter(|entry| entry.before.is_none())
         .map(|entry| entry.after.id)
         .collect::<HashSet<_>>();
+    let mut current_bodies = Vec::new();
     for entry in &entries {
         let current = require_record(editor.db, entry.after.id)?;
         if current.revision != entry.after.revision {
             return Err(Error::new("UNDO_CONFLICT","对象在此批次后还有改动")
                 .with_details(json!({"id":current.id,"batch_revision":entry.after.revision,"current_revision":current.revision})));
         }
+        if let Some(path) = &current.body_path {
+            let actual = current_hash(&editor.workspace.resolve(path)?)?;
+            if actual != current.body_hash {
+                return Err(Error::new(
+                    "BODY_CONFLICT",
+                    format!("「{}」的正文在磁盘上已变化或缺失，不能撤销此批次。", current.title()),
+                ).with_details(json!({"id":current.id,"path":path,"expected":current.body_hash,"actual":actual})));
+            }
+            current_bodies.push((path.clone(), actual));
+        }
     }
     if !created.is_empty() {
+        let task: Option<(String, String, String)> = editor.db.query_row(
+            "SELECT task.task_id, json_extract(task.payload, '$.target.title'), baseline.key
+             FROM research_tasks AS task, json_each(task.payload, '$.baseline') AS baseline
+             WHERE task.status='open'
+               AND baseline.key IN (SELECT record_id FROM change_entries WHERE operation_id=?1 AND before_json IS NULL)
+             ORDER BY task.task_id, baseline.key LIMIT 1",
+            [batch.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        if let Some((task_id, title, record_id)) = task {
+            return Err(Error::new(
+                "UNDO_CONFLICT",
+                format!("「{title}」的开放调研任务仍使用此批次新增的对象。请先关闭或取消该任务。"),
+            )
+            .with_details(json!({"task_id":task_id,"record_id":record_id})));
+        }
         for (_, record) in records_for_doctor(editor.db)? {
             if affected.contains(&record.id) || record.deleted_at.is_some() {
                 continue;
@@ -453,6 +479,11 @@ fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
             Error::new("UNDO_CONFLICT", "恢复后的父级、关联或模板条件不再成立")
                 .with_details(json!({"id":id,"cause":error}))
         })?;
+    }
+    // The journal validates files it will replace or move. Observe the remaining
+    // files through commit so an external save cannot slip past the preview check.
+    for (path, hash) in current_bodies {
+        editor.files.observe_unmodified(path, hash);
     }
     Ok(())
 }

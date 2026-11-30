@@ -181,6 +181,12 @@ impl FileChanges {
         self.observed.insert(path, hash);
     }
 
+    pub(crate) fn observe_unmodified(&mut self, path: String, hash: Option<String>) {
+        if !self.changes.contains_key(&path) {
+            self.observe(path, hash);
+        }
+    }
+
     pub(crate) fn read_observed(
         &mut self,
         workspace: &Workspace,
