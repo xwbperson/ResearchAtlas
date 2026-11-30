@@ -317,7 +317,9 @@ kbd {
 .tree-search-results .pagination { margin-bottom:0; }
 .tree-search, .toolbar input { min-width: 0; display: block; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); height: 34px; padding: 0 9px; }
 .tree-search { width: calc(100% - 12px); margin: 0 6px 10px; }
-.tree-list { min-height: 0; overflow-y: auto; flex: 1; }
+.tree-list { position:relative; min-height: 0; overflow-y: auto; overflow-anchor:none; flex: 1; }
+.tree-scroll-rows { position:relative; }
+.tree-scroll-rows > .tree-row { position:absolute; inset-inline:0; height:var(--tree-row-height); }
 .tree-row.tree-unclassified { position:sticky; top:0; z-index:1; background:var(--background); border-bottom:1px solid var(--line); }
 .tree-row.tree-unclassified:hover { background:var(--layer); }
 .tree-row.tree-unclassified.active { background:var(--accent-wash); }
