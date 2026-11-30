@@ -48,12 +48,13 @@ const TYPE_LABELS: Record<string,string> = {article:"期刊论文",conference:"�
 const FIELD_LABELS: Record<string,string> = {identifiers:"标准标识",title:"题名",type:"类型",authors:"作者",year:"年份",
   venue:"刊物或会议",publisher:"发布机构",url:"来源网址",abstract:"摘要"};
 
-function Publication({title, citation, pdfs, onRestore, disabled}: {
-  title: string; citation: Citation; pdfs: Pdf[]; onRestore?: (records: ArchivedReferenceRecord[]) => void; disabled?: boolean;
+function Publication({title, citation, pdfs, sourceHashes, onRestore, disabled}: {
+  title: string; citation: Citation; pdfs: Pdf[]; sourceHashes?: ReadonlySet<string>;
+  onRestore?: (records: ArchivedReferenceRecord[]) => void; disabled?: boolean;
 }) {
   const identifiers = Object.entries(citation.identifiers ?? {}).map(([kind, value]) => kind + " " + value);
   return <div className="output-result">
-    <small>{title}</small>
+    <div className="muted">{title}</div>
     <strong>{citation.title}</strong>
     <p className="muted">{[citation.type && (TYPE_LABELS[citation.type] ?? citation.type),
       Array.isArray(citation.authors) ? citation.authors.join("、") : null, citation.year, citation.venue, citation.publisher]
@@ -63,10 +64,9 @@ function Publication({title, citation, pdfs, onRestore, disabled}: {
     {citation.abstract_excerpt && <details><summary>摘要{citation.abstract_truncated ? "（前 1200 字）" : ""}</summary>
       <p style={{whiteSpace:"pre-wrap"}}>{citation.abstract_excerpt}</p></details>}
     {pdfs.map((file,index) => <div key={file.name + file.sha256 + index}>
-      <details>
-        <summary>{file.name} <small>SHA-256 {file.sha256.slice(0, 12)}…{file.archived_records?.length ? " · 附件或关联已归档" : ""}</small></summary>
-        <p className="path-hint"><code>{file.sha256}</code></p>
-      </details>
+      <div>{file.name}{!!file.archived_records?.length && <small className="muted"> · 附件或关联已归档</small>}</div>
+      <small className="path-hint">SHA-256 <code>{file.sha256}</code>
+        {sourceHashes?.has(file.sha256) && " · 与来源文件相同"}</small>
       {!!file.archived_records?.length && onRestore && <Button disabled={disabled} onClick={()=>onRestore(file.archived_records!)}>取消归档此附件</Button>}
     </div>)}
   </div>;
@@ -89,6 +89,7 @@ export function ReferenceImportReview({conflicts, choices, onChange, onRestore, 
     <h3>确认文献及附件</h3>
     <p className="muted" role="status">已选择 {selected} / {conflicts.length}</p>
     {conflicts.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(conflict => {
+      const sourceHashes = new Set(conflict.pdfs.map(file => file.sha256));
       const choice = choices[conflict.record_key];
       const value = choice?.action === "reuse"
         ? (choice.keep_incoming_pdfs ? "versions:" : "reuse:") + choice.id
@@ -101,7 +102,7 @@ export function ReferenceImportReview({conflicts, choices, onChange, onRestore, 
         {(conflict.package_candidates?.length ?? 0) > 0 && <p className="muted">复用包内文献时使用候选文献的书目信息，所关联的选题仍会保留。</p>}
         {conflict.candidates.map((row, index) => <div key={row.id}>
           <Publication title={"本地候选 " + (index + 1) + (row.archived_records?.some(record=>record.kind==="reference") ? " · 已归档" : "")}
-            citation={row.reference} pdfs={row.pdfs} onRestore={onRestore} disabled={disabled}/>
+            citation={row.reference} pdfs={row.pdfs} sourceHashes={sourceHashes} onRestore={onRestore} disabled={disabled}/>
           {!!row.differences?.length && <p className="muted">书目差异：{row.differences.map(field=>FIELD_LABELS[field]??field).join("、")}</p>}
           {!!row.archived_records?.length && <div className="inline-alert">
             <p>复用所需的文献、相同文件或文件关联已归档。可先取消归档，再重新导入；也可选择另建或跳过。</p>
@@ -110,7 +111,7 @@ export function ReferenceImportReview({conflicts, choices, onChange, onRestore, 
           </div>}
         </div>)}
         {(conflict.package_candidates ?? []).map((row, index) => <div key={row.record_key}>
-          <Publication title={"同一数据包中的候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs}/>
+          <Publication title={"同一数据包中的候选 " + (index + 1)} citation={row.reference} pdfs={row.pdfs} sourceHashes={sourceHashes}/>
           {!!row.differences?.length && <p className="muted">书目差异：{row.differences.map(field=>FIELD_LABELS[field]??field).join("、")}</p>}
         </div>)}
         <label>处理「{conflict.source.title}」<select value={value} disabled={disabled} onChange={event => {

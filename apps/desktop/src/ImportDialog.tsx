@@ -155,6 +155,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [referenceChoices, setReferenceChoices] = useState<Record<string, ReferenceChoice>>({});
   const [referenceConflicts, setReferenceConflicts] = useState<ReferenceConflict[]>([]);
   const [referenceRevision, setReferenceRevision] = useState<number | null>(null);
+  const [referenceMetadataKey, setReferenceMetadataKey] = useState<string | null>(null);
   const [archivedReferenceLink,setArchivedReferenceLink]=useState<(ArchivedReferenceRecord&{key:string})|null>(null);
   const recordByKey = new Map(details?.records.map(record => [record.key, record]));
   const titles=useMemo(()=>new Map(details?.records.map(record=>[record.key,record.title])),[details]);
@@ -230,7 +231,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     setReady(null); setDecisions([]); setMerge({}); setSnapshotRevision(null);
   }
 
-  useEffect(()=>{setArchivedReferenceLink(null);},[source?.ticket,context?.id,parent,portable,selectedRoots,skip,
+  useEffect(()=>{setArchivedReferenceLink(null);setReferenceMetadataKey(null);},[source?.ticket,context?.id,parent,portable,selectedRoots,skip,
     mapping,rename,referenceChoices,limits,merge,templateMap,copyTemplates,personal,adoptTemplate,adoptEvaluation]);
   useEffect(()=>{if(!Object.values(rename).some(value=>value.trim()))setRenamesNeedReview(false);},[rename]);
 
@@ -259,7 +260,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     if (busy || submitting.current) return;
     submitting.current = true;
     setBusy("正在读取数据包");
-    setFailure(""); setNotice("");setArchivedReferenceLink(null);
+    setFailure(""); setNotice("");setArchivedReferenceLink(null);setReferenceMetadataKey(null);
     try {
       const selected = directory === undefined ? source : await chooseImport(token, directory);
       if (!selected) return;
@@ -318,7 +319,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     }
     submitting.current = true;
     setBusy(write ? "正在校验并导入" : "正在核对数据差异");
-    setFailure(""); setNotice("");setArchivedReferenceLink(null);
+    setFailure(""); setNotice("");setArchivedReferenceLink(null);setReferenceMetadataKey(null);
     try {
       await withImportJob(async job => {
         const links = returning ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value));
@@ -401,6 +402,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       setReady(null);
       if (error && typeof error === "object" && "details" in error && error.details && typeof error.details === "object") {
         const detail = error.details;
+        if (errorCode(error) === "REFERENCE_METADATA_REQUIRED" && "record_key" in detail && typeof detail.record_key === "string") {
+          setReferenceMetadataKey(detail.record_key);
+        }
         if (errorCode(error) === "TARGET_MAPPING_REQUIRED" && "source_id" in detail) {
           setMissing(String(detail.source_id));
           setExternalQuery("");setExternalTerm(null);setExternalPages([null]);setExternalNext(null);
@@ -682,6 +686,16 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
             else {setSkip(current => [...new Set([...current,missingMapped.key])]); clearSnapshotReview();}
             setMissingMapped(null);setFailure("");setReady(null);
           }}>跳过此记录并继续</Button>}
+        </div>}
+        {referenceMetadataKey && <div className="inline-alert">
+          <p><strong>{titles.get(referenceMetadataKey) || referenceMetadataKey}</strong> 缺少可核对的书目信息。</p>
+          <p>可在来源包补充 DOI、其他标准标识、原始链接，或作者（或发布机构）和年份（或刊物），然后重新读取。</p>
+          <Button onClick={() => {
+            setReferenceChoices(current => ({...current,[referenceMetadataKey]:{action:"skip"}}));
+            setRename(current => { const next = {...current}; delete next[referenceMetadataKey]; return next; });
+            clearSnapshotReview();setReferenceMetadataKey(null);
+            setNotice(`已选择跳过「${titles.get(referenceMetadataKey) || referenceMetadataKey}」，请重新点击导入。`);
+          }}>跳过这篇文献及其关联</Button>
         </div>}
         {archivedReferenceLink && <div className="inline-alert">
           <p>复用的文献关联已归档。可单独取消归档后继续，也可排除此关联；取消归档不会随取消导入而撤销。</p>
