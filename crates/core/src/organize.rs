@@ -13,6 +13,15 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+const UNCLASSIFIED_TITLE: &str = "未分类";
+
+pub(crate) fn is_unclassified_root(record: &Record) -> bool {
+    record.kind == Kind::Category
+        && record.scope_id.is_none()
+        && record.role() == "branch"
+        && normalize(record.title()) == UNCLASSIFIED_TITLE
+}
+
 pub(crate) fn unclassified_destination(editor: &mut Editor<'_>, kind: Kind) -> Result<Uuid> {
     unclassified_destination_with_ids(editor, kind, Uuid::new_v4(), Uuid::new_v4())
 }
@@ -29,7 +38,7 @@ pub(crate) fn unclassified_destination_with_ids(
             "未分类只接收分类、方向或具体选题",
         ));
     }
-    let root = staging_category(editor, "未分类", "branch", None, root_id)?;
+    let root = staging_category(editor, UNCLASSIFIED_TITLE, "branch", None, root_id)?;
     match kind {
         Kind::Topic => {
             staging_category(editor, "待归类选题", "direction", Some(root), direction_id)
@@ -48,7 +57,7 @@ pub(crate) fn existing_unclassified_destination(
             "未分类只接收分类、方向或具体选题",
         ));
     }
-    let Some(root) = find_staging_category(db, "未分类", "branch", None)? else {
+    let Some(root) = find_staging_category(db, UNCLASSIFIED_TITLE, "branch", None)? else {
         return Ok(None);
     };
     if kind == Kind::Category {

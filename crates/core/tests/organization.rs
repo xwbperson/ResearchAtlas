@@ -538,6 +538,77 @@ fn unclassified_keeps_subtrees_and_topic_content_when_deleting_a_category() {
 }
 
 #[test]
+fn a_deleted_topic_can_restore_to_unclassified_with_its_body_and_references() {
+    let (root, ws) = setup();
+    let [direction, topic, paper, link] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"role":"direction","title":"原方向"}},
+        {"action":"create","kind":"topic","id":topic,"fields":{"title":"待恢复选题","direction_id":direction}},
+        {"action":"create","kind":"reference","id":paper,"fields":{"title":"共享文献","type":"article"}},
+        {"action":"create","kind":"relation","id":link,"fields":{"relation_type":"reference_link","from_id":topic,"from_type":"topic","to_id":paper,"to_type":"reference"}}
+    ]})).unwrap();
+    let section = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(topic),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
+    let body = "# 保存的正文\n";
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":section.id,"expect_revision":section.revision,"expect_body_hash":null,"body":body}
+    ]})).unwrap();
+    let original_body = ws.record(section.id).unwrap().body_path.unwrap();
+    soft_delete(&ws, topic);
+    soft_delete(&ws, direction);
+    let deleted = ws.record(topic).unwrap();
+    let request = json!({"id":topic,"expect_revision":deleted.revision,"descendants":true});
+    assert_eq!(
+        dispatch(&ws, "topic restore", request.clone())
+            .unwrap_err()
+            .code,
+        "INVALID_PARENT"
+    );
+    let mut request = request;
+    request["unclassified"] = json!(true);
+    let trash_body = ws
+        .root()
+        .join(ws.record(section.id).unwrap().body_path.unwrap());
+    let detached = root.path().join("待复原正文.md");
+    std::fs::rename(&trash_body, &detached).unwrap();
+    let before = ws.info().unwrap();
+    assert!(dispatch(&ws, "topic restore", request.clone()).is_err());
+    assert_eq!(ws.info().unwrap(), before);
+    assert!(ws.tree(Default::default()).unwrap().is_empty());
+    assert_eq!(ws.record(topic).unwrap(), deleted);
+    std::fs::rename(detached, &trash_body).unwrap();
+
+    dispatch(&ws, "topic restore", request).unwrap();
+    let restored = ws.record(topic).unwrap();
+    let staging = ws.record(restored.scope_id.unwrap()).unwrap();
+    assert_eq!(staging.title(), "待归类选题");
+    assert_eq!(
+        ws.record(staging.scope_id.unwrap()).unwrap().title(),
+        "未分类"
+    );
+    assert!(ws.record(direction).unwrap().deleted_at.is_some());
+    assert!(ws.record(paper).unwrap().deleted_at.is_none());
+    assert!(ws.record(link).unwrap().deleted_at.is_none());
+    assert_eq!(
+        ws.record(section.id).unwrap().body_path.as_deref(),
+        Some(original_body.as_str())
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.root().join(original_body)).unwrap(),
+        body
+    );
+    assert!(!trash_body.exists());
+    assert!(ws.doctor().unwrap().healthy);
+}
+
+#[test]
 fn a_deleted_branch_can_restore_to_root_after_its_former_parent_is_deleted() {
     let (_root, ws) = setup();
     let parent = Uuid::new_v4();

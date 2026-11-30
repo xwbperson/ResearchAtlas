@@ -119,6 +119,8 @@ enum Mutation {
         parent_id: Option<Uuid>,
         #[serde(default)]
         to_root: bool,
+        #[serde(default)]
+        unclassified: bool,
     },
 }
 
@@ -610,16 +612,25 @@ impl<'a> Editor<'a> {
         descendants: bool,
         parent_id: Option<Uuid>,
         to_root: bool,
+        unclassified: bool,
     ) -> Result<Vec<Record>> {
         let Some(delete_batch) = first.delete_batch_id else {
             return Err(Error::new("INVALID_INPUT", "此对象未在回收站中"));
         };
-        if to_root && parent_id.is_some() {
-            return Err(Error::new(
-                "INVALID_INPUT",
-                "恢复到根目录时不能同时指定上级",
-            ));
+        if usize::from(to_root) + usize::from(unclassified) + usize::from(parent_id.is_some()) > 1 {
+            return Err(Error::new("INVALID_INPUT", "恢复时只能选择一个目标位置"));
         }
+        let parent_id = if unclassified {
+            if crate::organize::is_unclassified_root(&first) {
+                return Err(Error::new(
+                    "INVALID_PARENT",
+                    "请将未分类恢复到原位置，或指定其他位置",
+                ));
+            }
+            Some(crate::organize::unclassified_destination(self, first.kind)?)
+        } else {
+            parent_id
+        };
         if to_root || parent_id.is_some() {
             let parent_field = match first.kind {
                 Kind::Category => "parent_id",
@@ -1068,9 +1079,10 @@ fn execute_batch(editor: &mut Editor<'_>, batch: Batch, preview: bool) -> Result
                     descendants,
                     parent_id,
                     to_root,
+                    unclassified,
                 } => {
                     let record = editor.check_baseline(id, expect_revision)?;
-                    json!(editor.restore(record, descendants, parent_id, to_root)?)
+                    json!(editor.restore(record, descendants, parent_id, to_root, unclassified)?)
                 }
             };
             Ok(value)

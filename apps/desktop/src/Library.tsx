@@ -182,6 +182,12 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
     setJumpSection(id);setTab("content");
   }
 
+  async function openManagement() {
+    try {
+      if (await guard.check()) setManagement(true);
+    } catch(error) {onError(error);}
+  }
+
   return <>
     <div className="detail-top">
       <nav className="breadcrumbs" aria-label="分类路径">
@@ -206,7 +212,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
             void (async()=>{try{if (await guard.check()) setLinking(true);}catch(error){onError(error);}})();
           }}>关联资料</Button>
           <Button icon={History} onClick={()=>setHistory(true)} aria-label="历史记录" title="历史记录"/>
-          <Button icon={Ellipsis} onClick={()=>setManagement(true)} aria-label="更多管理操作" title="更多管理操作"/>
+          <Button icon={Ellipsis} onClick={()=>void openManagement()} aria-label="更多管理操作" title="更多管理操作"/>
           {(direction || isUnclassifiedRoot(item)) && <Button icon={Plus} variant="primary" onClick={() => onCreate("topic")}>新建选题</Button>}
           {branch && <Button icon={Plus} variant="primary" onClick={() => onCreate("direction")}>新建方向</Button>}
         </div>

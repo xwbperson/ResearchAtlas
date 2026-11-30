@@ -356,6 +356,14 @@ fn action_command(group: &'static str, action: &'static str) -> Command {
                 .help("完整备份 ZIP 文件"),
         );
     }
+    if matches!(group, "category" | "topic") && action == "restore" {
+        command = command.arg(
+            Arg::new("unclassified")
+                .long("unclassified")
+                .action(ArgAction::SetTrue)
+                .help("恢复到未分类"),
+        );
+    }
     command
 }
 
@@ -448,6 +456,12 @@ fn payload(arguments: &ArgMatches, group: &str, action: &str) -> Result<Value> {
     if matches!(action, "move" | "restore") {
         if let Some(parent) = parent {
             map.insert("parent_id".into(), json!(parent));
+        }
+        if matches!(group, "category" | "topic")
+            && action == "restore"
+            && arguments.get_flag("unclassified")
+        {
+            map.insert("unclassified".into(), Value::Bool(true));
         }
     } else if matches!(action, "create" | "add" | "update")
         && !matches!(group, "workspace" | "task" | "attachment")
