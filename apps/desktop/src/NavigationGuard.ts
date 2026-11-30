@@ -1,4 +1,8 @@
-type EditorCheck = () => Promise<boolean>;
+interface EditorRegistration {
+  container: () => HTMLElement | null;
+  save: () => void;
+  check: () => Promise<boolean>;
+}
 
 export const EDITOR_STATUS = {
   conflict: {text: "正文有冲突", tone: "warning"},
@@ -19,7 +23,7 @@ export type EditorStatus = keyof typeof EDITOR_STATUS;
 const statusPriority = Object.keys(EDITOR_STATUS) as EditorStatus[];
 
 export class NavigationGuard {
-  private readonly editors = new Set<EditorCheck>();
+  private readonly editors = new Set<EditorRegistration>();
   private readonly editorStatuses = new Map<string, EditorStatus>();
   private readonly statusListeners = new Set<() => void>();
   private editorStatus: EditorStatus | null = null;
@@ -28,9 +32,25 @@ export class NavigationGuard {
     return this.editors.size > 0;
   }
 
-  register(check: EditorCheck) {
-    this.editors.add(check);
-    return () => { this.editors.delete(check); };
+  register(editor: EditorRegistration) {
+    this.editors.add(editor);
+    return () => { this.editors.delete(editor); };
+  }
+
+  saveFocused(focused: Element | null) {
+    if (!focused) return;
+    const dialog = focused.closest("dialog");
+    let fallback: EditorRegistration | undefined;
+    for (const editor of [...this.editors].reverse()) {
+      const container = editor.container();
+      if (!container || container.closest("dialog") !== dialog) continue;
+      if (container.contains(focused)) {
+        editor.save();
+        return;
+      }
+      fallback ??= editor;
+    }
+    fallback?.save();
   }
 
   getEditorStatus = () => this.editorStatus;
@@ -51,8 +71,8 @@ export class NavigationGuard {
   }
 
   async check() {
-    for (const check of [...this.editors].reverse()) {
-      if (this.editors.has(check) && !await check()) return false;
+    for (const editor of [...this.editors].reverse()) {
+      if (this.editors.has(editor) && !await editor.check()) return false;
     }
     return true;
   }

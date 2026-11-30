@@ -24,6 +24,14 @@ function sameDraft(left: Draft | null, right: Draft | null) {
 
 interface CitationConnection {link:Item;path:string[]}
 
+interface BodySaveRequest {
+  id:string;
+  body:string;
+  expect_revision:number;
+  expect_body_hash:string|null;
+  operation_id:string;
+}
+
 export function MarkdownView({ text, token, guard, citationOwnerId, onChanged }: {
   text:string; token:string; guard?:NavigationGuard; citationOwnerId?:string; onChanged:()=>void;
 }) {
@@ -133,10 +141,12 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const latestText = useRef("");
   const rescuedText = useRef<string | null>(null);
   const savedPromise = useRef<Promise<boolean> | null>(null);
+  const pendingSave = useRef<BodySaveRequest | null>(null);
   const knownDraft = useRef<Draft | null>(null);
   const draftWrite = useRef<Promise<void> | null>(null);
   const discardingRef = useRef(false);
   const generation = useRef(0);
+  const editorRoot = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
   const shown = useDeferredValue(text);
@@ -206,6 +216,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     const draft = await request<Draft | null>(token, "section draft-load", { id });
     if (run !== generation.current || !active.current) return;
     knownDraft.current = draft;
+    pendingSave.current = null;
     setLoaded(data);
     setSaved(false);
     setConflict(null);
@@ -237,21 +248,27 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       return Promise.resolve(false);
     }
     const body = latestText.current;
-    const operationId = crypto.randomUUID();
+    const previous = pendingSave.current;
+    const attempt = previous?.id === id && previous.body === body &&
+      previous.expect_revision === loaded.record.revision && previous.expect_body_hash === loaded.record.body_hash
+      ? previous : {id,body,expect_revision:loaded.record.revision,expect_body_hash:loaded.record.body_hash,
+        operation_id:crypto.randomUUID()};
+    pendingSave.current = attempt;
     setSaving(true);
     const run = (async () => {
       try {
         await draftWrite.current;
         const savedDraft = knownDraft.current;
-        const result = await request<BatchResult>(token, group + " set-content", {
-          id,
-          expect_revision: loaded.record.revision,
-          expect_body_hash: loaded.record.body_hash,
-          operation_id: operationId,
-          body,
+        const result = await request<BatchResult>(token, group + " set-content", {...attempt}).catch(async error=>{
+          const receipt=await request<BatchResult|null>(token,"batch status",{
+            operation_id:attempt.operation_id,
+          }).catch(()=>null);
+          if(!receipt)throw error;
+          return receipt;
         });
-        const saved = result.data.results[0];
+        const saved = result.data.results.find(record=>record.id===id);
         if (!saved) throw new Error("保存结果缺少对象");
+        pendingSave.current = null;
         if (active.current) {
           setLoaded({ record: saved, actual_hash: saved.body_hash, body, state: "available" });
           setSaved(true);
@@ -300,7 +317,9 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   }, [canEdit, dirty, failure, preferences.autoSave, save, text]);
 
   const checkNavigation = useRef<() => Promise<boolean>>(async () => true);
+  const saveShortcut = useRef<() => void>(() => {});
   useLayoutEffect(() => {
+    saveShortcut.current = () => { void save(true); };
     checkNavigation.current = async () => {
       if (discardingRef.current || fileBusyRef.current) return false;
       if (savedPromise.current) return savedPromise.current;
@@ -310,17 +329,15 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       return false;
     };
   }, [dirty, save]);
-  useLayoutEffect(() => guard.register(() => checkNavigation.current()), [guard]);
+  useLayoutEffect(() => guard.register({
+    container:()=>editorRoot.current,
+    save:()=>saveShortcut.current(),
+    check:()=>checkNavigation.current(),
+  }), [guard]);
 
   useEffect(() => {
     let subscribed=true;
     let check=0;
-    function saveShortcut(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        void save(true);
-      }
-    }
     function checkDisk() {
       if (saving || discardingRef.current || !loaded) return;
       const run = ++check;
@@ -347,7 +364,6 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
         setNote("已读取磁盘上的新版本");
       }).catch(error => { if (subscribed && active.current && check===run) setFailure(errorText(error)); });
     }
-    window.addEventListener("keydown", saveShortcut);
     window.addEventListener("focus", checkDisk);
     let unlisten:(()=>void)|undefined;
     void listen<{token:string;ids:string[]}>("researchatlas-markdown",event=>{
@@ -356,10 +372,9 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     if (loaded && !conflict && item.revision>loaded.record.revision) checkDisk();
     return () => {
       subscribed=false;unlisten?.();
-      window.removeEventListener("keydown", saveShortcut);
       window.removeEventListener("focus", checkDisk);
     };
-  }, [conflict, group, id, item.revision, loaded, save, saving, setDraftText, storeDraft, token]);
+  }, [conflict, group, id, item.revision, loaded, saving, setDraftText, storeDraft, token]);
 
   async function rescue(copy: boolean) {
     const body = latestText.current;
@@ -402,6 +417,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       if (newerDraft) throw new Error("工作区出现了新草稿，当前编辑内容已保留，请重新打开后处理。");
       if (!active.current) return;
       if (latestText.current !== discardedBody) throw new Error("编辑内容已改变，新内容已保留。");
+      pendingSave.current = null;
       setLoaded(data);
       setDraftText(data.body ?? "");
       setSaved(false);
@@ -478,7 +494,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     {failure && <Button onClick={() => void load().catch(error => setFailure(errorText(error)))}>重新读取</Button>}
   </Empty>;
 
-  return <section className="editor" onKeyDown={findShortcut}>
+  return <section ref={editorRoot} className="editor" onKeyDown={findShortcut}>
     <div className="editor-heading">
       <div>
         <h2>{label(loaded.record)}</h2>

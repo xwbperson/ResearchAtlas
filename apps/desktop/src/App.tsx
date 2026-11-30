@@ -139,14 +139,19 @@ export function App() {
   useEffect(() => {
     if (!token || recoveryRequired) return;
     function keyboard(event: KeyboardEvent) {
-      if (!transitioning.current && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if (transitioning.current || !(event.ctrlKey || event.metaKey) || event.isComposing) return;
+      const key = event.key.toLowerCase();
+      if (key === "k") {
         event.preventDefault();
         setSearch(true);
+      } else if (key === "s") {
+        event.preventDefault();
+        guard.saveFocused(event.target instanceof Element ? event.target : document.activeElement);
       }
     }
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [token, recoveryRequired]);
+  }, [guard, token, recoveryRequired]);
   useEffect(()=>{
     if(!token)return;
     let active=true;
