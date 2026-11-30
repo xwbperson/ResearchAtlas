@@ -2,7 +2,7 @@ use crate::batch::{Editor, NewRecord, bind_template, bound_template, ensure_acti
 use crate::diagnostics::parse_id;
 use crate::domain::{ensure_structure, is_content_owner};
 use crate::journal::derived_uuid;
-use crate::records::{active_children, find_identity, normalize, require_record};
+use crate::records::{active_children, find_identity, normalize, require_record, required_string};
 use crate::templates::{
     DIRECTORY_TEMPLATE_ID, Template, default_template, directory_template, equivalent_template,
     persist_template, template_by_version,
@@ -343,12 +343,7 @@ pub(crate) fn apply_template(
             .as_str()
             .ok_or_else(|| Error::new("INVALID_TEMPLATE", "板块定义缺少键"))?;
         if let Some(mut section) = find_identity(editor.db, Kind::Section, Some(owner.id), key)? {
-            section.fields.insert("title".into(), spec["title"].clone());
-            section.fields.insert("sort_order".into(), json!(index));
-            // A local personal flag protects existing text even if the new template changes the default.
-            if spec["personal"] == Value::Bool(true) {
-                section.fields.insert("personal".into(), Value::Bool(true));
-            }
+            apply_section_metadata(&mut section, spec, index);
             updated.push(editor.save(section, false)?.id);
         }
     }
@@ -356,6 +351,15 @@ pub(crate) fn apply_template(
     Ok(
         json!({"owner":owner.id,"template":template,"matched":updated,"progress_before":before,"progress_after":progress(editor.db,&owner)?}),
     )
+}
+
+fn apply_section_metadata(section: &mut Record, spec: &Value, index: usize) {
+    section.fields.insert("title".into(), spec["title"].clone());
+    section.fields.insert("sort_order".into(), json!(index));
+    // Existing personal notes stay personal even if the new template changes its default.
+    if spec["personal"] == Value::Bool(true) {
+        section.fields.insert("personal".into(), Value::Bool(true));
+    }
 }
 
 fn available_template(db: &Connection, id: Uuid, version: u32, role: &str) -> Result<Template> {
@@ -391,6 +395,13 @@ fn cross_references(db: &Connection, id: Uuid, kind: &str) -> Result<Vec<Record>
 
 pub(crate) fn progress(db: &Connection, record: &Record) -> Result<Value> {
     let template = bound_template(db, record)?;
+    Ok(template_progress(
+        &template,
+        &active_children(db, Kind::Section, record.id)?,
+    ))
+}
+
+fn template_progress(template: &Template, sections: &[Record]) -> Value {
     let mut tracked: HashSet<_> = template.definition["sections"]
         .as_array()
         .into_iter()
@@ -401,7 +412,7 @@ pub(crate) fn progress(db: &Connection, record: &Record) -> Result<Value> {
         .filter_map(|item| item["key"].as_str())
         .collect();
     let mut organized = 0;
-    for section in active_children(db, Kind::Section, record.id)? {
+    for section in sections {
         if let Some(key) = section.fields.get("key").and_then(Value::as_str) {
             if section.fields.get("personal") == Some(&Value::Bool(true)) {
                 tracked.remove(key);
@@ -414,12 +425,59 @@ pub(crate) fn progress(db: &Connection, record: &Record) -> Result<Value> {
     }
     let total = tracked.len();
     let ratio = (total > 0).then(|| organized as f64 / total as f64);
-    Ok(
-        json!({"tracked":total,"organized":organized,"ratio":ratio,"template_id":template.id,"version":template.version}),
-    )
+    json!({"tracked":total,"organized":organized,"ratio":ratio,"template_id":template.id,"version":template.version})
 }
 
 impl Workspace {
+    pub(crate) fn preview_content_template(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        version: u32,
+    ) -> Result<Value> {
+        self.read(|db, _| {
+            let owner = require_record(db, owner)?;
+            ensure_active(&owner)?;
+            if !is_content_owner(owner.kind) {
+                return Err(Error::new("INVALID_TEMPLATE", "请选择可绑定内容模板的对象"));
+            }
+            let current = bound_template(db, &owner)?;
+            let template = available_template(db, id, version, owner.role())?;
+            let specs = template.definition["sections"].as_array()
+                .ok_or_else(|| Error::new("INVALID_TEMPLATE", "内容模板缺少板块定义"))?;
+            let sections = active_children(db, Kind::Section, owner.id)?;
+            let before = template_progress(&current, &sections);
+            let mut existing = sections.into_iter().map(|section| {
+                Ok((required_string(&section.fields, "key")?.to_owned(), section))
+            }).collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+            let mut rows = Vec::new();
+            let mut updated = Vec::new();
+            for (index, spec) in specs.iter().enumerate() {
+                let key = spec["key"].as_str().ok_or_else(|| Error::new("INVALID_TEMPLATE", "板块定义缺少键"))?;
+                if let Some(mut section) = existing.remove(key) {
+                    let previous = section.fields.clone();
+                    apply_section_metadata(&mut section, spec, index);
+                    let state = if previous == section.fields { "unchanged" } else { "updated" };
+                    rows.push(json!({"key":key,"title":section.title(),"action":state,
+                        "previous_title":previous["title"],"order_changed":previous["sort_order"]!=section.fields["sort_order"],
+                        "personal_changed":previous["personal"]!=section.fields["personal"],"archived":section.archived_at.is_some()}));
+                    updated.push(section);
+                } else {
+                    rows.push(json!({"key":key,"title":spec["title"],"action":"created"}));
+                }
+            }
+            for (key, section) in existing {
+                rows.push(json!({"key":key,"title":section.title(),"action":"kept","archived":section.archived_at.is_some()}));
+                updated.push(section);
+            }
+            let after = template_progress(&template, &updated);
+            let revision: i64 = db.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?;
+            Ok(json!({"workspace_revision":revision,"owner_revision":owner.revision,
+                "current_template":{"title":current.title,"version":current.version},
+                "sections":rows,"progress_before":before,"progress_after":after}))
+        })
+    }
+
     pub fn content_progress(&self, id: Uuid) -> Result<Value> {
         self.read(|db, _| {
             let owner = require_record(db, id)?;

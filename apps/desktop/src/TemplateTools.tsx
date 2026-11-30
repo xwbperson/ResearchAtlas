@@ -1,9 +1,19 @@
 import { useEffect, useState } from "react";
 import { Layers, Plus } from "lucide-react";
-import { errorText, field, label, request, type Item, type Template } from "./api";
+import { errorCode, errorText, field, label, request, type Item, type Template } from "./api";
 import { Button, Modal } from "./components";
 
 interface Progress { tracked:number;organized:number;ratio:number|null;version:number }
+
+interface TemplateApplication {
+  workspace_revision:number;
+  owner_revision:number;
+  current_template:{title:string;version:number};
+  sections:Array<{key:string;title:string;action:"created"|"updated"|"kept"|"unchanged";
+    previous_title?:string;order_changed?:boolean;personal_changed?:boolean;archived?:boolean}>;
+  progress_before:Progress;
+  progress_after:Progress;
+}
 
 export function ContentProgress({token,owner,epoch}: {token:string;owner:string;epoch:number}){
   const [result,setResult]=useState<Progress|null>(null);
@@ -27,6 +37,8 @@ export function ApplyContentTemplate({token,item,onClose,onChanged}:{
   const [key,setKey]=useState("");
   const [busy,setBusy]=useState(false);
   const [failure,setFailure]=useState("");
+  const [preview,setPreview]=useState<{key:string;data:TemplateApplication}|null>(null);
+  const [retry,setRetry]=useState(0);
   const role=field(item,"role",item.kind);
   useEffect(()=>{
     let active=true;
@@ -35,30 +47,69 @@ export function ApplyContentTemplate({token,item,onClose,onChanged}:{
       const candidates=list.filter(template=>template.kind==="content"&&template.applicable_to.includes(role));
       setTemplates(candidates);
       const selected=candidates.find(template=>template.id===item.fields.content_template_id&&template.version===item.fields.content_template_version)??candidates[0];
-      if(selected)setKey(selected.id+"/"+selected.version);
+      if(selected)setKey(previous=>candidates.some(candidate=>candidate.id+"/"+candidate.version===previous)
+        ? previous : selected.id+"/"+selected.version);
+      else setFailure("没有适用的内容模板。");
     }).catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
-  },[item.fields.content_template_id,item.fields.content_template_version,role,token]);
+  },[item.fields.content_template_id,item.fields.content_template_version,role,token,retry]);
+  const template=templates.find(candidate=>candidate.id+"/"+candidate.version===key);
+  const application=preview?.key===key?preview.data:null;
+  useEffect(()=>{
+    if(!template)return;
+    let active=true;
+    setPreview(null);
+    void request<TemplateApplication>(token,"template application-preview",{
+      owner_id:item.id,template_id:template.id,template_version:template.version,
+    }).then(data=>{if(active)setPreview({key,data});})
+      .catch(error=>{if(active)setFailure(errorText(error));});
+    return()=>{active=false;};
+  },[token,item.id,key,template,retry]);
+
   async function apply(){
-    const template=templates.find(candidate=>candidate.id+"/"+candidate.version===key);
-    if(!template||busy)return;
+    if(!template||!application||busy)return;
     setBusy(true);setFailure("");
     try{
-      const fresh=await request<Item>(token,"record get",{id:item.id});
-      const options={owner_id:item.id,expect_revision:fresh.revision,template_id:template.id,template_version:template.version};
-      const checked=await request<{workspace_revision:number}>(token,"template apply-version",{...options,preview:true});
-      await request(token,"template apply-version",{...options,expect_workspace_revision:checked.workspace_revision,confirmed:true});
+      await request(token,"template apply-version",{
+        owner_id:item.id,expect_revision:application.owner_revision,template_id:template.id,template_version:template.version,
+        expect_workspace_revision:application.workspace_revision,confirmed:true,
+      });
       onChanged();onClose();
-    }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
+    }catch(error){
+      if(["PLAN_STALE","REVISION_CONFLICT"].includes(errorCode(error))) {
+        setPreview(null);setFailure("工作区已变化，请重新查看模板影响。");
+      }else setFailure(errorText(error));
+    }finally{setBusy(false);}
   }
   return <Modal title={"应用内容模板 · "+label(item)} wide onClose={()=>{if(!busy)onClose();}}>
-    <label>绑定版本<select value={key} disabled={busy} onChange={event=>{setKey(event.target.value);setFailure("");}}>
+    <label>绑定版本<select value={key} disabled={busy||!templates.length} onChange={event=>{setKey(event.target.value);setFailure("");}}>
       {templates.map(template=><option key={template.id+"/"+template.version} value={template.id+"/"+template.version}>{template.title} · v{template.version}</option>)}
     </select></label>
+    {!application&&!failure&&<p className="muted" role="status">{template?"正在读取模板影响":"正在读取适用模板"}</p>}
+    {application&&<TemplateChanges preview={application}/>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>取消</Button>
-      <Button icon={Layers} variant="primary" onClick={()=>void apply()} disabled={!key||busy}>应用版本</Button></div>
+      {failure&&!application&&<Button disabled={busy} onClick={()=>{setFailure("");setRetry(value=>value+1);}}>重新读取</Button>}
+      <Button icon={Layers} variant="primary" onClick={()=>void apply()} disabled={!application||busy}>应用版本</Button></div>
   </Modal>;
+}
+
+function TemplateChanges({preview}:{preview:TemplateApplication}) {
+  const count=(action:TemplateApplication["sections"][number]["action"])=>preview.sections.filter(row=>row.action===action).length;
+  const progress=(value:Progress)=>value.tracked?`${value.organized} / ${value.tracked} 已整理`:"没有可跟踪板块";
+  const affected=preview.sections.filter(row=>row.action!=="unchanged");
+  return <div className="quiet-note">
+    <p>当前模板 · {preview.current_template.title} v{preview.current_template.version}</p>
+    <p>调研进度 · {progress(preview.progress_before)} → {progress(preview.progress_after)}</p>
+    <p>新增空板块 {count("created")} 个 · 更新属性 {count("updated")} 个 · 保留 {count("kept")+count("unchanged")} 个。已有正文保留。</p>
+    {affected.length>0&&<details open><summary>板块变化</summary><ul className="task-list">
+      {affected.map(row=><li key={row.key}>
+        <strong>{row.previous_title&&row.previous_title!==row.title?`${row.previous_title} → ${row.title}`:row.title}</strong>
+        <small>{[row.action==="created"?"新增空板块":row.action==="kept"?"保留模板之外的板块":"更新模板属性",
+          row.order_changed&&"调整顺序",row.personal_changed&&"标记为个人笔记",row.archived&&"已归档"].filter(Boolean).join(" · ")}</small>
+      </li>)}
+    </ul></details>}
+  </div>;
 }
 
 export function EditTemplateVersion({token,source,nextVersion,onClose,onSaved}:{

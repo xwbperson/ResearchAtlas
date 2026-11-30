@@ -226,7 +226,7 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
         {words(item, "keywords").map((keyword, index) => <span className="tag" key={keyword + index}>{keyword}</span>)}
       </div>
       <div className="detail-progress"><ContentProgress token={token} owner={item.id} epoch={epoch}/>
-        <Button variant="ghost" onClick={()=>setTemplate(true)}>应用内容模板</Button></div>
+        <Button variant="ghost" onClick={()=>void guard.check().then(ready=>{if(ready)setTemplate(true);}).catch(onError)}>应用内容模板</Button></div>
     </div>
     <nav className="tabs" aria-label="详情页签">
       {tabs.map(value => <button type="button" key={value} aria-current={value === tab ? "page" : undefined}

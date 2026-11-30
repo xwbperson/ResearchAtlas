@@ -141,6 +141,33 @@ fn a_new_content_template_version_binds_only_on_confirmation_and_preserves_the_b
     let preview = ws
         .preview_batch(json!({"operations":[action(false)]}))
         .unwrap();
+    let displayed = dispatch(
+        &ws,
+        "template application-preview",
+        json!({
+            "owner_id":direction,"template_id":template,"template_version":2
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        displayed["owner_revision"],
+        json!(ws.record(direction).unwrap().revision)
+    );
+    assert_eq!(
+        displayed["workspace_revision"],
+        preview["workspace_revision"]
+    );
+    assert_eq!(
+        displayed["progress_before"],
+        preview["results"][0]["progress_before"]
+    );
+    assert_eq!(
+        displayed["progress_after"],
+        preview["results"][0]["progress_after"]
+    );
+    assert_eq!(displayed["sections"][0]["previous_title"], "自定义概述名称");
+    assert_eq!(displayed["sections"][0]["order_changed"], true);
+    assert_eq!(displayed["sections"][1]["action"], "created");
     assert_eq!(ws.content_progress(direction).unwrap()["version"], 1);
     ws.apply_batch(Uuid::new_v4(),json!({"expect_workspace_revision":preview["workspace_revision"],"operations":[action(true)]})).unwrap();
     assert_eq!(ws.content_progress(direction).unwrap()["version"], 2);

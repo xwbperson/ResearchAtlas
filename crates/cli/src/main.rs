@@ -169,7 +169,14 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "template",
         "模板版本",
-        &["list", "get", "export", "create-version", "apply-version"],
+        &[
+            "list",
+            "get",
+            "export",
+            "create-version",
+            "application-preview",
+            "apply-version",
+        ],
     ),
     (
         "prompt",

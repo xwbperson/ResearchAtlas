@@ -496,6 +496,11 @@ fn dispatch_inner(
                 .ok_or_else(|| Error::new("INVALID_INPUT", "请提供版本定义"))?;
             workspace.create_template_version(operation, decode(template)?)
         }
+        ("template", "application-preview") => workspace.preview_content_template(
+            id(&payload, "owner_id")?,
+            id(&payload, "template_id")?,
+            decode(payload["template_version"].clone())?,
+        ),
         ("template", "apply-version") => run_single(
             workspace,
             &payload,
