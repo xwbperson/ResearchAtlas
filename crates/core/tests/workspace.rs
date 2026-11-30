@@ -1861,6 +1861,8 @@ fn material_summary_keeps_per_owner_links_and_excludes_unrelated_or_archived_top
     let temp = tempfile::tempdir().unwrap();
     let ws = Workspace::create(temp.path().join("工作区"), "材料汇总").unwrap();
     let [
+        branch,
+        branch_section,
         direction,
         other,
         topic,
@@ -1871,7 +1873,8 @@ fn material_summary_keeps_per_owner_links_and_excludes_unrelated_or_archived_top
         resource,
     ] = std::array::from_fn(|_| Uuid::new_v4());
     ws.apply_batch(Uuid::new_v4(), json!({"operations":[
-        {"action":"create","id":direction,"kind":"category","fields":{"title":"本方向","role":"direction"}},
+        {"action":"create","id":branch,"kind":"category","fields":{"title":"普通分类","role":"branch"}},
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"本方向","role":"direction","parent_id":branch}},
         {"action":"create","id":other,"kind":"category","fields":{"title":"其他方向","role":"direction"}},
         {"action":"create","id":topic,"kind":"topic","fields":{"title":"直属选题","direction_id":direction}},
         {"action":"create","id":cross,"kind":"topic","fields":{"title":"交叉选题","direction_id":other}},
@@ -1880,7 +1883,11 @@ fn material_summary_keeps_per_owner_links_and_excludes_unrelated_or_archived_top
         {"action":"create","kind":"relation","fields":{"from_id":cross,"from_type":"topic",
          "to_id":direction,"to_type":"category","relation_type":"secondary_direction"}},
         {"action":"create","id":reference,"kind":"reference","fields":{"title":"汇总文献","type":"article"}},
-        {"action":"create","id":resource,"kind":"resource","fields":{"title":"汇总数据集","type":"dataset"}}
+        {"action":"create","id":resource,"kind":"resource","fields":{"title":"汇总数据集","type":"dataset"}},
+        {"action":"create","id":branch_section,"kind":"section","fields":{"owner_id":branch,"owner_type":"category",
+          "key":"custom_materials","title":"分类资料"}},
+        {"action":"create","kind":"relation","fields":{"from_id":branch_section,"from_type":"section",
+          "to_id":reference,"to_type":"reference","relation_type":"reference_link"}}
     ]})).unwrap();
     let section = ws
         .list_records(RecordQuery {
@@ -2008,6 +2015,12 @@ fn material_summary_keeps_per_owner_links_and_excludes_unrelated_or_archived_top
         json!([section.title()])
     );
     assert_eq!(section_material["items"][0]["to"]["id"], json!(resource));
+    let branch_materials = summary(json!({"owner_id":branch,"to_types":["reference","resource"]}));
+    let items = branch_materials["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["owner"]["id"], json!(branch_section));
+    assert_eq!(items[0]["to"]["id"], json!(reference));
+    assert_eq!(items[0]["owner_path"], json!(["普通分类", "分类资料"]));
     assert_eq!(ws.info().unwrap(), start);
 }
 

@@ -325,9 +325,8 @@ impl Workspace {
             let workspace_revision = db.query_row(
                 "SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0),
             )?;
-            let direction = root.kind == Kind::Category && root.role() == "direction";
             if root.deleted_at.is_some() || !crate::domain::supports_attachments(root.kind)
-                || (!query.direct_only && !(root.kind == Kind::Topic || direction))
+                || (!query.direct_only && !matches!(root.kind, Kind::Category | Kind::Topic))
             {
                 return Err(Error::new("INVALID_PARENT", "请选择支持资料关联的活动对象"));
             }

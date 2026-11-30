@@ -191,7 +191,9 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
 }) {
   const role = field(target, "role", target.kind);
   const [sections, setSections] = useState<Item[]>([]);
-  const [materials, setMaterials] = useState<Item[]>([]);
+  const [materials, setMaterials] = useState<{ item: Item; sources: Set<string> }[] | null>(null);
+  const [materialAttempt, setMaterialAttempt] = useState(0);
+  const [materialFailure, setMaterialFailure] = useState("");
   const taskTypes = role === "topic" ? ["具体选题调研", "研究方案与创新点分析", "补充文献", "重新评估"] :
     role === "branch" ? ["科研方向探索", "领域文献调研"] : ["方向调研", "具体选题挖掘", "方向前沿更新", "补充文献", "重新评估"];
   const [taskType, setTaskType] = useState(taskTypes[0]);
@@ -221,16 +223,39 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
       if (active) setSections(items.filter(item => item.fields.personal !== true)
         .sort((left, right) => Number(left.fields.sort_order ?? 0) - Number(right.fields.sort_order ?? 0)));
     }).catch(error => { if (active) setFailure(errorText(error)); });
-    void readAll(token,"relation list",{scope_id:target.id}).then(items => {
-      const ids = new Set(items.filter(link => ["reference_link", "resource_link"].includes(field(link, "relation_type")))
-        .map(link => field(link, "to_id")));
-      return Promise.all([...ids].map(id => request<Item>(token, "record get", { id })));
-    }).then(items => {
-      if (active) setMaterials(items.filter(item => item.deleted_at === null)
-        .sort((left, right) => label(left).localeCompare(label(right))));
-    }).catch(error => { if (active) setFailure(errorText(error)); });
     return () => { active = false; };
   }, [target.id, task, token]);
+  useEffect(() => {
+    if (!materialAttempt || task) return;
+    let active = true;
+    setMaterialFailure("");
+    async function loadMaterials() {
+      type Link = { to: Item; owner: Item; owner_path: string[] };
+      const unique = new Map<string, { item: Item; sources: Set<string> }>();
+      let cursor: string | null = null;
+      let revision: number | null = null;
+      do {
+        const page: List<Link> & { workspace_revision: number } = await request(token, "relation materials", {
+          owner_id: target.id, to_types: ["reference", "resource"], cursor, limit: 200,
+        });
+        if (!active) return;
+        if (revision !== null && revision !== page.workspace_revision) {
+          throw new Error("工作区在读取期间发生变化，请重新读取资料。");
+        }
+        revision = page.workspace_revision;
+        cursor = page.next_cursor;
+        for (const { to, owner, owner_path } of page.items) {
+          if (owner.kind === "section" && owner.fields.personal === true) continue;
+          const material = unique.get(to.id) ?? { item: to, sources: new Set<string>() };
+          material.sources.add(owner_path.join(" / "));
+          unique.set(to.id, material);
+        }
+      } while (cursor);
+      setMaterials([...unique.values()].sort((a, b) => label(a.item).localeCompare(label(b.item), "zh-CN")));
+    }
+    void loadMaterials().catch(error => { if (active) setMaterialFailure(errorText(error)); });
+    return () => { active = false; };
+  }, [materialAttempt, target.id, task, token]);
   function chooseType(type:string) {
     setTaskType(type);
     setOptions(previous=>({...previous,
@@ -306,10 +331,21 @@ export function TaskDialog({ token, target, onClose, onChanged }: {
             onChange={event => setProvidedSections(current => chooseId(current,item.id,event.target.checked))}/>附上正文</label>
         </div>)}</div>
       </details>}
-      {!!materials.length && <details className="task-sections"><summary>附上现有关联的文献与资源</summary>
-        {materials.map(item => <label key={item.id} className="check-field"><input type="checkbox" checked={providedMaterials.includes(item.id)}
-          onChange={event => setProvidedMaterials(current => chooseId(current, item.id, event.target.checked))}/>{label(item)}</label>)}
-      </details>}
+      <details className="task-sections" onToggle={event => {
+        if (event.currentTarget.open) setMaterialAttempt(attempt => attempt || 1);
+      }}>
+        <summary>附上现有关联的文献与资源{providedMaterials.length > 0 && ` · 已选 ${providedMaterials.length} 项`}</summary>
+        {materialFailure ? <>
+          <p className="form-error" role="alert">{materialFailure}</p>
+          <Button onClick={() => setMaterialAttempt(attempt => attempt + 1)}>重新读取资料</Button>
+        </> : !materials ? <p className="muted" role="status">正在读取关联资料</p>
+          : !materials.length ? <p className="muted">没有可附带的关联资料</p>
+          : <div>{materials.map(({ item, sources }) => <label key={item.id} className="check-field">
+            <input type="checkbox" checked={providedMaterials.includes(item.id)}
+              onChange={event => setProvidedMaterials(current => chooseId(current, item.id, event.target.checked))}/>
+            <span>{label(item)}<br/><small className="muted">{[...sources].join("、")}</small></span>
+          </label>)}</div>}
+      </details>
       </fieldset>
     </>}
     {busy && <p role="status" className="quiet-note">{busy}</p>}
