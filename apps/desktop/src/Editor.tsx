@@ -134,6 +134,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const [discarding, setDiscarding] = useState(false);
   const [properties, setProperties] = useState(false);
   const [history, setHistory] = useState(false);
+  const [diskBody, setDiskBody] = useState<{path:string;sha256:string;revision:number;body:string}|null>(null);
   const [fileBusy, setFileBusy] = useState(false);
   const fileBusyRef = useRef(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -212,7 +213,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     const run = ++generation.current;
     setFailure("");
     setNote("");
-    const data = await request<Markdown>(token, group + " get", { id });
+    const data = await request<Markdown>(token, group + " get", { id, check_unregistered:true });
     const draft = await request<Draft | null>(token, "section draft-load", { id });
     if (run !== generation.current || !active.current) return;
     knownDraft.current = draft;
@@ -297,7 +298,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
           id, body: draftBody, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
         });
         if (["BODY_CONFLICT", "REVISION_CONFLICT"].includes(errorCode(error))) {
-          const current = await request<Markdown>(token, group + " get", { id }).catch(() => null);
+          const current = await request<Markdown>(token, group + " get", { id, check_unregistered:true }).catch(() => null);
           if (active.current && current) setConflict(current);
         }
         return false;
@@ -341,11 +342,11 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     function checkDisk() {
       if (saving || discardingRef.current || !loaded) return;
       const run = ++check;
-      void request<Markdown>(token, group + " get", { id }).then(current => {
-        if (!subscribed || check!==run || !active.current || savedPromise.current || discardingRef.current ||
+      void request<Markdown>(token, group + " get", { id, check_unregistered:true }).then(current => {
+        if (!subscribed || check!==run || !active.current || savedPromise.current || fileBusyRef.current || discardingRef.current ||
           current.record.revision<loaded.record.revision) return;
         if (current.actual_hash===loaded.actual_hash && current.state===loaded.state) {
-          if (current.record.revision>loaded.record.revision) setLoaded(current);
+          if (current.record.revision>loaded.record.revision || current.unregistered_file!==loaded.unregistered_file) setLoaded(current);
           return;
         }
         if (latestText.current !== (loaded.body ?? "")) {
@@ -400,8 +401,8 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       await draftWrite.current;
       const draft = await request<Draft | null>(token, "section draft-load", { id });
       if (!sameDraft(draft, knownDraft.current)) throw new Error("工作区草稿已被其他操作更改，当前编辑内容已保留，请重新打开后处理。");
-      const disk = await request<Markdown>(token, group + " get", { id });
-      if (disk.body === null) throw new Error("磁盘正文不可读取，当前草稿已保留。");
+      const disk = await request<Markdown>(token, group + " get", { id, check_unregistered:true });
+      if (disk.body === null && disk.state !== "unregistered") throw new Error("磁盘正文不可读取，当前草稿已保留。");
       if (draft) {
         const cleared = await request<boolean>(token, "section draft-clear", { id, expected_draft: draft });
         if (!cleared) throw new Error("工作区草稿刚刚发生变化，当前编辑内容已保留，请重新打开后处理。");
@@ -411,8 +412,8 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
         setDraftStored(false);
         setNote("编辑内容仍在内存，可以复制或另存草稿");
       }
-      const data = await request<Markdown>(token, group + " get", { id });
-      if (data.body === null) throw new Error("磁盘正文不可读取，当前编辑内容已保留。");
+      const data = await request<Markdown>(token, group + " get", { id, check_unregistered:true });
+      if (data.body === null && data.state !== "unregistered") throw new Error("磁盘正文不可读取，当前编辑内容已保留。");
       const newerDraft = await request<Draft | null>(token, "section draft-load", { id });
       if (newerDraft) throw new Error("工作区出现了新草稿，当前编辑内容已保留，请重新打开后处理。");
       if (!active.current) return;
@@ -431,6 +432,36 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       discardingRef.current = false;
       if (active.current) setDiscarding(false);
     }
+  }
+
+  async function reviewDiskBody() {
+    if (fileBusyRef.current || savedPromise.current || dirty || discardingRef.current) return;
+    fileBusyRef.current = true;
+    setFileBusy(true);
+    setFailure("");
+    try {
+      const review = await request<NonNullable<typeof diskBody>>(token, group + " review-disk-body", {id});
+      if (active.current) setDiskBody(review);
+    } catch (error) { if (active.current) setFailure(errorText(error)); }
+    finally { fileBusyRef.current = false; if (active.current) setFileBusy(false); }
+  }
+
+  async function adoptDiskBody() {
+    if (!diskBody || fileBusyRef.current || dirty) return;
+    fileBusyRef.current = true;
+    setFileBusy(true);
+    setFailure("");
+    try {
+      const {data:{record}} = await request<{data:{record:Item}}>(token, group + " adopt-disk-body", {
+        id,expect_revision:diskBody.revision,sha256:diskBody.sha256,
+      });
+      if (!active.current) return;
+      const body = diskBody.body.replace(/^\uFEFF/, "");
+      setLoaded({record,body,state:"available",actual_hash:record.body_hash});
+      setDraftText(body); setSaved(true); setConflict(null); setDiskBody(null); setNote("已登记磁盘正文");
+      onSaved();
+    } catch (error) { if (active.current) { setDiskBody(null); setFailure(errorText(error)); } }
+    finally { fileBusyRef.current = false; if (active.current) setFileBusy(false); }
   }
 
   async function importBody() {
@@ -517,6 +548,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       {group !== "prompt" && <Button icon={History} disabled={saving || fileBusy || discarding} onClick={() => { void (async () => {
         if (!dirty || await save(true)) setHistory(true);
       })(); }}>历史记录</Button>}
+      {loaded.unregistered_file && <Button disabled={dirty || fileBusy || saving || discarding} onClick={() => void reviewDiskBody()}>核对磁盘正文</Button>}
       {canEdit && <Button icon={Search} disabled={discarding} aria-expanded={findOpen} onClick={openFindReplace}>查找替换</Button>}
     </div>}
     {failure && <div className="inline-alert" role="alert">
@@ -535,6 +567,15 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
         setNote("已采用磁盘基线，当前编辑区仍保留草稿");
       }}>保留编辑区内容并采用磁盘基线</Button>
     </section>}
+    {diskBody && <Modal title="登记磁盘正文" wide onClose={() => { if (!fileBusy) setDiskBody(null); }}>
+      <p className="path-hint">{diskBody.path}</p>
+      <label>当前磁盘正文<textarea className="prompt-preview" readOnly value={diskBody.body}/></label>
+      <p className="muted">登记后，此文件将作为当前对象的正式正文。</p>
+      <div className="modal-actions">
+        <Button onClick={() => setDiskBody(null)} disabled={fileBusy}>取消</Button>
+        <Button variant="primary" onClick={() => void adoptDiskBody()} disabled={fileBusy}>登记正文</Button>
+      </div>
+    </Modal>}
     {!bodyAvailable && <div className="inline-alert">
       {loaded.state === "external_edit" ? "磁盘正文有外部改动，等待工作区同步后可编辑。"
         : loaded.state === "missing" ? "正文文件缺失，需从工作区诊断处理。" : "正文当前无法作为 UTF-8 Markdown 使用。"}

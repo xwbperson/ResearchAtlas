@@ -306,6 +306,11 @@ fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
             .with_details(json!({"operation_id":operation_id,"committed_at":committed_at})));
     }
     let mut entries = history_records(editor.db, batch)?;
+    let adopted_body: Option<String> = editor.db.query_row(
+        "SELECT json_extract(result_json, '$.data.adopted_body') FROM committed_operations WHERE operation_id=?1",
+        [batch.to_string()], |row| row.get(0),
+    ).optional()?.flatten();
+    let adopted_body = adopted_body.as_deref().map(parse_id).transpose()?;
     if entries.is_empty() {
         return Err(Error::new(
             "NO_UNDO_RECORDS",
@@ -437,7 +442,9 @@ fn revert(editor: &mut Editor<'_>, batch: Uuid) -> Result<()> {
                         )?;
                     }
                     None => {
-                        if let Some(actual) = actual {
+                        if Some(current.id) != adopted_body
+                            && let Some(actual) = actual
+                        {
                             editor.files.remove(path.clone(), actual)?;
                         }
                     }

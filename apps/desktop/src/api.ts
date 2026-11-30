@@ -104,6 +104,7 @@ export interface Markdown {
   body: string | null;
   actual_hash: string | null;
   state: "available" | "unregistered" | "missing" | "external_edit" | "invalid_utf8";
+  unregistered_file?: string | null;
 }
 export interface Draft { id: string; body: string; base_revision: number; base_hash: string | null; saved_at?: string }
 export interface Template {

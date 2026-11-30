@@ -826,10 +826,53 @@ fn an_explicit_null_baseline_is_required_for_the_first_resource_body() {
         .unwrap_err();
     assert_eq!(conflict.code, "BODY_CONFLICT");
     assert_eq!(
-        fs::read_to_string(occupied_path).unwrap(),
+        fs::read_to_string(&occupied_path).unwrap(),
         "未由工作区登记的合成正文"
     );
     assert_eq!(ws.record(occupied_id).unwrap(), original);
+
+    let review = || {
+        research_core::dispatch(&ws, "resource review-disk-body", json!({"id":occupied_id}))
+            .unwrap()
+    };
+    let adopt = |review: &Value| {
+        research_core::dispatch(
+            &ws,
+            "resource adopt-disk-body",
+            json!({
+                "id":occupied_id,"expect_revision":review["revision"],"sha256":review["sha256"]
+            }),
+        )
+    };
+    let first_review = review();
+    assert_eq!(first_review["body"], "未由工作区登记的合成正文");
+    let newer_text = "\u{feff}合成磁盘认领示例\r\n";
+    fs::write(&occupied_path, newer_text).unwrap();
+    assert_eq!(adopt(&first_review).unwrap_err().code, "BODY_CONFLICT");
+    assert_eq!(ws.record(occupied_id).unwrap(), original);
+    let second_review = review();
+    let receipt = adopt(&second_review).unwrap();
+    assert_eq!(fs::read(&occupied_path).unwrap(), newer_text.as_bytes());
+    assert_eq!(
+        ws.record(occupied_id).unwrap().body_hash,
+        Some(second_review["sha256"].as_str().unwrap().into())
+    );
+    let matches =
+        research_core::dispatch(&ws, "search query", json!({"query":"认领示例"})).unwrap();
+    assert_eq!(matches["items"][0]["record"]["id"], json!(occupied_id));
+    assert_eq!(adopt(&second_review).unwrap_err().code, "REVISION_CONFLICT");
+
+    let operation = Uuid::parse_str(receipt["operation_id"].as_str().unwrap()).unwrap();
+    let undo = ws.preview_undo(operation).unwrap();
+    ws.apply_undo(
+        Uuid::new_v4(),
+        operation,
+        undo["workspace_revision"].as_i64().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(ws.markdown(occupied_id).unwrap().state, "unregistered");
+    assert_eq!(fs::read(occupied_path).unwrap(), newer_text.as_bytes());
 }
 
 fn asset_package(

@@ -131,6 +131,21 @@ fn dispatch_inner(
         ("record", "list") => Ok(json!(workspace.list_records(decode(payload)?)?)),
         ("record", "get") => Ok(json!(workspace.record(id(&payload, "id")?)?)),
         ("section" | "resource" | "prompt", "get") => get_markdown(workspace, group, &payload),
+        ("section" | "resource", "review-disk-body") => workspace.review_unregistered_body(
+            id(&payload, "id")?,
+            group_kind(group).expect("Markdown record type"),
+        ),
+        ("section" | "resource", "adopt-disk-body") => workspace.adopt_unregistered_body(
+            optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4),
+            id(&payload, "id")?,
+            group_kind(group).expect("Markdown record type"),
+            payload["expect_revision"]
+                .as_i64()
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供已核对的对象修订"))?,
+            payload["sha256"]
+                .as_str()
+                .ok_or_else(|| Error::new("INVALID_INPUT", "请提供已核对的正文 SHA-256"))?,
+        ),
         ("section", "progress") => workspace.content_progress(id(&payload, "id")?),
         ("section", "export") => {
             let id = id(&payload, "id")?;
@@ -746,7 +761,14 @@ fn get_markdown(workspace: &Workspace, group: &str, payload: &Value) -> Result<V
     } else {
         workspace.register_external_markdown(id)?
     };
-    Ok(json!(markdown))
+    let mut response = json!(markdown);
+    if payload["check_unregistered"] == true && markdown.state == "unregistered" {
+        response["unregistered_file"] = json!(workspace.read(|db, _| {
+            let current = crate::records::require_record(db, id)?;
+            workspace.unregistered_body_path(db, &current)
+        })?);
+    }
+    Ok(response)
 }
 
 fn run_single(workspace: &Workspace, payload: &Value, command: Value) -> Result<Value> {

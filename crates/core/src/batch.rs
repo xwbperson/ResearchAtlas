@@ -1220,6 +1220,109 @@ impl Workspace {
         self.markdown(id)
     }
 
+    pub(crate) fn unregistered_body_path(
+        &self,
+        db: &Connection,
+        record: &Record,
+    ) -> Result<Option<String>> {
+        if !matches!(record.kind, Kind::Section | Kind::Resource)
+            || record.deleted_at.is_some()
+            || record.body_path.is_some()
+            || record.body_hash.is_some()
+        {
+            return Ok(None);
+        }
+        let owner = if record.kind == Kind::Section {
+            let owner = require_record(db, required_id(&record.fields, "owner_id")?)?;
+            ensure_active(&owner)?;
+            Some((owner.kind, owner.id))
+        } else {
+            None
+        };
+        let path = record.kind.body_path(record.id, owner)?;
+        if self.resolve(&path)?.is_file() {
+            return Ok(Some(path));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn review_unregistered_body(
+        &self,
+        id: Uuid,
+        kind: Kind,
+    ) -> Result<serde_json::Value> {
+        self.read(|db, _| {
+            let record = require_record(db, id)?;
+            let (path, hash, text) = self.read_unregistered_body(db, &record, kind)?;
+            Ok(json!({"path":path,"sha256":hash,"revision":record.revision,"body":text}))
+        })
+    }
+
+    fn read_unregistered_body(
+        &self,
+        db: &Connection,
+        record: &Record,
+        kind: Kind,
+    ) -> Result<(String, String, String)> {
+        if record.kind != kind {
+            return Err(Error::new("RECORD_KIND_MISMATCH", "对象类型与命令不符"));
+        }
+        let path = self
+            .unregistered_body_path(db, record)?
+            .ok_or_else(|| Error::new("BODY_NOT_ADOPTABLE", "预定路径没有可登记的未纳管正文"))?;
+        let bytes = std::fs::read(self.resolve(&path)?)?;
+        let hash = digest(&bytes);
+        let text = String::from_utf8(bytes)
+            .map_err(|_| Error::new("INVALID_UTF8", "磁盘正文无法作为 UTF-8 Markdown 读取"))?;
+        Ok((path, hash, text))
+    }
+
+    pub(crate) fn adopt_unregistered_body(
+        &self,
+        operation: Uuid,
+        id: Uuid,
+        kind: Kind,
+        revision: i64,
+        expected: &str,
+    ) -> Result<Value> {
+        if !valid_hash(expected) {
+            return Err(invalid_field("sha256", "须提供已核对的正文 SHA-256"));
+        }
+        self.write_transaction(
+            operation,
+            &json!({"adopt_body":id,"kind":kind,"revision":revision,"sha256":expected}),
+            |db, files| {
+                let mut editor = Editor::new(self, db, files, operation, "manual");
+                let mut record = editor.check_baseline(id, revision)?;
+                let (path, hash, text) = self.read_unregistered_body(db, &record, kind)?;
+                if hash != expected {
+                    return Err(Error::new("BODY_CONFLICT", "磁盘正文已变化，请重新核对"));
+                }
+                editor.files.observe(path.clone(), Some(hash.clone()));
+                record.body_path = Some(path);
+                record.body_hash = Some(hash);
+                record
+                    .fields
+                    .insert("verification_status".into(), json!("unverified"));
+                if kind == Kind::Section
+                    && record.fields.get("content_status") == Some(&json!("empty"))
+                    && !text.strip_prefix('\u{feff}').unwrap_or(&text).is_empty()
+                {
+                    record
+                        .fields
+                        .insert("content_status".into(), json!("draft"));
+                }
+                let saved = editor.save(record, false)?;
+                editor.touch_owner(&saved)?;
+                let changes = editor.finish()?;
+                Ok((
+                    true,
+                    json!({"record":saved,"changes":changes,"adopted_body":id}),
+                ))
+            },
+        )
+    }
+
     pub fn synchronize_markdown(&self) -> Result<usize> {
         self.synchronize_markdown_observed(|_, _| Ok(()))
     }
