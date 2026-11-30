@@ -247,6 +247,26 @@ pub(crate) fn find_identity(
 
 pub(crate) fn record_page(connection: &Connection, query: RecordQuery) -> Result<RecordPage> {
     let limit = query.limit.unwrap_or(100).clamp(1, 1_000) as usize;
+    let trash_roots = query.deleted_only && query.trash_roots_only;
+    let (after_cursor, order) = if trash_roots {
+        if let Some(cursor) = query.cursor {
+            let present: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND deleted_at IS NOT NULL)",
+                [cursor.to_string()],
+                |row| row.get(0),
+            )?;
+            if !present {
+                return Err(Error::new("PLAN_STALE", "回收站已变化，请重新读取列表"));
+            }
+        }
+        (
+            "(?6 IS NULL OR deleted_at < (SELECT deleted_at FROM records WHERE id=?6)
+                OR (deleted_at = (SELECT deleted_at FROM records WHERE id=?6) AND id > ?6))",
+            "deleted_at DESC, id",
+        )
+    } else {
+        ("(?6 IS NULL OR id > ?6)", "id")
+    };
     let mut statement = connection.prepare(&format!(
         "SELECT {COLUMNS} FROM records
          WHERE (?1 IS NULL OR kind = ?1)
@@ -270,8 +290,8 @@ pub(crate) fn record_page(connection: &Connection, query: RecordQuery) -> Result
                          END
                      )
              ))
-             AND (?6 IS NULL OR id > ?6)
-         ORDER BY id LIMIT ?7"
+             AND {after_cursor}
+         ORDER BY {order} LIMIT ?7"
     ))?;
     let rows = statement.query_map(
         params![
@@ -283,7 +303,7 @@ pub(crate) fn record_page(connection: &Connection, query: RecordQuery) -> Result
             query.cursor.map(|id| id.to_string()),
             (limit + 1) as i64,
             query.deleted_only,
-            query.deleted_only && query.trash_roots_only,
+            trash_roots,
         ],
         read_record,
     )?;

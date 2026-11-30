@@ -24,7 +24,7 @@ export interface Item {
 export interface TrashPurgePreview {
   batch_id: string;
   workspace_revision: number;
-  items: { id: string; title: string; kind: RecordKind; parent: string | null; deleted_at: string | null }[];
+  items: { id: string; title: string; kind: RecordKind; parent: string | null; deleted_at: string | null; is_root: boolean }[];
   blockers: { reason: string; related_id: string }[];
 }
 

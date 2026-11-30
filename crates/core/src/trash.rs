@@ -39,6 +39,7 @@ struct TrashItem {
     title: String,
     parent: Option<String>,
     deleted_at: Option<String>,
+    is_root: bool,
 }
 
 #[derive(Serialize)]
@@ -53,9 +54,25 @@ impl Workspace {
             let records = deleted_batch(db, batch)?;
             let mut files = FileChanges::default();
             let blockers = dependencies(self, db, batch, &records, &mut files)?;
+            let members: HashSet<_> = records.iter().map(|record| record.id).collect();
             let items = records
                 .into_iter()
                 .map(|record| {
+                    let extra_parent = match record.kind {
+                        Kind::AttachmentFolder => record.identifier("owner_id")?,
+                        Kind::Relation
+                            if record.fields.get("relation_type").and_then(Value::as_str)
+                                == Some("attachment_link") =>
+                        {
+                            record.identifier("folder_id")?
+                        }
+                        _ => None,
+                    };
+                    let is_root = !record
+                        .scope_id
+                        .into_iter()
+                        .chain(extra_parent)
+                        .any(|id| members.contains(&id));
                     let parent = record
                         .scope_id
                         .or(record.identifier("owner_id")?)
@@ -67,6 +84,7 @@ impl Workspace {
                         title: record.title().to_owned(),
                         parent,
                         deleted_at: record.deleted_at,
+                        is_root,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;

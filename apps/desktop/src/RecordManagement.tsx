@@ -340,8 +340,20 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     setFailure("");
     try{
       const result=await trashPage(token,cursor);
-      setRows(previous=>[...previous,...result.items]);setCursor(result.next_cursor);
-    }catch(error){setFailure(errorText(error));}finally{setBusy(false);}
+      setRows(previous=>{
+        const seen=new Set(previous.map(item=>item.id));
+        return [...previous,...result.items.filter(item=>!seen.has(item.id))];
+      });
+      setCursor(result.next_cursor);
+    }catch(error){
+      if(errorCode(error)==="PLAN_STALE"){
+        setSelected(null);
+        setRows([]);
+        setCursor(null);
+        setVersion(index=>index+1);
+        setNotice("回收站已有变化，已重置分页。");
+      }else setFailure(errorText(error));
+    }finally{setBusy(false);}
   }
   async function restore(){
     if(!selected||busy)return;
@@ -388,16 +400,16 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     } catch (error) { setFailure(errorText(error)); }
     finally { setBusy(false); }
   }
-  const ordered=[...rows].sort((left,right)=>(right.deleted_at??"").localeCompare(left.deleted_at??""));
+  const purgeRoots=purge?.preview.items.filter(item=>item.is_root)??[];
   return <Modal title="工作区回收站" wide onClose={()=>{if (!busy) onClose();}}>
     {notice&&<p role="status">{notice}</p>}
     {loading&&<p role="status">正在读取回收站</p>}
-    {!loading&&<div className="task-list">{ordered.map(item=><button type="button" key={item.id}
+    {!loading&&<div className="task-list">{rows.map(item=><button type="button" key={item.id}
       className={"recent-row"+(selected?.id===item.id?" selected":"")} disabled={busy||!!purge}
       onClick={()=>{setSelected(item);setDestination("original");setFailure("");setNotice("");}}>
       <Trash2 size={16}/><span><strong>{label(item)}</strong><small>{itemType(item)} · {item.deleted_at?new Date(item.deleted_at).toLocaleString():""}</small></span>
     </button>)}</div>}
-    {!loading&&!ordered.length&&!failure&&<Empty icon={Trash2} title="回收站为空"/>}
+    {!loading&&!rows.length&&!failure&&<Empty icon={Trash2} title="回收站为空"/>}
     {!loading&&cursor&&<Button disabled={busy||!!purge} onClick={()=>void more()}>加载更多</Button>}
     {selected&&!purge&&<>
       <p className="muted">原位置 {originalParent ? label(originalParent)+(originalParent.deleted_at?"（已删除）":"")
@@ -418,6 +430,9 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     </>}
     {purge&&<section aria-label="永久清理预览">
       <h3>清理此批次的 {purge.preview.items.length} 个对象</h3>
+      <ul className="task-list" aria-label="本批清理的上层对象">
+        {purgeRoots.map(item=><li key={item.id}>{item.title || item.id}{item.parent && ` · 原位置 ${item.parent}`}</li>)}
+      </ul>
       <p className="muted">删除批次 {purge.preview.batch_id}
         {purge.preview.items[0]?.deleted_at && <> · {new Date(purge.preview.items[0].deleted_at).toLocaleString()}</>}
       </p>
@@ -438,10 +453,10 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
         <Button disabled={busy} onClick={()=>{setPurge(null);setConfirmation("");setFailure("");}}>返回</Button>
         <Button disabled={busy} onClick={()=>void reviewPurge()}>重新预览</Button>
         <Button variant="danger" icon={Trash2} onClick={()=>void confirmPurge()}
-          disabled={busy||purge.preview.blockers.length>0||confirmation!=="永久清理"}>确认永久清理</Button>
+          disabled={busy||purge.preview.blockers.length>0||confirmation!=="永久清理"}>确认清理此批次</Button>
       </> : <>
         <Button onClick={onClose} disabled={busy}>关闭</Button>
-        <Button onClick={()=>void reviewPurge()} disabled={!selected?.delete_batch_id||busy}>永久清理</Button>
+        <Button onClick={()=>void reviewPurge()} disabled={!selected?.delete_batch_id||busy}>永久清理此批次</Button>
         <Button icon={RotateCcw} variant="primary" onClick={()=>void restore()} disabled={!selected||busy}>恢复</Button>
       </>}
     </div>

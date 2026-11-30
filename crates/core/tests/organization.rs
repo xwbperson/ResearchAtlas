@@ -277,16 +277,25 @@ fn recycling_topic_keeps_shared_papers_and_restores_owned_links_and_folders() {
 fn permanently_purging_reference_removes_its_identifier_index() {
     let (_root, ws) = setup();
     let paper = Uuid::new_v4();
+    let second = Uuid::new_v4();
     ws.apply_batch(
         Uuid::new_v4(),
         json!({"operations":[{"action":"create","kind":"reference","id":paper,
-        "fields":{"title":"待清理文献","type":"article","doi":"10.0000/purged"}}]}),
+        "fields":{"title":"待清理文献","type":"article","doi":"10.0000/purged"}},
+        {"action":"create","kind":"reference","id":second,"fields":{"title":"同批另一篇","type":"article"}}]}),
     )
     .unwrap();
-    soft_delete(&ws, paper);
-    let batch = ws.record(paper).unwrap().delete_batch_id.unwrap();
+    let batch = Uuid::new_v4();
+    let operations: Vec<_> = [paper, second].into_iter().map(|id| {
+        json!({"action":"delete","id":id,"expect_revision":ws.record(id).unwrap().revision})
+    }).collect();
+    ws.apply_batch(batch, json!({"operations":operations}))
+        .unwrap();
     let plan = serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
     assert_eq!(plan["blockers"], json!([]));
+    let items = plan["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item["is_root"] == true));
     ws.apply_trash_purge(
         Uuid::new_v4(),
         batch,
@@ -295,6 +304,7 @@ fn permanently_purging_reference_removes_its_identifier_index() {
     )
     .unwrap();
     assert_eq!(ws.record(paper).unwrap_err().code, "RECORD_NOT_FOUND");
+    assert_eq!(ws.record(second).unwrap_err().code, "RECORD_NOT_FOUND");
     assert!(ws.doctor().unwrap().healthy);
 }
 
@@ -302,7 +312,7 @@ fn permanently_purging_reference_removes_its_identifier_index() {
 fn trash_roots_hide_only_descendants_deleted_with_their_parent() {
     let (_root, ws) = setup();
     let direction = Uuid::new_v4();
-    let topic = Uuid::new_v4();
+    let topic = Uuid::from_u128(u128::MAX);
     ws.apply_batch(
         Uuid::new_v4(),
         json!({"operations":[
@@ -323,6 +333,13 @@ fn trash_roots_hide_only_descendants_deleted_with_their_parent() {
     let independent = sections[0].id;
     soft_delete(&ws, independent);
     soft_delete(&ws, topic);
+    rusqlite::Connection::open(ws.root().join("data/workspace.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE records SET deleted_at='2000-01-01T00:00:00.000Z' WHERE id=?1",
+            [independent.to_string()],
+        )
+        .unwrap();
 
     let list = |roots_only, limit, cursor| {
         ws.list_records(RecordQuery {
@@ -337,6 +354,7 @@ fn trash_roots_hide_only_descendants_deleted_with_their_parent() {
     };
     let first = list(true, 1, None);
     assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].id, topic);
     assert_eq!(first.next_cursor, Some(first.items[0].id));
     let second = list(true, 1, first.next_cursor);
     assert_eq!(second.items.len(), 1);
@@ -697,6 +715,15 @@ fn trash_purge_requires_confirmation_and_removes_only_the_reviewed_batch() {
         .find(|item| item["id"] == json!(direction))
         .unwrap();
     assert_eq!(direction_plan["parent"], "上级");
+    assert_eq!(direction_plan["is_root"], true);
+    assert!(
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["id"] != json!(direction))
+            .all(|item| item["is_root"] == false)
+    );
     assert_eq!(plan["blockers"], json!([]));
     let rev = plan["workspace_revision"].as_i64().unwrap();
     let operation = Uuid::new_v4();
