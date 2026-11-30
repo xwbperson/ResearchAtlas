@@ -55,10 +55,19 @@ pub(crate) fn parse_id(text: &str) -> Result<Uuid> {
 }
 
 pub(crate) fn body_files(db: &Connection) -> Result<Vec<BoundFile>> {
+    read_body_files(db, false)
+}
+
+pub(crate) fn editable_body_files(db: &Connection) -> Result<Vec<BoundFile>> {
+    read_body_files(db, true)
+}
+
+fn read_body_files(db: &Connection, editable_only: bool) -> Result<Vec<BoundFile>> {
     let mut statement = db.prepare(
-        "SELECT id, body_path, body_hash FROM records WHERE body_path IS NOT NULL ORDER BY id",
+        "SELECT id, body_path, body_hash FROM records WHERE body_path IS NOT NULL
+         AND (NOT ?1 OR (deleted_at IS NULL AND source != 'builtin')) ORDER BY id",
     )?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([editable_only], |row| {
         Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
     })?;
     rows.map(|row| {

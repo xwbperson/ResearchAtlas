@@ -1228,27 +1228,39 @@ impl Workspace {
         &self,
         observe: impl Fn(usize, usize) -> Result<()>,
     ) -> Result<usize> {
-        let mut changed = self.read(|db, _| {
+        let files = self.read(|db, _| crate::diagnostics::editable_body_files(db))?;
+        let total = files.len();
+        let mut candidates = Vec::new();
+        // Only the list is read under the workspace lock. Recheck candidates against
+        // current records before registering any changes from the disk scan.
+        for (index, file) in files.into_iter().enumerate() {
+            observe(index, total)?;
+            let Some(id) = file.record else { continue };
+            let path = self.resolve(&file.path)?;
+            if current_hash(&path)?.is_some_and(|hash| hash != file.hash) {
+                candidates.push(id);
+            }
+        }
+        observe(total, total)?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let changed = self.read(|db, _| {
             let mut changed = Vec::new();
-            let files = crate::diagnostics::body_files(db)?;
-            let total = files.len();
-            for (index, file) in files.into_iter().enumerate() {
-                observe(index, total)?;
-                let Some(id) = file.record else { continue };
-                let path = self.resolve(&file.path)?;
-                if current_hash(&path)?.is_some_and(|hash| hash != file.hash)
-                    && describe_markdown(self, require_record(db, id)?)?.state == "external_edit"
+            for id in candidates {
+                if let Some(record) = record_by_id(db, id)?
+                    && record.deleted_at.is_none()
+                    && record.source != "builtin"
+                    && describe_markdown(self, record)?.state == "external_edit"
                 {
                     changed.push(id);
                 }
             }
-            observe(total, total)?;
             Ok(changed)
         })?;
         if changed.is_empty() {
             return Ok(0);
         }
-        changed.sort_unstable();
         self.apply_external_edits(changed)
     }
 
@@ -1282,11 +1294,14 @@ impl Workspace {
                 let mut editor = Editor::new(self, db, files, operation, "external_edit");
                 let mut count = 0;
                 for id in ids {
-                    let markdown = describe_markdown(self, require_record(db, id)?)?;
-                    if markdown.state != "external_edit"
-                        || markdown.record.deleted_at.is_some()
-                        || markdown.record.source == "builtin"
-                    {
+                    let Some(record) = record_by_id(db, id)? else {
+                        continue;
+                    };
+                    if record.deleted_at.is_some() || record.source == "builtin" {
+                        continue;
+                    }
+                    let markdown = describe_markdown(self, record)?;
+                    if markdown.state != "external_edit" {
                         continue;
                     }
                     let mut record = markdown.record;
@@ -1321,5 +1336,51 @@ impl Workspace {
                 ))
             })?;
         Ok(applied["data"]["count"].as_u64().unwrap_or_default() as usize)
+    }
+}
+
+#[cfg(test)]
+mod markdown_scan_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_save_during_disk_scan_is_not_registered_as_an_external_edit() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = Workspace::create(temporary.path().join("workspace"), "正文扫描").unwrap();
+        let direction = Uuid::new_v4();
+        let section = Uuid::new_v4();
+        workspace.apply_batch(Uuid::new_v4(), json!({"operations":[
+            {"action":"create","id":direction,"kind":"category","fields":{"title":"研究方向","role":"direction"}},
+            {"action":"create","id":section,"kind":"section","fields":{"owner_id":direction,"owner_type":"category",
+                "key":"overview","title":"概述"},"body":"旧正文"}
+        ]})).unwrap();
+        let original = workspace.record(section).unwrap();
+        let saved = std::cell::Cell::new(false);
+        let registered = workspace
+            .synchronize_markdown_observed(|_, _| {
+                if !saved.replace(true) {
+                    workspace.apply_batch(
+                        Uuid::new_v4(),
+                        json!({"operations":[
+                            {"action":"update","id":section,"expect_revision":original.revision,
+                                "expect_body_hash":original.body_hash,"body":"应用保存的新正文"}
+                        ]}),
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(registered, 0);
+        let body = workspace.markdown(section).unwrap();
+        assert_eq!(body.body.as_deref(), Some("应用保存的新正文"));
+        assert_eq!(body.record.revision, original.revision + 1);
+        assert_ne!(body.record.source, "external_edit");
+
+        let path = workspace.root().join(body.record.body_path.unwrap());
+        std::fs::write(path, "外部编辑的新正文").unwrap();
+        assert_eq!(workspace.synchronize_markdown().unwrap(), 1);
+        let body = workspace.markdown(section).unwrap();
+        assert_eq!(body.body.as_deref(), Some("外部编辑的新正文"));
+        assert_eq!(body.record.source, "external_edit");
     }
 }

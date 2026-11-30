@@ -55,6 +55,7 @@ export function App() {
   const [includeArchived,setIncludeArchived]=useState(false);
   const [loading, setLoading] = useState(false);
   const [synchronizing, setSynchronizing] = useState(false);
+  const refreshCurrent = useRef<(() => Promise<void>) | null>(null);
   const [observedWorkspace, setObservedWorkspace] = useState<{token: string; info: Info} | null>(null);
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(true);
@@ -154,24 +155,54 @@ export function App() {
   }, [epoch, includeArchived, report, token]);
 
   useEffect(() => {
-    if (!token || recoveryRequired) return;
+    if (!token || recoveryRequired) {
+      setSynchronizing(false);
+      return;
+    }
     let active = true;
-    let checking = false;
-    const checkWorkspace = () => {
-      if (checking || transitioning.current) return;
-      checking = true;
-      void request<Info>(token, "workspace info").then(info => {
-        if (active && !transitioning.current) setObservedWorkspace({token, info});
-      }).catch(error => {
-        if (active && !transitioning.current && errorCode(error) !== "WORKSPACE_LOCKED") report(error);
-      }).finally(() => { checking = false; });
+    let scanning = false;
+    let refreshRequested = false;
+    let revisionCheckRequested = false;
+
+    const reconcile = async (trigger: "open" | "focus" | "refresh") => {
+      if (!active || (trigger !== "open" && transitioning.current)) return;
+      refreshRequested ||= trigger === "refresh";
+      revisionCheckRequested ||= trigger === "focus";
+      if (scanning) return;
+      scanning = true;
+      setSynchronizing(true);
+      try {
+        const registered = await synchronizeWorkspace(token);
+        if (!active) return;
+        const info = !registered && !refreshRequested && revisionCheckRequested && !transitioning.current
+          ? await request<Info>(token, "workspace info") : null;
+        if (!active) return;
+        if (registered > 0 || refreshRequested) {
+          changed();
+        } else if (info && !transitioning.current) {
+          setObservedWorkspace({token, info});
+        }
+      } catch (error) {
+        if (active && (refreshRequested || errorCode(error) !== "WORKSPACE_LOCKED")) report(error);
+        if (active && refreshRequested) changed();
+      } finally {
+        scanning = false;
+        refreshRequested = false;
+        revisionCheckRequested = false;
+        if (active) setSynchronizing(false);
+      }
     };
-    window.addEventListener("focus", checkWorkspace);
+
+    const onFocus = () => void reconcile("focus");
+    refreshCurrent.current = () => reconcile("refresh");
+    window.addEventListener("focus", onFocus);
+    void reconcile("open");
     return () => {
       active = false;
-      window.removeEventListener("focus", checkWorkspace);
+      refreshCurrent.current = null;
+      window.removeEventListener("focus", onFocus);
     };
-  }, [recoveryRequired, report, token]);
+  }, [changed, recoveryRequired, report, token]);
 
   useEffect(() => {
     if (!token || recoveryRequired) return;
@@ -209,18 +240,6 @@ export function App() {
   }, [report, token]);
 
   useEffect(() => {
-    if (!token || recoveryRequired) { setSynchronizing(false); return; }
-    let active = true;
-    setSynchronizing(true);
-    void synchronizeWorkspace(token).then(count => {
-      if (active && count > 0) changed();
-    }).catch(error => {
-      if (active && errorCode(error) !== "WORKSPACE_LOCKED") report(error);
-    }).finally(() => { if (active) setSynchronizing(false); });
-    return () => { active = false; };
-  }, [changed, recoveryRequired, report, token]);
-
-  useEffect(() => {
     let active = true;
     let release: (() => void) | undefined;
     const window = getCurrentWindow();
@@ -243,8 +262,9 @@ export function App() {
   }
 
   async function refreshWorkspace() {
-    if (loading || transitioning.current || !await guard.check() || transitioning.current) return;
-    changed();
+    const refresh = refreshCurrent.current;
+    if (loading || transitioning.current || !refresh || !await guard.check() || refreshCurrent.current !== refresh) return;
+    await refresh();
   }
 
   async function compareOwner(item:Item){
