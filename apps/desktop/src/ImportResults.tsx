@@ -36,10 +36,12 @@ export async function locateImportResult(token:string, id:string) {
 
 export interface ImportOutcome {
   record_key:string;kind:string;action:string;target:{id:string;version:number|null}|null;
+  role?:string;source_title?:string;root?:boolean;
   differences:string[];selectable_fields:string[];
 }
 export interface ImportReport {
   intent:string; records:ImportOutcome[]; asset_changes:string[];
+  root_count?:number;
   omitted:unknown[]; inferred_links:unknown[]; additional_changes:BatchPreview["changes"];
 }
 export interface ImportResult {
@@ -64,6 +66,14 @@ function normal(text:string) {
   return text.trim().normalize("NFKC").toLocaleLowerCase();
 }
 
+export function importOutcomeKind(row:Pick<ImportOutcome,"kind"|"role">) {
+  if(row.kind==="category"){
+    if(row.role==="branch")return "普通分类";
+    if(row.role==="direction")return "选题方向";
+  }
+  return KINDS[row.kind]??row.kind;
+}
+
 function listImpact(item:unknown) {
   if(typeof item==="string")return item;
   if(!item||typeof item!=="object")return String(item);
@@ -78,16 +88,22 @@ export function ImportReportView({report,titles,onReview,onOpen}:{
 }){
   const [search,setSearch]=useState("");
   const [action,setAction]=useState("");
+  const [kind,setKind]=useState("");
   const [page,setPage]=useState(0);
+  const rootCount=report.root_count??0;
+  const [rootsOnly,setRootsOnly]=useState(()=>rootCount>0&&rootCount<report.records.length&&report.records.length>25);
   const term=normal(search);
   const counts=useMemo(()=>{
     const result=new Map<string,number>();
     for(const record of report.records)result.set(record.action,(result.get(record.action)??0)+1);
     return result;
   },[report.records]);
-  const visible=useMemo(()=>report.records.filter(row=>(!action||row.action===action)&&(!term||
-    [titles.get(row.record_key)??"",row.record_key,row.target?.id??"",KINDS[row.kind]??row.kind].some(value=>normal(value).includes(term)))),
-  [action,report.records,term,titles]);
+  const kinds=useMemo(()=>[...new Set(report.records.map(importOutcomeKind))],[report.records]);
+  const visible=useMemo(()=>report.records.filter(row=>(!rootsOnly||row.root)&&(!action||row.action===action)
+    &&(!kind||importOutcomeKind(row)===kind)&&(!term||
+      [row.source_title??titles.get(row.record_key)??"",row.record_key,row.target?.id??"",importOutcomeKind(row)]
+        .some(value=>normal(value).includes(term)))),
+  [action,kind,report.records,rootsOnly,term,titles]);
   const size=25;
   const pages=Math.max(1,Math.ceil(visible.length/size));
   const index=Math.min(page,pages-1);
@@ -107,11 +123,18 @@ export function ImportReportView({report,titles,onReview,onOpen}:{
       <label className="toolbar-label">处理结果<select value={action} onChange={event=>{setAction(event.target.value);setPage(0);}}>
         <option value="">全部</option>{[...counts].map(([key,count])=><option key={key} value={key}>{OUTCOMES[key]??key} · {count}</option>)}
       </select></label>
+      {kinds.length>1&&<label className="toolbar-label">对象类型<select value={kind} onChange={event=>{
+        setKind(event.target.value);setPage(0);
+      }}><option value="">全部</option>{kinds.map(value=><option key={value}>{value}</option>)}</select></label>}
+      {rootCount>0&&<label className="check-field"><input type="checkbox" checked={rootsOnly} onChange={event=>{
+        setRootsOnly(event.target.checked);setPage(0);
+      }}/>仅看包内根对象（{rootCount.toLocaleString()}）</label>}
     </div>
+    {visible.length!==report.records.length&&<p className="muted" role="status">符合条件 {visible.length.toLocaleString()} 项</p>}
     {visible.length===0&&<Empty icon={FileArchive} title={report.records.length?"没有符合条件的记录":"此范围没有处理结果"}/>}
     <ul>{visible.slice(index*size,(index+1)*size).map(row=><li key={row.record_key}>
-      <strong>{titles.get(row.record_key)||row.record_key}</strong>
-      <span>{KINDS[row.kind]??row.kind} · {OUTCOMES[row.action]??row.action}</span>
+      <strong>{row.source_title||titles.get(row.record_key)||row.record_key}</strong>
+      <span>{importOutcomeKind(row)} · {OUTCOMES[row.action]??row.action}{row.root?" · 包内根对象":""}</span>
       {row.differences.length>0&&<small>差异 · {row.differences.map(field=>FIELDS[field]??field).join("、")}</small>}
       {row.target?.version!=null&&<small>本地绑定版本 · v{row.target.version}</small>}
       <div className="page-actions">

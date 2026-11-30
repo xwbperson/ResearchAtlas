@@ -230,7 +230,7 @@ fn directory_package_can_be_mounted_under_existing_unclassified_root() {
 
 #[test]
 fn large_category_zip_preserves_only_the_tree_through_preview_and_import() {
-    use research_core::{ImportProgress, TreeQuery, dispatch_with_import_observer};
+    use research_core::{ImportProgress, TreeQuery, dispatch, dispatch_with_import_observer};
     use std::collections::HashMap;
     use std::fs::File;
     use zip::{ZipWriter, write::SimpleFileOptions};
@@ -296,6 +296,7 @@ fn large_category_zip_preserves_only_the_tree_through_preview_and_import() {
     let preview = workspace.preview_import(request.clone()).unwrap();
     let planned = preview["report"]["records"].as_array().unwrap();
     assert_eq!(planned.len(), BRANCHES + DIRECTIONS);
+    assert_eq!(preview["report"]["root_count"], ROOTS);
     assert!(
         planned
             .iter()
@@ -303,12 +304,9 @@ fn large_category_zip_preserves_only_the_tree_through_preview_and_import() {
     );
     assert_eq!(workspace.info().unwrap(), before);
 
+    let operation = Uuid::new_v4();
     let result = workspace
-        .apply_import(
-            Uuid::new_v4(),
-            request,
-            preview["plan"].as_str().unwrap().into(),
-        )
+        .apply_import(operation, request, preview["plan"].as_str().unwrap().into())
         .unwrap();
     assert_eq!(
         result["data"]["report"]["records"]
@@ -317,6 +315,29 @@ fn large_category_zip_preserves_only_the_tree_through_preview_and_import() {
             .len(),
         BRANCHES + DIRECTIONS
     );
+    let roots_page = dispatch(
+        &workspace,
+        "history import-detail",
+        json!({
+            "operation_id":operation,"roots_only":true
+        }),
+    )
+    .unwrap();
+    assert_eq!(roots_page["total"], BRANCHES + DIRECTIONS);
+    assert_eq!(roots_page["matched_total"], ROOTS);
+    assert!(roots_page["next_offset"].is_null());
+    let root_keys: std::collections::HashSet<_> = roots_page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            assert_eq!(row["root"], true);
+            assert_eq!(row["role"], "branch");
+            assert!(row["source_title"].as_str().unwrap().starts_with("领域 "));
+            row["record_key"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(root_keys, (0..ROOTS).map(branch_key).collect());
     let tree = workspace.tree(TreeQuery::default()).unwrap();
     assert_eq!(tree.len(), BRANCHES + DIRECTIONS);
     assert_eq!(tree.iter().filter(|node| node.depth == 0).count(), ROOTS);

@@ -512,9 +512,10 @@ fn dispatch_inner(
         ),
         ("history", "list") => workspace.history(decode(payload)?),
         ("history", "import-list") => workspace.import_history(decode(payload)?),
-        ("history", "import-detail") => workspace.import_history_details(
+        ("history", "import-detail") => workspace.import_history_detail_page(
             id(&payload, "operation_id")?,
             decode(payload.get("offset").cloned().unwrap_or(json!(0)))?,
+            decode(payload.get("roots_only").cloned().unwrap_or(json!(false)))?,
         ),
         ("history", "get") => workspace.history_entry(id(&payload, "operation_id")?),
         ("history", "body") => {

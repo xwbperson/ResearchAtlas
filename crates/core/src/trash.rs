@@ -300,6 +300,8 @@ fn redact_purged_history(db: &Connection, batch: &str, records: &[Record]) -> Re
                         && !key
                             .is_some_and(|key| target_keys.is_some_and(|keys| keys.contains(key)))
                 });
+                let remaining_roots = rows.iter().filter(|row| row["root"] == true).count();
+                report.insert("root_count".into(), json!(remaining_roots));
             }
             if let Some(rows) = report
                 .get_mut("additional_changes")

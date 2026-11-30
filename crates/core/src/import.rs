@@ -121,6 +121,12 @@ struct Mapping {
 struct Outcome {
     record_key: String,
     kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_title: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    root: bool,
     action: &'static str,
     target: Option<Mapping>,
     differences: Vec<String>,
@@ -131,6 +137,7 @@ struct Outcome {
 struct ImportReport {
     intent: ImportIntent,
     records: Vec<Outcome>,
+    root_count: usize,
     asset_changes: Vec<String>,
     omitted: Vec<Value>,
     additional_changes: Vec<Value>,
@@ -1177,6 +1184,7 @@ fn execute_import(
         report: ImportReport {
             intent,
             records: Vec::new(),
+            root_count: 0,
             asset_changes: Vec::new(),
             omitted: package.manifest.omitted.clone(),
             additional_changes: Vec::new(),
@@ -1231,7 +1239,7 @@ fn execute_import(
                     .report
                     .omitted
                     .push(json!({"record_key": raw.record_key, "reason":"cross_scope_relation"}));
-                importer.add_outcome(raw, "skip", None, vec!["to".into()]);
+                importer.add_outcome(position, raw, "skip", None, vec!["to".into()]);
                 continue;
             }
         }
@@ -1263,7 +1271,7 @@ fn execute_import(
             }
         }
         importer.mapping.insert(position, mapping.clone());
-        importer.add_outcome(raw, action, Some(mapping.clone()), differences);
+        importer.add_outcome(position, raw, action, Some(mapping.clone()), differences);
         if !matches!(action, "already_applied" | "already_modified") {
             db.execute(
                 "INSERT INTO import_mappings (package_id, record_key, target_id, template_version, operation_id)
@@ -1936,6 +1944,7 @@ impl Importer<'_, '_> {
 
     fn add_outcome(
         &mut self,
+        position: usize,
         raw: &ExchangeRecord,
         action: &'static str,
         target: Option<Mapping>,
@@ -1955,9 +1964,23 @@ impl Importer<'_, '_> {
         } else {
             Vec::new()
         };
+        let root = self.root_indices.contains(&position);
+        self.report.root_count += usize::from(root);
         self.report.records.push(Outcome {
             record_key: raw.record_key.clone(),
             kind: raw.kind.clone(),
+            role: raw
+                .fields
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            source_title: raw
+                .fields
+                .get("title")
+                .or_else(|| raw.fields.get("display_name"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            root,
             action,
             target,
             differences,

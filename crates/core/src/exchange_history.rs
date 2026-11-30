@@ -65,26 +65,37 @@ impl Workspace {
     }
 
     pub fn import_history_details(&self, operation: Uuid, offset: u32) -> Result<Value> {
+        self.import_history_detail_page(operation, offset, false)
+    }
+
+    pub(crate) fn import_history_detail_page(
+        &self,
+        operation: Uuid,
+        offset: u32,
+        roots_only: bool,
+    ) -> Result<Value> {
         self.read(|db, _| {
             let key = operation.to_string();
             let sql = format!(
                 "SELECT json_array_length(result_json, '$.data.report.records'),
                         json_extract(result_json, '$.changed'),
                         coalesce(json_extract(result_json, '$.data.purged_history'), 0),
-                        json_extract(result_json, '$.data.target_parent_id')
+                        json_extract(result_json, '$.data.target_parent_id'),
+                        coalesce(json_extract(result_json, '$.data.report.root_count'), 0)
                  FROM committed_operations WHERE operation_id=?1 AND {IMPORTS}"
             );
-            let (total, changed, purged, parent): (u32, bool, bool, Option<String>) = db
-                .query_row(&sql, [&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            let (total, changed, purged, parent, root_count): (u32, bool, bool, Option<String>, u32) = db
+                .query_row(&sql, [&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
                 .optional()?
                 .ok_or_else(|| crate::Error::new("RECORD_NOT_FOUND", "找不到已提交的导入批次"))?;
             let mut statement = db.prepare(
                 "SELECT outcome.value FROM committed_operations op,
                          json_each(op.result_json, '$.data.report.records') outcome
-                 WHERE op.operation_id=?1 AND outcome.key>=?2 ORDER BY outcome.key LIMIT ?3",
+                 WHERE op.operation_id=?1 AND (NOT ?2 OR json_extract(outcome.value, '$.root')=1)
+                 ORDER BY outcome.key LIMIT ?3 OFFSET ?4",
             )?;
             let items = statement
-                .query_map(params![key, offset, IMPORT_DETAIL_PAGE], |row| row.get::<_, String>(0))?
+                .query_map(params![key, roots_only, IMPORT_DETAIL_PAGE, offset], |row| row.get::<_, String>(0))?
                 .map(|row| Ok(serde_json::from_str::<Value>(&row?)?))
                 .collect::<Result<Vec<_>>>()?;
             let mut targets = BTreeMap::new();
@@ -103,11 +114,13 @@ impl Workspace {
                 reversal_receipt(db, operation)?.map(|(id, at)| json!({"operation_id":id,"committed_at":at}))
             } else { None };
             let next = offset.saturating_add(items.len() as u32);
+            let matched_total = if roots_only {root_count} else {total};
             Ok(json!({
                 "items":items,"total":total,"changed":changed,"purged_history":purged,
+                "root_count":root_count,"roots_only":roots_only,"matched_total":matched_total,
                 "targets":targets, "reverted":reverted,
                 "offset":offset, "page_size":IMPORT_DETAIL_PAGE,
-                "next_offset": (next < total).then_some(next)
+                "next_offset": (next < matched_total).then_some(next)
             }))
         })
     }

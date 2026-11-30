@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Download, FileArchive, History, RotateCcw } from "lucide-react";
 import { errorText, listExportHistory, request, type ExportReceipt, type Item, type List } from "./api";
 import { Button, Empty, Modal, Pagination } from "./components";
-import { ImportUndo, importResultCanOpen, locateImportResult, OUTCOMES } from "./ImportResults";
+import { ImportUndo, importOutcomeKind, importResultCanOpen, locateImportResult, OUTCOMES, type ImportOutcome } from "./ImportResults";
 
 interface ImportReceipt {
   operation_id: string;
@@ -19,9 +19,11 @@ interface ImportReceipt {
 }
 
 interface ImportDetails {
-  items: { record_key: string; kind: string; action: string; differences: string[];
-    target: { id: string; version: number | null } | null }[];
+  items: ImportOutcome[];
   total: number;
+  matched_total?: number;
+  root_count?: number;
+  roots_only?: boolean;
   changed: boolean;
   offset: number;
   page_size: number;
@@ -86,11 +88,11 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
     finally { setBusy(false); }
   }
 
-  async function detail(row:ImportReceipt, offset=0) {
+  async function detail(row:ImportReceipt, offset=0, rootsOnly=false) {
     setSelected(row); setBusy(true); setFailure("");
     if (row.operation_id!==selected?.operation_id) setDetails(null);
     try {
-      const result=await request<ImportDetails>(token,"history import-detail",{operation_id:row.operation_id,offset});
+      const result=await request<ImportDetails>(token,"history import-detail",{operation_id:row.operation_id,offset,roots_only:rootsOnly});
       setDetails(result);
     } catch(error) { setFailure(errorText(error)); }
     finally { setBusy(false); }
@@ -143,6 +145,11 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
       {!details&&busy&&<p role="status" className="muted">正在读取批次详情</p>}
       {details&&<>
         <p>{details.total.toLocaleString()} 条处理结果 · {details.changed?"已更新工作区":"本次无需写入业务变更"}</p>
+        {(details.root_count??0)>0&&<label className="check-field">
+          <input type="checkbox" checked={!!details.roots_only} disabled={busy}
+            onChange={event=>void detail(selected,0,event.target.checked)}/>
+          仅看包内根对象（{details.root_count?.toLocaleString()}）
+        </label>}
         {details.purged_history&&<p className="quiet-note">已有对象永久清理。可查看剩余结果。</p>}
         {details.reverted&&<p className="quiet-note" role="status">
           此批次已撤销 · {new Date(details.reverted.committed_at).toLocaleString()}
@@ -152,7 +159,8 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
           const target=id?details.targets[id]:null;
           const state=target?.deleted?"回收站":target?.archived?"已归档":id&&!target&&importResultCanOpen(row.kind)?"对象不可用":"";
           return <div className="diagnostic-row" key={row.record_key}>
-            <div><strong>{target?.title||row.record_key} · {OUTCOMES[row.action]??row.action}{state?` · ${state}`:""}</strong>
+            <div><strong>{target?.title||row.source_title||row.record_key} · {OUTCOMES[row.action]??row.action}{state?` · ${state}`:""}</strong>
+              <small>{importOutcomeKind(row)}{row.root?" · 包内根对象":""}</small>
               {target&&<small>{target.path.join(" / ")}</small>}
               {target&&<small>包内键名 {row.record_key}</small>}
               {row.target?.version!=null&&<small>版本 {row.target.version}</small>}
@@ -162,13 +170,13 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
               onClick={()=>void open(id)}>打开对象</Button>}
           </div>;
         })}</div>
-        <Pagination page={Math.floor(details.offset/details.page_size)} pages={Math.ceil(details.total/details.page_size)}
-          label="导入结果分页" disabled={busy} onChange={index=>void detail(selected,index*details.page_size)}/>
+        <Pagination page={Math.floor(details.offset/details.page_size)} pages={Math.ceil((details.matched_total??details.total)/details.page_size)}
+          label="导入结果分页" disabled={busy} onChange={index=>void detail(selected,index*details.page_size,details.roots_only)}/>
         {details.changed&&!details.purged_history&&!details.reverted&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={busy}>撤销导入</Button>}
       </>}
     </section>}
     {undo&&selected&&<ImportUndo token={token} batchId={selected.operation_id} onClose={()=>setUndo(false)}
-      onDone={()=>{setUndo(false);setDetails(null);onChanged();void detail(selected,details?.offset??0);}}/>}
+      onDone={()=>{setUndo(false);setDetails(null);onChanged();void detail(selected,details?.offset??0,details?.roots_only);}}/>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
     {!page && failure && <Button onClick={()=>{setFailure("");setAttempt(value=>value+1);}}>重试读取</Button>}
   </>;
