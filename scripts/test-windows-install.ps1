@@ -44,10 +44,10 @@ function Invoke-ResearchCli([string[]]$Command, [object]$InputData, [string]$Exp
     }
     $code = $LASTEXITCODE
     $result = ConvertFrom-Json -InputObject ($stdout -join "`n")
-    if ($ExpectedError) {
-        if ($code -eq 0 -or $result.error.code -ne $ExpectedError) { throw ($result | ConvertTo-Json -Depth 20 -Compress) }
-    } elseif ($code -ne 0 -or -not $result.ok) {
-        throw ($result | ConvertTo-Json -Depth 20 -Compress)
+    $failed = if ($ExpectedError) { $code -eq 0 -or $result.error.code -ne $ExpectedError }
+        else { $code -ne 0 -or -not $result.ok }
+    if ($failed) {
+        throw "CLI $($Command -join ' ')：$($result | ConvertTo-Json -Depth 20 -Compress)"
     }
     return $result
 }
@@ -532,10 +532,13 @@ try {
     $otherDirection = [guid]::NewGuid().ToString()
     $null = Invoke-ResearchCli @('category','create','--id',$otherDirection,'--role','direction','--title','合成比较方向')
     $other = Invoke-ResearchCli @('category','get','--id',$otherDirection)
-    $null = Invoke-ResearchCli @('template','apply-version') @{
+    $templateRequest = @{
         owner_id=$otherDirection;expect_revision=$other.data.revision
-        template_id='c749cc33-64c3-4427-9587-0fe32e321002';template_version=1;confirmed=$true
+        template_id='c749cc33-64c3-4427-9587-0fe32e321002';template_version=1
     }
+    $templateRequest.expect_workspace_revision = (Invoke-ResearchCli @('template','application-preview') $templateRequest).data.workspace_revision
+    $templateRequest.confirmed = $true
+    $null = Invoke-ResearchCli @('template','apply-version') $templateRequest
     foreach ($score in @(4, 8)) {
         $comparisonEvaluation = [guid]::NewGuid().ToString()
         $null = Invoke-ResearchCli @('batch','apply') @{operations=@(@{
@@ -716,7 +719,9 @@ try {
         id=$usageSection.id;expect_revision=$usageSection.revision;expect_body_hash=$usageSection.body_hash;body=$usageBody
     }
     $usagePreview = (Invoke-ResearchCli @('attachment','references','--id',$storedId)).data
-    if ($usagePreview.attachment_usage.structured.Count -ne 2 -or $usagePreview.attachment_usage.markdown.Count -ne 1 -or
+    if ($usagePreview.attachment_usage.structured.Count -ne 3 -or
+        !($usagePreview.attachment_usage.structured | Where-Object { $_.owner.id -eq $usageSection.id }) -or
+        $usagePreview.attachment_usage.markdown.Count -ne 1 -or
         $usagePreview.attachment_usage.markdown[0].owner.id -ne $usageSection.id -or
         $usagePreview.attachment_usage.markdown[0].lines[0] -ne 1) {
         throw '安装版附件结构化引用或 Markdown 影响范围校验失败。'
@@ -769,7 +774,7 @@ try {
     $nextVersion = Join-Path $root '共享附件新版本.csv'
     Set-Content -LiteralPath $nextVersion -Value @('名称,数量','合成数据,2') -Encoding utf8NoBOM
     $versionPreview = (Invoke-ResearchCli @('attachment','version-preview','--id',$storedId) @{path=$nextVersion}).data
-    if ($versionPreview.attachment_usage.structured.Count -ne 2 -or
+    if ($versionPreview.attachment_usage.structured.Count -ne $usagePreview.attachment_usage.structured.Count -or
         $versionPreview.attachment_usage.markdown.Count -ne 1 -or
         $versionPreview.plan.incoming.extension -ne 'csv') {
         throw '安装版的新版本预览缺少共享关联、正文引用或文件类型。'

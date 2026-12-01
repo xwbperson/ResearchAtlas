@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, BookOpen, Clipboard, Copy, Database, Download, FileText, FolderOpen, HardDrive, History, Layers, Link2, Plus, Search, Sparkles, Target, Upload } from "lucide-react";
-import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, readTreeSnapshot, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type SearchHit, type Template, type TreeEntry } from "./api";
+import { decisionStatus, displayPath, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, readTreeSnapshot, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./NavigationGuard";
@@ -615,7 +615,7 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
     try {
       const result = await exportResearch(token, format, {roots, title: "科研评估清单",
         references: false, archived: includeArchived, evaluation_details: true, evaluation_list: true}, null);
-      if (result) setExportNote("已保存到 " + result.path);
+      if (result) setExportNote("已保存到 " + displayPath(result.path));
     } catch (error) { setFailure(errorText(error)); } finally { setExporting(false); }
   }
   const pageSize = 35;
@@ -713,7 +713,7 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
         {columns.includes("coverage") && <td>{evaluation?Math.round(evaluation.summary.coverage*100)+"%":"—"}</td>}
         {columns.includes("researchDate") && <td>{field(record,"research_as_of")||"—"}</td>}
         {columns.includes("updated") && <td>{new Date(record.updated_at).toLocaleDateString()}</td>}</tr>)}</tbody></table></div>
-      : <Empty icon={Target} title="当前范围没有可评估对象"/>}
+      : !dataLoading && !readFailure && !invalidRange && <Empty icon={Target} title="当前范围没有可评估对象"/>}
     {choices.length > pageSize && <div className="evaluation-controls">
       <Button onClick={() => setPage(currentPage-1)} disabled={currentPage===0}>上一页</Button>
       <span className="muted">第 {currentPage+1} 页 / {Math.ceil(choices.length/pageSize)} 页</span>
@@ -752,7 +752,7 @@ export function Settings({workspace, onOpen, onRestore, onClone, onImport, onExp
     <section className="surface settings-section">
       <div className="section-title"><h2><HardDrive size={18}/> 工作区</h2><Button icon={FolderOpen} onClick={onOpen}>切换工作区</Button></div>
       <dl className="metadata-grid"><div><dt>显示名称</dt><dd>{workspace.info.name}</dd></div><div><dt>数据版本</dt><dd>{workspace.info.schema_version}</dd></div>
-        <div className="path-field"><dt>本地位置</dt><dd>{workspace.path.replace(/^\\\\\?\\/, "")}</dd></div></dl>
+        <div className="path-field"><dt>本地位置</dt><dd>{displayPath(workspace.path)}</dd></div></dl>
       <Button disabled={workspace.recovery_required} onClick={()=>setTrash(true)}>打开回收站</Button>
       <Button disabled={workspace.recovery_required} onClick={()=>setReclaim(true)}>清理附件空间</Button>
     </section>

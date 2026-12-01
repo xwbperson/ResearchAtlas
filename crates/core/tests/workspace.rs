@@ -1710,9 +1710,13 @@ fn a_moved_workspace_recovers_its_deep_tree_files_relations_and_search_index() {
         .unwrap();
     assert!(hits.items.iter().any(|hit| hit.record.id == section.id));
     assert_eq!(moved.record(section.id).unwrap().body_hash, body_hash);
-    moved.apply_batch(Uuid::new_v4(), json!({"operations":[
-        {"action":"delete","id":section.id,"expect_revision":before_rebuild.revision,"confirmed":true}
-    ]})).unwrap();
+    let mut removal = json!({"operations":[
+        {"action":"delete","id":section.id,"expect_revision":before_rebuild.revision}
+    ]});
+    removal["expect_workspace_revision"] =
+        moved.preview_batch(removal.clone()).unwrap()["workspace_revision"].clone();
+    removal["operations"][0]["confirmed"] = json!(true);
+    moved.apply_batch(Uuid::new_v4(), removal).unwrap();
     let deleted = moved.record(section.id).unwrap();
     moved
         .apply_batch(

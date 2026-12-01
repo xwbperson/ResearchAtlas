@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { BookOpen, Check, Copy, Download, GitCompareArrows, Plus, Settings2, Target } from "lucide-react";
-import { errorText, exportResearch, field, label, request, words, type BatchResult, type Item, type List, type Template, type TreeEntry } from "./api";
+import { displayPath, errorText, exportResearch, field, label, request, words, type BatchResult, type Item, type List, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Status } from "./components";
 import { ComparisonBars, ComparisonRadar, RankChanges } from "./EvaluationCharts";
 import { EditTemplateVersion, TemplateVersionDetails } from "./TemplateTools";
@@ -478,7 +478,7 @@ export function ComparisonDialog({token,ids,onSelect,onClose}: {token:string;ids
     try {
       const result = await exportResearch(token, format, { roots: ids, title: "科研评估比较",
         references: true, archived: true, evaluation_details: true, evaluation_list: true }, null);
-      if (result) setNotice("已保存到 " + result.path);
+      if (result) setNotice("已保存到 " + displayPath(result.path));
     } catch (error) { setFailure(errorText(error)); }
     finally { setExporting(false); }
   }

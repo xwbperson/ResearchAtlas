@@ -141,7 +141,7 @@ function Invoke-CatalogueScenario($SourceRecords, [hashtable]$Options, [string]$
     }
 }
 
-$tempParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
+$tempParent = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path)
 $root = Join-Path $tempParent ('researchatlas-catalogue-test-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $root
 $workspace = Join-Path $root '目录包验收 工作区'

@@ -155,9 +155,18 @@ fn exchanges_a_complete_large_workspace_with_default_package_limits() {
         })
         .unwrap();
     assert_eq!(written["preview"]["default_limits_supported"], true);
-    assert!(written["preview"]["entries"].as_u64().unwrap() > 65_535);
+    assert!(written["preview"]["records"].as_u64().unwrap() > 65_535);
+    let exported_bodies = {
+        let archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        archive
+            .file_names()
+            .filter(|name| name.starts_with("content/") && name.ends_with(".md"))
+            .count()
+    };
+    assert_eq!(exported_bodies as u64, original.registered_bodies as u64);
     eprintln!(
-        "ZIP64 导出完成 {} 个条目 {:?}",
+        "完整 ZIP 导出完成 {} 条记录、{} 个文件 {:?}",
+        written["preview"]["records"],
         written["preview"]["entries"],
         start.elapsed()
     );

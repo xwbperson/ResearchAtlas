@@ -373,16 +373,35 @@ fn permanently_purging_reference_removes_its_identifier_index() {
     )
     .unwrap();
     let batch = Uuid::new_v4();
-    let operations: Vec<_> = [paper, second].into_iter().map(|id| {
+    let mut operations: Vec<_> = [paper, second].into_iter().map(|id| {
         json!({"action":"delete","id":id,"expect_revision":ws.record(id).unwrap().revision})
     }).collect();
-    ws.apply_batch(batch, json!({"operations":operations}))
-        .unwrap();
+    let preview = ws.preview_batch(json!({"operations":operations})).unwrap();
+    for operation in &mut operations {
+        operation["confirmed"] = json!(true);
+    }
+    ws.apply_batch(
+        batch,
+        json!({"expect_workspace_revision":preview["workspace_revision"],"operations":operations}),
+    )
+    .unwrap();
     let plan = serde_json::to_value(ws.preview_trash_purge(batch).unwrap()).unwrap();
     assert_eq!(plan["blockers"], json!([]));
     let items = plan["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert!(items.iter().all(|item| item["is_root"] == true));
+    let roots: Vec<_> = items
+        .iter()
+        .filter(|item| item["is_root"] == true)
+        .collect();
+    assert_eq!(roots.len(), 2);
+    for id in [paper, second] {
+        assert!(roots.iter().any(|item| item["id"] == json!(id)));
+    }
+    assert!(
+        items
+            .iter()
+            .filter(|item| item["is_root"] == false)
+            .all(|item| item["kind"] == "section")
+    );
     ws.apply_trash_purge(
         Uuid::new_v4(),
         batch,
@@ -1105,13 +1124,17 @@ fn attachment_removal_reviews_live_markdown_and_keeps_shared_uses_recoverable() 
     let read = || dispatch(&ws, "attachment references", json!({"id":attachment.id})).unwrap();
     let initial = read();
     let usage = &initial["attachment_usage"];
-    assert_eq!(usage["structured"].as_array().unwrap().len(), 2);
+    let structured = usage["structured"].as_array().unwrap();
+    assert_eq!(structured.len(), 3);
     assert!(
-        usage["structured"]
-            .as_array()
-            .unwrap()
+        structured
             .iter()
             .any(|row| row["id"] == json!(shared) && row["owner"]["path"] == json!(["附件方向乙"]))
+    );
+    assert!(
+        structured
+            .iter()
+            .any(|row| row["owner"]["id"] == json!(section.id))
     );
     let markdown = usage["markdown"].as_array().unwrap();
     assert_eq!(markdown.len(), 2);

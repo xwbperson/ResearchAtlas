@@ -286,16 +286,19 @@ pub(crate) fn record_changes(db: &Connection, record: Uuid) -> Result<Vec<Record
 }
 
 pub(crate) fn reversal_receipt(db: &Connection, batch: Uuid) -> Result<Option<(String, String)>> {
-    // Every affected record participates in the undo, so one record's indexed history is sufficient.
-    Ok(db.query_row(
-        "SELECT undo.operation_id, undo.committed_at
+    // An import can bump an ancestor's revision without changing fields.
+    // The undo may have no change entry for that ancestor.
+    Ok(db
+        .query_row(
+            "SELECT undo.operation_id, undo.committed_at
          FROM change_entries candidate JOIN committed_operations undo USING(operation_id)
-         WHERE candidate.record_id = (SELECT record_id FROM change_entries WHERE operation_id=?1 LIMIT 1)
+         WHERE candidate.record_id IN (SELECT record_id FROM change_entries WHERE operation_id=?1)
            AND json_extract(undo.result_json, '$.data.reverted_batch') = ?1
          LIMIT 1",
-        [batch.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?)
+            [batch.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
 }
 
 fn decode_entry(before: Option<String>, after: &str, body: Option<String>) -> Result<HistoryEntry> {

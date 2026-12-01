@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArchiveRestore, ArrowDownToLine, ArrowRight, BookOpen, Compass, FileText, Folder, FolderOpen, GitFork, Plus, Sparkles, Target, Trash2 } from "lucide-react";
-import { errorText, field, itemType, label, request, type ActiveWorkspace, type Item, type RecentWorkspace, type TreeEntry } from "./api";
+import { displayPath, errorText, field, itemType, label, request, type ActiveWorkspace, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Empty } from "./components";
 import type { CreateKind } from "./Library";
 import { visibleResearchTree } from "./treePaths";
@@ -24,11 +24,11 @@ export function Welcome({ rows, opening, onOpen, onRecent, onRemoveRecent, onCre
         <h2>最近工作区</h2>
         {rows.map(row => <div className="recent-workspace" key={row.path}>
           <button type="button" className="recent-row" onClick={() => onRecent(row.path)}>
-            <Folder size={18}/><span><strong>{row.name}</strong><small title={row.path}>{row.path.replace(/^\\\\\?\\/, "")}</small></span>
+            <Folder size={18}/><span><strong>{row.name}</strong><small title={displayPath(row.path)}>{displayPath(row.path)}</small></span>
             <ArrowRight size={17}/>
           </button>
           <Button icon={Trash2} variant="ghost" className="recent-remove"
-            aria-label={"移除最近记录 " + row.path.replace(/^\\\\\?\\/, "")}
+            aria-label={"移除最近记录 " + displayPath(row.path)}
             title="从最近工作区移除" onClick={() => onRemoveRecent(row.path)} />
         </div>)}
       </section>}

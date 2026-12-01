@@ -943,7 +943,7 @@ fn a_shared_asset_fills_every_reference_and_omission_cannot_downgrade_it() {
     );
     assert_eq!(
         ws.preview_import(options(&wrong_size)).unwrap_err().code,
-        "ASSET_CONFLICT"
+        "ASSET_HASH_MISMATCH"
     );
     assert_eq!(ws.attachment_info(first).unwrap().availability, "pending");
     let pending_backup = root.path().join("待补资料备份.zip");
@@ -1188,9 +1188,19 @@ fn portable_task_creates_keep_verified_shared_metadata_and_prior_score_selection
         serde_json::to_vec(&header).unwrap(),
     )
     .unwrap();
+    let original_fields = ws.record(direction.id).unwrap().fields;
     let request: ImportRequest =
         serde_json::from_value(json!({"path":path,"intent":"portable-create"})).unwrap();
-    let original_fields = ws.record(direction.id).unwrap().fields;
+    let conflict = ws.preview_import(request).unwrap_err();
+    assert_eq!(conflict.code, "REFERENCE_REVIEW_REQUIRED");
+    assert_eq!(
+        conflict.details["conflicts"][0]["candidates"][0]["id"],
+        json!(reference.id)
+    );
+    let request: ImportRequest =
+        serde_json::from_value(json!({"path":path,"intent":"portable-create",
+        "reference_choices":{"shared_ref":{"action":"reuse","id":reference.id,"keep_incoming_pdfs":false}}}))
+        .unwrap();
     let result = commit(&ws, request.clone());
     assert_eq!(result["changed"], true);
     assert_eq!(ws.record(direction.id).unwrap().fields, original_fields);

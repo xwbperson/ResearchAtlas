@@ -1605,7 +1605,7 @@ fn imports_the_supplied_direction_example_under_a_chosen_parent_and_replays_it()
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("样例导入");
     let workspace = Workspace::create(&root, "调研").unwrap();
-    let parent = Uuid::new_v4();
+    let parent = Uuid::from_u128(1);
     workspace.apply_batch(Uuid::new_v4(), json!({"operations": [
         {"action":"create","kind":"category","id":parent,"fields":{"role":"branch","title":"密码学"}}
     ]})).unwrap();
@@ -2109,10 +2109,18 @@ fn partial_exchange_keeps_only_metadata_needed_by_body_links() {
             .remove(0)
     };
     let direction = first(Kind::Category);
-    let section = first(Kind::Section);
     let reference = first(Kind::Reference);
     let attachment = first(Kind::Attachment);
     let unrelated = Uuid::new_v4();
+    let section = source
+        .list_records(RecordQuery {
+            kind: Some(Kind::Section),
+            scope_id: Some(direction.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .remove(0);
     let body = format!(
         "引用 [论文][paper]，附件 <attachment:{}>。\n\n[paper]: ref:{}",
         attachment.id, reference.id

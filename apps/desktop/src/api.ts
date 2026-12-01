@@ -322,6 +322,10 @@ export function errorCode(error: unknown) {
   return typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
 }
 
+export function displayPath(path: string) {
+  return path.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\(?=[a-z]:\\)/i, "");
+}
+
 export function label(item: Item) {
   return field(item, "title", field(item, "display_name", field(item, "purpose", item.id)));
 }

@@ -723,17 +723,19 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       : context && !details && <p className="quiet-note">{context.kind === "category" ? "默认上级分类" : "当前板块"} · {label(context)}</p>}
     <div className="import-files">
       <Button icon={FileArchive} onClick={() => void choose(false)} disabled={optionsLocked}>选择 JSON 或 ZIP</Button>
-      {!topicTarget && <Button icon={FolderOpen} onClick={() => void choose(true)} disabled={optionsLocked}>选择目录包</Button>}
+      {!topicTarget && <Button icon={FolderOpen} onClick={() => void choose(true)} disabled={optionsLocked}>选择包文件夹</Button>}
       {source && <span className="muted">{source.name}</span>}
       {source && !details && <Button onClick={() => void choose()} disabled={!!busy}>按当前限额读取</Button>}
     </div>
+    {topicTarget && !source && <p className="muted">无附件时选择 JSON，含附件时选择包含 JSON 和附件的 ZIP。</p>}
     {!summary && <PackageLimitFields limits={limits} disabled={optionsLocked} onChange={value => {
       setLimits(value); setDetails(null); setReady(null);
     }}/>}
     </>}
     {!unconfirmed && details && <div className="import-details">
       <h3>{details.manifest.title}</h3>
-      <p className="muted">{details.records.length.toLocaleString()} 条记录 · {(details.total_bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB</p>
+      <p className="muted">{topicTarget && `${eligibleScopePaths.length.toLocaleString()} 个具体选题 · `}
+        {details.records.length.toLocaleString()} 条包内记录 · {(details.total_bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB</p>
       {!summary && <fieldset disabled={optionsLocked} className="import-options">
         {sourceTask && details.only_create && !expectedTaskId && (
           <label className="check-field"><input type="checkbox" checked={portable} onChange={event => {

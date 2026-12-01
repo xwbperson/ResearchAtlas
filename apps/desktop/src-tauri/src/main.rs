@@ -494,6 +494,47 @@ mod tests {
         assert_eq!(rows[1].path, nested);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn recent_workspaces_treat_windows_path_prefixes_as_the_same_location() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let full = sandbox.path().canonicalize().unwrap();
+        let legacy = dunce::simplified(&full).to_path_buf();
+        assert_ne!(full, legacy);
+        let directory = sandbox.path().join("config");
+        let file = directory.join("recent-workspaces.json");
+        let last = RecentWorkspace {
+            path: full.clone(),
+            name: "当前工作区".into(),
+            workspace_id: Some(Uuid::new_v4()),
+        };
+        let old = RecentWorkspace {
+            path: legacy.clone(),
+            workspace_id: None,
+            ..last.clone()
+        };
+        let nested = RecentWorkspace {
+            path: legacy.join("另一工作区"),
+            ..old.clone()
+        };
+        write_recents(&file, &[last.clone(), old.clone(), nested.clone()]).unwrap();
+        let rows = read_recents(&file).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].workspace_id, last.workspace_id);
+        write_recents(&file, &[old, nested.clone()]).unwrap();
+        remember_open(&directory, last.clone(), WorkspaceOpen::Startup).unwrap();
+        assert_eq!(
+            read_recents(&file).unwrap()[0].workspace_id,
+            last.workspace_id
+        );
+        remember_open(&directory, last, WorkspaceOpen::Explicit).unwrap();
+        assert_eq!(read_recents(&file).unwrap().len(), 2);
+        forget_recent(&file, &legacy).unwrap();
+        let rows = read_recents(&file).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, nested.path);
+    }
+
     #[test]
     fn saved_locations_require_the_remembered_identity_but_legacy_entries_can_open() {
         let sandbox = tempfile::tempdir().unwrap();
@@ -720,7 +761,12 @@ fn last_workspace_file(app: &AppHandle) -> Result<PathBuf> {
 
 fn read_recents(file: &Path) -> Result<Vec<RecentWorkspace>> {
     match fs::read(file) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => {
+            let mut rows: Vec<RecentWorkspace> = serde_json::from_slice(&bytes)?;
+            let mut seen = BTreeSet::new();
+            rows.retain(|entry| seen.insert(dunce::simplified(&entry.path).to_path_buf()));
+            Ok(rows)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
@@ -745,7 +791,7 @@ fn write_app_config<T: Serialize + ?Sized>(file: &Path, value: &T) -> Result<()>
 fn forget_recent(file: &Path, path: &Path) -> Result<()> {
     let mut recents = read_recents(file)?;
     let previous_len = recents.len();
-    recents.retain(|entry| entry.path != path);
+    recents.retain(|entry| dunce::simplified(&entry.path) != dunce::simplified(path));
     if recents.len() != previous_len {
         write_recents(file, &recents)?;
     }
@@ -760,14 +806,14 @@ enum WorkspaceOpen {
 
 fn remember_open(directory: &Path, last: RecentWorkspace, opened: WorkspaceOpen) -> Result<()> {
     let last_file = directory.join("last-workspace.json");
+    let location = dunce::simplified(&last.path);
     if matches!(opened, WorkspaceOpen::Startup) {
         write_app_config(&last_file, &last)?;
         let file = directory.join("recent-workspaces.json");
         let mut recents = read_recents(&file)?;
-        if let Some(entry) = recents
-            .iter_mut()
-            .find(|entry| entry.path == last.path && entry.workspace_id.is_none())
-        {
+        if let Some(entry) = recents.iter_mut().find(|entry| {
+            dunce::simplified(&entry.path) == location && entry.workspace_id.is_none()
+        }) {
             entry.workspace_id = last.workspace_id;
             write_recents(&file, &recents)?;
         }
@@ -775,7 +821,7 @@ fn remember_open(directory: &Path, last: RecentWorkspace, opened: WorkspaceOpen)
     }
     let file = directory.join("recent-workspaces.json");
     let mut recents = read_recents(&file).unwrap_or_default();
-    recents.retain(|entry| entry.path != last.path);
+    recents.retain(|entry| dunce::simplified(&entry.path) != location);
     recents.insert(0, last.clone());
     recents.truncate(12);
     let recent_result = write_recents(&file, &recents);
@@ -993,7 +1039,7 @@ async fn open_recent(app: AppHandle, path: PathBuf) -> Result<ActiveWorkspace> {
     worker(move || {
         let entry = read_recents(&recent_file(&app)?)?
             .into_iter()
-            .find(|entry| entry.path == path)
+            .find(|entry| dunce::simplified(&entry.path) == dunce::simplified(&path))
             .ok_or_else(|| Error::new("INVALID_INPUT", "该目录不在最近工作区列表中"))?;
         activate(
             &app,

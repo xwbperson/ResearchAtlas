@@ -147,4 +147,4 @@
    如果匹配的文献或相同附件已归档，界面会提示取消归档、另建或跳过；取消归档是独立操作，不会因取消后续导入而撤销。
 3. 如果要更新已有方向，在该方向登记调研任务并授权板块，再从原任务回写。更新需要原工作区、任务、板块 UUID、修订号和正文基线。 [方向任务回写步骤](科研内容填写指南.md#7-让-ai-返回可导入的调研结果)
 
-旧版结果如果已保存为含 `manifest`、`records`、`markdown` 的 JSON，可用 [旧版转换脚本](../scripts/convert-direction-research-json.ps1) 生成目录包，然后从顶部 **导入 → 选择目录包** 打开。
+旧版结果如果已保存为含 `manifest`、`records`、`markdown` 的 JSON，可用 [旧版转换脚本](../scripts/convert-direction-research-json.ps1) 生成目录包，然后从顶部 **导入 → 选择包文件夹** 打开。
