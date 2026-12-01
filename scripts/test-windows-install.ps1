@@ -35,12 +35,12 @@ $uninstaller = Join-Path $application 'uninstall.exe'
 $desktopProcess = $null
 $catalogueResult = $null
 
-function Invoke-ResearchCli([string[]]$Command, [object]$InputData, [string]$ExpectedError) {
+function Invoke-ResearchCli([string[]]$Command, [object]$InputData, [string]$ExpectedError, [string]$WorkspacePath = $workspace) {
     if ($null -eq $InputData) {
-        $stdout = & $cli --workspace $workspace --json @Command
+        $stdout = & $cli --workspace $WorkspacePath --json @Command
     } else {
         $json = ConvertTo-Json $InputData -Depth 30 -Compress
-        $stdout = $json | & $cli --workspace $workspace --json @Command --input -
+        $stdout = $json | & $cli --workspace $WorkspacePath --json @Command --input -
     }
     $code = $LASTEXITCODE
     $result = ConvertFrom-Json -InputObject ($stdout -join "`n")
@@ -50,6 +50,192 @@ function Invoke-ResearchCli([string[]]$Command, [object]$InputData, [string]$Exp
         throw ($result | ConvertTo-Json -Depth 20 -Compress)
     }
     return $result
+}
+
+function Test-InstalledSchemaRepair {
+    if (!('ResearchAtlasAcceptance.SqliteFixture' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace ResearchAtlasAcceptance {
+    public static class SqliteFixture {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int RowCallback(IntPtr state, int count, IntPtr values, IntPtr names);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int sqlite3_open_v2([MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+            out IntPtr db, int flags, IntPtr vfs);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int sqlite3_exec(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string sql,
+            RowCallback callback, IntPtr state, out IntPtr error);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int sqlite3_close(IntPtr db);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern void sqlite3_free(IntPtr pointer);
+
+        private static void Run(string path, string sql, bool write, RowCallback callback) {
+            int code = sqlite3_open_v2(path, out var db, write ? 2 : 1, IntPtr.Zero);
+            try {
+                if (code != 0) throw new InvalidOperationException($"SQLite open failed ({code})");
+                code = sqlite3_exec(db, sql, callback, IntPtr.Zero, out var error);
+                try {
+                    if (code != 0) throw new InvalidOperationException($"SQLite fixture query failed ({code}): {Marshal.PtrToStringUTF8(error)}");
+                } finally {
+                    if (error != IntPtr.Zero) sqlite3_free(error);
+                }
+            } finally {
+                if (db != IntPtr.Zero) sqlite3_close(db);
+            }
+        }
+
+        public static string[] ReadIdentity(string path) {
+            string[] row = Array.Empty<string>();
+            Run(path, "SELECT workspace_id, revision, " +
+                "(SELECT count(*) FROM sqlite_master WHERE type='table' AND name='workspace_settings') " +
+                "FROM workspace_meta WHERE singleton=1", false, (_, count, values, names) => {
+                row = new string[count];
+                for (int i = 0; i < count; i++) row[i] = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(values, i * IntPtr.Size));
+                return 0;
+            });
+            return row;
+        }
+
+        public static void RemoveSettings(string path) {
+            Run(path, "DROP TABLE workspace_settings", true, null);
+        }
+    }
+}
+'@
+    }
+    $schemaWorkspace = Join-Path $root '设置表修复验收'
+    $database = Join-Path $schemaWorkspace 'data\workspace.sqlite'
+    $created = Invoke-ResearchCli @('workspace','create','--name','设置表修复验收') -WorkspacePath $schemaWorkspace
+    $existingCategory = [guid]::NewGuid().ToString()
+    $null = Invoke-ResearchCli @('batch','apply') @{operations=@(
+        @{action='create';kind='category';id=$existingCategory;fields=@{title='修复前已有的分类';role='branch'}}
+    )} -WorkspacePath $schemaWorkspace
+    $baseline = [ResearchAtlasAcceptance.SqliteFixture]::ReadIdentity($database)
+    $options = @{path=$fixture;adopt_content_template=$true;adopt_current_evaluation=$true}
+    if ($baseline.Count -ne 3 -or $baseline[0] -ne $created.workspace_id -or $baseline[2] -ne '1') {
+        throw '安装版创建工作区时未登记工作区身份或设置表。'
+    }
+    $null = Invoke-ResearchCli @('import','preview') $options -WorkspacePath $schemaWorkspace
+    [ResearchAtlasAcceptance.SqliteFixture]::RemoveSettings($database)
+    $hashAfterFault = (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash
+    $normalOpen = Invoke-ResearchCli @('import','preview') $options 'WORKSPACE_SCHEMA_INCOMPLETE' -WorkspacePath $schemaWorkspace
+    $doctor = Invoke-ResearchCli @('workspace','doctor') -WorkspacePath $schemaWorkspace
+    $issue = $doctor.data.issues | Where-Object code -eq 'WORKSPACE_SCHEMA_INCOMPLETE' | Select-Object -First 1
+    if ($doctor.data.healthy -or !$issue.details.repairable -or $doctor.workspace_id -ne $created.workspace_id -or
+        [string]$doctor.workspace_revision -ne $baseline[1] -or
+        (@($issue.details.missing_tables) -join ',') -cne 'workspace_settings' -or
+        (@($normalOpen.error.details.missing_tables) -join ',') -cne 'workspace_settings' -or
+        (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash -ne $hashAfterFault) {
+        throw '安装版缺表诊断与导入阻止条件不一致，或检查修改了测试数据库。'
+    }
+    $repaired = Invoke-ResearchCli @('workspace','repair-schema','--confirmed') -WorkspacePath $schemaWorkspace
+    $backupPath = $repaired.data.database_backup
+    if (!$repaired.data.repaired -or !$backupPath -or ![IO.File]::Exists($backupPath) -or
+        (Get-FileHash -LiteralPath $backupPath -Algorithm SHA256).Hash -ne $repaired.data.database_backup_sha256) {
+        throw '修复前数据库副本缺失或散列不一致。'
+    }
+    $saved = [ResearchAtlasAcceptance.SqliteFixture]::ReadIdentity($backupPath)
+    $after = [ResearchAtlasAcceptance.SqliteFixture]::ReadIdentity($database)
+    if (($saved -join ',') -cne "$($baseline[0]),$($baseline[1]),0" -or
+        ($after -join ',') -cne ($baseline -join ',')) {
+        throw '修复前副本和修复后的设置表、工作区身份或修订不符合预期。'
+    }
+    $retryOptions = if ($CataloguePackage) { @{path=$CataloguePackage} } else { $options }
+    $preview = Invoke-ResearchCli @('import','preview') $retryOptions -WorkspacePath $schemaWorkspace
+    $retryOptions.plan = $preview.data.plan
+    $applied = Invoke-ResearchCli @('import','apply') $retryOptions -WorkspacePath $schemaWorkspace
+    $healthy = (Invoke-ResearchCli @('workspace','doctor') -WorkspacePath $schemaWorkspace).data
+    $preserved = (Invoke-ResearchCli @('category','get','--id',$existingCategory) -WorkspacePath $schemaWorkspace).data
+    if (!$applied.data.changed -or !$healthy.healthy -or $applied.workspace_id -ne $created.workspace_id -or
+        $preserved.fields.title -cne '修复前已有的分类' -or $preserved.revision -ne 1) {
+        throw '同一工作区修复后未能成功导入并通过诊断。'
+    }
+    if ($CataloguePackage) {
+        $info = (Invoke-ResearchCli @('workspace','info') -WorkspacePath $schemaWorkspace).data
+        $sections = (Invoke-ResearchCli @('section','list') @{limit=1} -WorkspacePath $schemaWorkspace).data.items
+        $content = @(Get-ChildItem -LiteralPath (Join-Path $schemaWorkspace 'content') -Recurse -File -Force)
+        if ($info.category_count -ne 2702 -or $info.topic_count -ne 0 -or $sections.Count -gt 0 -or $content.Count -gt 0) {
+            throw '修复后实际目录 ZIP 应新增 2701 个树节点，并保留修复前已有分类。'
+        }
+    }
+    $null = Invoke-ResearchCli @('workspace','save-constraints') @{settings=@{goal='核对已有科研约束的保护规则'}} -WorkspacePath $schemaWorkspace
+    [ResearchAtlasAcceptance.SqliteFixture]::RemoveSettings($database)
+    $protectedHash = (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash
+    $protectedDoctor = (Invoke-ResearchCli @('workspace','doctor') -WorkspacePath $schemaWorkspace).data
+    $protectedIssue = $protectedDoctor.issues | Where-Object code -eq 'WORKSPACE_SCHEMA_INCOMPLETE' | Select-Object -First 1
+    $null = Invoke-ResearchCli @('workspace','repair-schema','--confirmed') $null 'WORKSPACE_SETTINGS_RECOVERY_REQUIRED' -WorkspacePath $schemaWorkspace
+    if (!$protectedIssue -or $protectedIssue.details.repairable -or
+        (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash -ne $protectedHash) {
+        throw '已有科研约束的工作区缺表后，应拒绝补齐空表并保留原库字节。'
+    }
+    return [pscustomobject]@{
+        WorkspaceId = $created.workspace_id
+        DatabaseBackup = $backupPath
+        DatabaseBackupSha256 = $repaired.data.database_backup_sha256
+        ImportOperationId = $applied.data.operation_id
+        UsedCataloguePackage = [bool]$CataloguePackage
+        WorkspaceRevision = $applied.workspace_revision
+        SavedSettingsProtected = $true
+    }
+}
+
+function Test-InstalledBackupRestore([string]$Direction, [string]$Section, [string]$AttachmentId) {
+    $task = (Invoke-ResearchCli @('task','create') @{target_id=$Direction;create_topics=$true}).data
+    $taskId = $task.payload.task_id
+    $source = Invoke-ResearchCli @('workspace','info')
+    $sourceBody = (Invoke-ResearchCli @('section','get','--id',$Section)).data
+    $sourceHistory = (Invoke-ResearchCli @('history','list','--record-id',$Section)).data.items
+    $sourceAttachment = (Invoke-ResearchCli @('attachment','location','--id',$AttachmentId)).data.path
+    $sourceAttachmentHash = (Get-FileHash -LiteralPath $sourceAttachment -Algorithm SHA256).Hash
+    $backup = Join-Path $root '完整备份验收.zip'
+    $null = Invoke-ResearchCli @('workspace','backup') @{path=$backup}
+    $preview = (Invoke-ResearchCli @('workspace','backup-inspect','--path',$backup)).data
+    if (!$taskId -or $task.status -ne 'open' -or !$sourceBody.body -or !$sourceHistory.Count -or
+        $preview.workspace_id -ne $source.workspace_id -or $preview.workspace_revision -ne $source.workspace_revision) {
+        throw '完整备份测试源、任务或备份预览身份不完整。'
+    }
+    $plan = @{plan=$preview.plan}
+    $restoredPath = Join-Path $root '恢复原工作区'
+    $independentPath = Join-Path $root '恢复独立副本'
+    $restored = Invoke-ResearchCli @('workspace','restore','--backup-file',$backup) $plan -WorkspacePath $restoredPath
+    $copy = Invoke-ResearchCli @('workspace','restore','--independent','--backup-file',$backup) $plan -WorkspacePath $independentPath
+    if ($restored.workspace_id -ne $source.workspace_id -or !$copy.workspace_id -or $copy.workspace_id -eq $source.workspace_id) {
+        throw '原样恢复或独立恢复后的工作区身份错误。'
+    }
+    foreach ($restoredWorkspace in @($restoredPath, $independentPath)) {
+        $body = (Invoke-ResearchCli @('section','get','--id',$Section) -WorkspacePath $restoredWorkspace).data
+        $history = (Invoke-ResearchCli @('history','list','--record-id',$Section) -WorkspacePath $restoredWorkspace).data.items
+        $file = (Invoke-ResearchCli @('attachment','location','--id',$AttachmentId) -WorkspacePath $restoredWorkspace).data.path
+        $report = (Invoke-ResearchCli @('workspace','doctor') -WorkspacePath $restoredWorkspace).data
+        if (!$report.healthy -or $body.body -cne $sourceBody.body -or $body.record.body_hash -ne $sourceBody.record.body_hash -or
+            ($history.operation_id -join ',') -cne ($sourceHistory.operation_id -join ',') -or $file -eq $sourceAttachment -or
+            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sourceAttachmentHash) {
+            throw '恢复后的正文、历史或附件字节与原工作区不一致。'
+        }
+    }
+    $kept = (Invoke-ResearchCli @('task','get','--id',$taskId) -WorkspacePath $restoredPath).data
+    $null = Invoke-ResearchCli @('task','get','--id',$taskId) $null 'TASK_NOT_FOUND' -WorkspacePath $independentPath
+    if ($kept.status -ne 'open' -or $kept.payload_hash -ne $task.payload_hash) {
+        throw '恢复原工作区后未能读取原任务授权。'
+    }
+    return [pscustomobject]@{
+        BackupSha256 = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash
+        RestoredWorkspaceId = $restored.workspace_id
+        IndependentWorkspaceId = $copy.workspace_id
+        PreservedBodySha256 = $sourceBody.record.body_hash
+        PreservedAttachmentSha256 = $sourceAttachmentHash
+        OriginalTaskId = $taskId
+        IndependentTaskExcluded = $true
+    }
 }
 
 $previousEncoding = $OutputEncoding
@@ -459,6 +645,8 @@ try {
         throw '安装版科研概览的资料统计或板块摘要错误。'
     }
 
+    $schemaRepairResult = Test-InstalledSchemaRepair
+    $backupRestoreResult = Test-InstalledBackupRestore $otherDirection $questions.id $storedId
     if ($CataloguePackage) {
         $catalogueJson = & (Join-Path $PSScriptRoot 'test-catalogue-zip.ps1') -Package $CataloguePackage `
             -Cli $cli -ExpectedRoots 7 -ExpectedBranches 374 -ExpectedDirections 2327
@@ -533,6 +721,8 @@ if ($reopened.workspace_id -ne $created.workspace_id) { throw '卸载后无法�
     InstallerBytes = $installerBytes
     InstallerSha256 = $installerSha256
     InstalledCliSha256 = $installedCliSha256
+    SchemaRepair = $schemaRepairResult
+    BackupRestore = $backupRestoreResult
     CatalogueImport = $catalogueResult
     Workspace = $workspace
     WorkspaceId = $created.workspace_id
