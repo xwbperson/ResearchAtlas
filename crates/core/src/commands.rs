@@ -424,12 +424,13 @@ fn dispatch_inner(
         ("evaluation", "score") => Ok(json!(workspace.evaluation_score(id(&payload, "id")?)?)),
         ("evaluation", "history") => workspace.evaluation_history(decode(payload)?),
         ("evaluation", "detail") => workspace.evaluation_detail(id(&payload, "id")?),
-        ("evaluation", "overview") => workspace.evaluation_overview(
-            payload
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ),
+        ("evaluation", "overview") => {
+            let owner_ids: Option<Vec<Uuid>> = decode(payload["owner_ids"].clone())?;
+            workspace.evaluation_overview_for(
+                payload["role"].as_str().unwrap_or_default(),
+                owner_ids.as_deref(),
+            )
+        }
         ("evaluation", "compare") => {
             let ids: Vec<Uuid> = decode(payload.get("ids").cloned().unwrap_or(Value::Null))?;
             workspace.compare_evaluations(&ids)

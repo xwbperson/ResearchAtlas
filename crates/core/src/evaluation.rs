@@ -614,13 +614,27 @@ impl Workspace {
     }
 
     pub fn evaluation_overview(&self, role: &str) -> Result<Value> {
+        self.evaluation_overview_for(role, None)
+    }
+
+    pub(crate) fn evaluation_overview_for(
+        &self,
+        role: &str,
+        owner_ids: Option<&[Uuid]>,
+    ) -> Result<Value> {
         let kind = match role {
             "direction" => Kind::Category,
             "topic" => Kind::Topic,
             _ => return Err(Error::new("INVALID_INPUT", "请选择方向或选题评分")),
         };
+        let owners = owner_ids.map(serde_json::to_string).transpose()?;
+        let owner_filter = if owners.is_some() {
+            "AND owner.id IN (SELECT value FROM json_each(?2))"
+        } else {
+            ""
+        };
         self.read(|db, _| {
-            let mut statement = db.prepare(
+            let mut statement = db.prepare(&format!(
                 "SELECT owner.id, selected.fields
                  FROM records owner
                  LEFT JOIN records selected ON selected.id=json_extract(owner.fields,'$.current_evaluation_id')
@@ -628,9 +642,12 @@ impl Workspace {
                  WHERE owner.kind=?1 AND owner.deleted_at IS NULL
                      AND (?1<>'category' OR json_extract(owner.fields,'$.role')='direction')
                      AND json_type(owner.fields,'$.current_evaluation_id')<>'null'
+                    {owner_filter}
                  ORDER BY owner.id",
-            )?;
-            let mut rows = statement.query([kind.name()])?;
+            ))?;
+            let mut rows = statement.query(params_from_iter(
+                std::iter::once(kind.name()).chain(owners.as_deref()),
+            ))?;
             let mut current = Vec::new();
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;

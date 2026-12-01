@@ -1883,6 +1883,24 @@ fn comparison_and_reading_exports_keep_selected_scores_context_and_evidence() {
             .iter()
             .all(|row| row["verification_status"] == "verified")
     );
+    let visible = dispatch(
+        &workspace,
+        "evaluation overview",
+        json!({"role":"direction","owner_ids":[selected[1],selected[1],omitted,parent]}),
+    )
+    .unwrap();
+    assert_eq!(visible.as_array().unwrap().len(), 1);
+    assert_eq!(visible[0]["id"], json!(selected[1]));
+    assert_eq!(visible[0]["summary"]["score"], 8.0);
+    assert_eq!(
+        dispatch(
+            &workspace,
+            "evaluation overview",
+            json!({"role":"direction","owner_ids":[]}),
+        )
+        .unwrap(),
+        json!([])
+    );
     for (format, name) in [
         (ExportFormat::Markdown, "比较.md"),
         (ExportFormat::Csv, "比较.csv"),

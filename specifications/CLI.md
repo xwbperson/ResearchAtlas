@@ -140,6 +140,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 `evaluation rank-changes` 使用 JSON 中的 `ids` 指定同层级研究对象。可用 `baseline` 选择返回的评分变更批次修订号，默认比较最近一次变更前与当前的名次。若需与比较页面保持同一数据状态，用 `expect_workspace_revision` 传入 `evaluation compare` 返回的工作区修订号。
 
+`evaluation overview` 可通过 JSON 的 `owner_ids` 只查询指定方向或选题的当前评估。仍须用 `role` 指定 `direction` 或 `topic`。省略 `owner_ids` 时读取同类型的全部当前评估，传入空数组时返回空结果。
+
 用 `reference bibliography-preview --path 文献.bib` 或 `--path 文献.ris` 预览。提交时给 `reference bibliography-import --input` 传入含 `path` 和预览返回的 `plan` 的 JSON，可加 `operation_id` 用于重试。`reference bibliography-export` 按 `--path` 扩展名导出 BibTeX、RIS 或 CSV 清单，默认导出活动文献。也可用 JSON 的 `ids` 指定文献 UUID，或使用 `--include-archived` 纳入归档文献。
 
 若书目预览返回 `REFERENCE_REVIEW_REQUIRED`，`details.conflicts` 列出本地候选或文件内候选，`details.source_fingerprint` 标识本次核对的源文件，`details.workspace_revision` 是当时的工作区修订。使用 JSON `--input` 再次调用预览，传入相同 `path`、`source_fingerprint`、`reviewed_revision`（即该工作区修订）和以 `record_key` 为键的 `reference_choices`。每项可选 `{"action":"reuse","id":"本地文献 UUID","keep_incoming_pdfs":true}`、`{"action":"reuse_package","record_key":"文件内候选键","keep_incoming_pdfs":true}`、`{"action":"separate"}` 或 `{"action":"skip"}`；冲突可能分批返回，累计选择后继续预览。提交时须使用相同的 `reference_choices` 和 `source_fingerprint`，并传入最终预览的 `plan`。文件变化返回 `SOURCE_CHANGED`，工作区变化返回 `PLAN_STALE`，均须重新核对；已归档的候选应先单独取消归档。

@@ -81,8 +81,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const treeStamp=useRef<{token:string;stamp:string}|null>(null);
   const [treeFailure,setTreeFailure]=useState("");
   const [retry,setRetry]=useState(0);
-  const [scores,setScores]=useState<EvaluationOverview[]>([]);
-  const [scoreFailure,setScoreFailure]=useState("");
+  const [scores,setScores]=useState<{key:string;items:EvaluationOverview[];error?:string}|null>(null);
   const [graph,setGraph]=useState<{key:string;data:ResearchGraph}|null>(null);
   const [graphFailure,setGraphFailure]=useState("");
   const [failure,setFailure]=useState("");
@@ -129,13 +128,6 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
     }).catch(error=>{if(active)setTreeFailure(errorText(error));});
     return()=>{active=false;};
   },[token,epoch,includeArchived,retry]);
-  useEffect(()=>{
-    if(!badges)return;
-    let active=true;setScoreFailure("");
-    void Promise.all(["direction","topic"].map(role=>request<EvaluationOverview[]>(token,"evaluation overview",{role})))
-      .then(lists=>{if(active)setScores(lists.flat());}).catch(error=>{if(active){setScores([]);setScoreFailure(errorText(error));}});
-    return()=>{active=false;};
-  },[token,epoch,badges,retry]);
   useEffect(()=>{
     if(mode!=="graph"||!root)return;
     let active=true;
@@ -206,7 +198,28 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const positions=manualPositions.get(layoutKey)??NO_POSITIONS;
   const layout=useMemo(()=>layoutScene(view,direction,positions),[view,direction,positions]);
   const totals=useMemo(()=>counts&&mode==="tree"?topicTotals(tree):new Map<string,number>(),[counts,mode,tree]);
-  const scoreById=useMemo(()=>new Map(scores.map(score=>[score.id,score.summary])),[scores]);
+  const scoredOwners=useMemo(()=>{
+    const owners={direction:[] as string[],topic:[] as string[]};
+    if(badges)for(const {record} of view.nodes){
+      if(!isMapItem(record)||!record.fields.current_evaluation_id)continue;
+      if(record.kind==="category"&&record.fields.role==="direction")owners.direction.push(record.id);
+      if(record.kind==="topic")owners.topic.push(record.id);
+    }
+    return owners;
+  },[badges,view]);
+  const scoreKey=JSON.stringify([token,epoch,retry,scoredOwners]);
+  useEffect(()=>{
+    const scopes=Object.entries(scoredOwners).filter(([,ids])=>ids.length>0);
+    if(!scopes.length)return;
+    let active=true;
+    void Promise.all(scopes.map(([role,owner_ids])=>request<EvaluationOverview[]>(token,"evaluation overview",{role,owner_ids})))
+      .then(lists=>{if(active)setScores({key:scoreKey,items:lists.flat()});})
+      .catch(error=>{if(active)setScores({key:scoreKey,items:[],error:errorText(error)});});
+    return()=>{active=false;};
+  },[scoredOwners,scoreKey,token]);
+  const currentScores=scores?.key===scoreKey?scores:null;
+  const scoreFailure=currentScores?.error??"";
+  const scoreById=useMemo(()=>new Map(currentScores?.items.map(score=>[score.id,score.summary])),[currentScores]);
   const nodeLabels=useMemo(()=>{
     const result=new Map<string,string[]>();
     for(const {record} of view.nodes){
