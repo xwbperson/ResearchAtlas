@@ -520,6 +520,21 @@ fn deleting_and_restoring_a_topic_moves_its_saved_markdown_with_it() {
     .unwrap();
     let active = ws.record(section.id).unwrap().body_path.unwrap();
     let active_file = ws.root().join(&active);
+    let activity = || {
+        dispatch(
+            &ws,
+            "workspace home-activity",
+            json!({"visited_ids":[section.id]}),
+        )
+        .unwrap()
+    };
+    assert!(
+        activity()["modified"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["record"]["id"] == json!(section.id))
+    );
     soft_delete(&ws, topic);
     let deleted = ws.record(section.id).unwrap();
     let trash = deleted.body_path.unwrap();
@@ -544,6 +559,22 @@ fn deleting_and_restoring_a_topic_moves_its_saved_markdown_with_it() {
     );
     assert_eq!(std::fs::read_to_string(&active_file).unwrap(), body);
     assert!(!ws.root().join(&trash).exists());
+    let restored_activity = activity();
+    let modified = restored_activity["modified"].as_array().unwrap();
+    assert!(
+        modified
+            .iter()
+            .any(|row| row["record"]["id"] == json!(topic))
+    );
+    assert!(
+        modified
+            .iter()
+            .all(|row| row["record"]["kind"] != "section")
+    );
+    assert_eq!(
+        restored_activity["visited"][0]["record"]["id"],
+        json!(section.id)
+    );
 
     let checked = dispatch(&ws, "history preview-undo", json!({"batch_id":restore})).unwrap();
     dispatch(
@@ -561,6 +592,27 @@ fn deleting_and_restoring_a_topic_moves_its_saved_markdown_with_it() {
         body
     );
     assert!(ws.doctor().unwrap().healthy);
+
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"restore","id":topic,
+        "expect_revision":ws.record(topic).unwrap().revision,"descendants":true}]}),
+    )
+    .unwrap();
+    let current = ws.record(section.id).unwrap();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"update","id":section.id,"expect_revision":current.revision,
+        "expect_body_hash":current.body_hash,"body":"恢复后重新编辑"}]}),
+    )
+    .unwrap();
+    assert!(
+        activity()["modified"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["record"]["id"] == json!(section.id))
+    );
 }
 
 #[test]

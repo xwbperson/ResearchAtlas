@@ -277,8 +277,18 @@ impl Workspace {
         let limit = query.limit.unwrap_or(8).clamp(1, 20);
         let visited_ids: Vec<_> = query.visited_ids.into_iter().take(40).collect();
         self.read(|db,_|{
+            // A section restored with its owner belongs to the owner's activity entry.
             let modified=format!("{HIDDEN} SELECT record.id FROM records record WHERE {SURFACES}
                 AND record.source <> 'builtin' AND (record.kind <> 'section' OR record.body_hash <> ?2 OR record.revision > 1)
+                AND (record.kind <> 'section' OR NOT EXISTS (
+                    SELECT 1 FROM change_entries child
+                    JOIN change_entries owner ON owner.operation_id=child.operation_id AND owner.record_id=record.scope_id
+                    WHERE child.record_id=record.id AND json_extract(child.after_json,'$.revision')=record.revision
+                        AND json_extract(child.before_json,'$.deleted_at') IS NOT NULL
+                        AND json_extract(child.after_json,'$.deleted_at') IS NULL
+                        AND json_extract(owner.before_json,'$.deleted_at') IS NOT NULL
+                        AND json_extract(owner.after_json,'$.deleted_at') IS NULL
+                ))
                 ORDER BY record.updated_at DESC, record.id LIMIT ?1");
             let visited=format!("{HIDDEN} SELECT record.id FROM json_each(?1) visit JOIN records record ON record.id = visit.value
                 WHERE {SURFACES} GROUP BY record.id ORDER BY min(visit.key) LIMIT ?2");

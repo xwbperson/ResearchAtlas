@@ -210,10 +210,12 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
           {field(item, "title_en") && <p className="detail-translation" lang="en">{field(item, "title_en")}</p>}
         </div>
         <div className="page-actions">
+          {(direction || isUnclassifiedRoot(item)) && <Button icon={Plus} variant="primary" onClick={() => onCreate("topic")}>新建选题</Button>}
+          {branch && <Button icon={Plus} variant="primary" onClick={() => onCreate("direction")}>新建方向</Button>}
+          <Button icon={Upload} onClick={()=>onImport(item)}>{branch?"导入领域或方向":direction?"导入具体选题":"导入选题包"}</Button>
           <Button icon={SlidersHorizontal} onClick={() => setEdit(true)}>编辑属性</Button>
           <Button icon={Clipboard} onClick={() => setPrompt(true)}>生成提示词</Button>
           <Button icon={Sparkles} onClick={() => setTask(true)}>生成调研任务</Button>
-          <Button icon={Upload} onClick={()=>onImport(item)}>{branch?"导入领域或方向":direction?"导入具体选题":"导入选题包"}</Button>
           <Button icon={Download} onClick={()=>onExport([item])}>导出</Button>
           <Button icon={GitFork} onClick={()=>onMap(item)}>查看关系图谱</Button>
           <Button icon={Link2} onClick={()=>{
@@ -221,8 +223,6 @@ function Detail({ token, item, tree, sectionId, sectionVisit, epoch, guard, arch
           }}>关联资料</Button>
           <Button icon={History} onClick={()=>setHistory(true)} aria-label="历史记录" title="历史记录"/>
           <Button icon={Ellipsis} onClick={()=>void openManagement()} aria-label="更多管理操作" title="更多管理操作"/>
-          {(direction || isUnclassifiedRoot(item)) && <Button icon={Plus} variant="primary" onClick={() => onCreate("topic")}>新建选题</Button>}
-          {branch && <Button icon={Plus} variant="primary" onClick={() => onCreate("direction")}>新建方向</Button>}
         </div>
       </div>
       <div className="detail-tags">
