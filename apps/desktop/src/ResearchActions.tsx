@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, Clipboard, Eye, FileArchive, History, Sparkles } from "lucide-react";
 import { errorCode, errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
   type TaskPayload, type TaskPreview, type Template, type TreeEntry } from "./api";
@@ -36,7 +36,9 @@ export function PromptPreview({token, target, prompt, onClose}: {
   const [text, setText] = useState("");
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"copied" | "unavailable" | null>(null);
+  const copyAttempt = useRef(0);
+  const renderedPrompt = useRef<HTMLTextAreaElement>(null);
   const subject=target??tree.find(({record})=>record.id===subjectId)?.record;
   useEffect(() => {
     if (prompt) return;
@@ -78,7 +80,12 @@ export function PromptPreview({token, target, prompt, onClose}: {
   const active = templates.find(template => template.id === picked);
   const definitions=promptVariables(active);
 
-  function resetPreview() { setText(""); setIncluded([]);setCopied(false); }
+  function resetPreview() {
+    copyAttempt.current += 1;
+    setText("");
+    setIncluded([]);
+    setCopyStatus(null);
+  }
   function updateContext(patch:Partial<PromptContextChoices>){
     setContext(previous=>({...previous,...patch}));resetPreview();
   }
@@ -99,8 +106,18 @@ export function PromptPreview({token, target, prompt, onClose}: {
     } catch (error) { setFailure(errorText(error)); } finally { setBusy(false); }
   }
   async function copy() {
-    try { await navigator.clipboard.writeText(text); setCopied(true); }
-    catch (error) { setFailure(errorText(error)); }
+    const attempt = ++copyAttempt.current;
+    setCopyStatus(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (attempt === copyAttempt.current) setCopyStatus("copied");
+    } catch {
+      const preview = renderedPrompt.current;
+      if (attempt !== copyAttempt.current || !preview) return;
+      preview.focus();
+      preview.select();
+      setCopyStatus("unavailable");
+    }
   }
   return <Modal title="预览并复制提示词" wide onClose={()=>{if(!busy)onClose();}}>
     <fieldset className="task-options" disabled={busy}>
@@ -152,9 +169,10 @@ export function PromptPreview({token, target, prompt, onClose}: {
     </details>
     </fieldset>
     {!!included.length&&<p className="muted">预览已包含 {included.join("、")}</p>}
-    {text && <textarea className="prompt-preview" value={text} readOnly aria-label="已渲染提示词"/>}
+    {text && <textarea ref={renderedPrompt} className="prompt-preview" value={text} readOnly aria-label="已渲染提示词"/>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
-    {copied && <p role="status" className="muted">已复制预览中的完整提示词</p>}
+    {copyStatus === "unavailable" && <p className="form-error" role="alert">未能自动复制。已选中预览全文，请按 Ctrl+C 复制。</p>}
+    {copyStatus === "copied" && <p role="status" className="muted">已复制预览中的完整提示词</p>}
     <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭</Button>
       <Button onClick={() => void preview()} disabled={busy || !picked || readingContext}>生成预览</Button>
       <Button variant="primary" icon={Clipboard} onClick={() => void copy()} disabled={!text}>复制提示词</Button></div>
