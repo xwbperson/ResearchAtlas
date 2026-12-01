@@ -241,11 +241,14 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     setHistoryBaseline(null);
     setDraftText(draft?.body ?? data.body ?? "");
     setDraftStored(Boolean(draft));
-    if (draft && draft.body !== data.body) {
-      setMode("edit");
-      setNote("已从工作区恢复草稿");
-      if (draft.base_hash !== data.record.body_hash || data.unregistered_file ||
-          (data.state !== "available" && data.state !== "unregistered")) {
+    if (draft) {
+      const diskChanged = draft.base_hash !== data.record.body_hash || Boolean(data.unregistered_file) ||
+        (data.state !== "available" && data.state !== "unregistered");
+      if (draft.body !== data.body || diskChanged) {
+        setMode("edit");
+        setNote("已从工作区恢复草稿");
+      }
+      if (diskChanged) {
         setConflict({disk:data, baseline:draftBaseline(data, draft)});
         setFailure("草稿保存后，磁盘正文已有变化。");
       }
@@ -329,13 +332,17 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       } catch (error) {
         if (!active.current) return false;
         setFailure(errorText(error));
+        const original = pendingResolution ?? draftBaseline(loaded);
         const draftBody = latestText.current;
         await storeDraft({
-          id, body: draftBody, base_revision: loaded.record.revision, base_hash: loaded.record.body_hash,
+          id, body: draftBody, base_revision: original.revision, base_hash: original.hash,
         });
         if (["BODY_CONFLICT", "REVISION_CONFLICT"].includes(errorCode(error))) {
           const current = await request<Markdown>(token, group + " get", { id, check_unregistered:true }).catch(() => null);
-          if (active.current && current) setConflict({disk:current,baseline:draftBaseline(loaded)});
+          if (active.current && current) {
+            setConflict({disk:current,baseline:original});
+            setPendingResolution(null);
+          }
         }
         return false;
       } finally {
@@ -345,7 +352,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
     })();
     savedPromise.current = run;
     return run;
-  }, [canEdit, conflict, dirty, draftStored, group, id, loaded, onSaved, storeDraft, token]);
+  }, [canEdit, conflict, dirty, draftStored, group, id, loaded, onSaved, pendingResolution, storeDraft, token]);
 
   useEffect(() => {
     if (!preferences.autoSave || !dirty || !canEdit || (conflict ? draftStored : failure || pendingResolution)) return;
@@ -400,17 +407,19 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
           }
           return;
         }
-        if (current.actual_hash===loaded.actual_hash && current.state===loaded.state) {
-          if (current.record.revision>loaded.record.revision || current.unregistered_file!==loaded.unregistered_file) setLoaded(current);
+        if (current.actual_hash===loaded.actual_hash && current.state===loaded.state &&
+            current.unregistered_file===loaded.unregistered_file) {
+          if (current.record.revision>loaded.record.revision) setLoaded(current);
           return;
         }
-        if (latestText.current !== (loaded.body ?? "")) {
+        if (pendingResolution || latestText.current !== (loaded.body ?? "")) {
+          const original = pendingResolution ?? draftBaseline(loaded);
           const draftBody = latestText.current;
-          setConflict({disk:current,baseline:draftBaseline(loaded)});
+          setConflict({disk:current,baseline:original});
           setPendingResolution(null);
           setFailure("编辑期间检测到磁盘正文变化。");
           void storeDraft({
-            id,body:draftBody,base_revision:loaded.record.revision,base_hash:loaded.record.body_hash,
+            id,body:draftBody,base_revision:original.revision,base_hash:original.hash,
           });
           return;
         }
@@ -433,7 +442,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       subscribed=false;unlisten?.();
       window.removeEventListener("focus", checkDisk);
     };
-  }, [conflict, group, id, item.revision, loaded, saving, setDraftText, storeDraft, token]);
+  }, [conflict, group, id, item.revision, loaded, pendingResolution, saving, setDraftText, storeDraft, token]);
 
   async function rescue(copy: boolean) {
     const body = latestText.current;
@@ -634,7 +643,8 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
           <h3>当前磁盘正文</h3>
           <p className="muted">修订 {conflict.disk.record.revision}{conflict.disk.actual_hash && <> · <code>{conflict.disk.actual_hash}</code></>}</p>
           {conflict.disk.body !== null ? <pre>{conflict.disk.body || "（空正文）"}</pre> :
-            <p>{conflict.disk.state === "unregistered" && !conflict.disk.unregistered_file ? "尚未登记正文。" : "当前正文不可读取。"}</p>}
+            <p>{conflict.disk.unregistered_file ? <>预定正文位置已有未登记文件：{conflict.disk.unregistered_file}</> :
+              conflict.disk.state === "unregistered" ? "尚未登记正文。" : "当前正文不可读取。"}</p>}
         </div>
       </div>
       <Button disabled={discarding || saving || !canEdit || (conflict.disk.state !== "available" &&
