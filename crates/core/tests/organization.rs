@@ -10,6 +10,66 @@ fn setup() -> (tempfile::TempDir, Workspace) {
 }
 
 #[test]
+fn link_selected_references_uses_current_workspace_state() {
+    let (_root, ws) = setup();
+    let branch = Uuid::new_v4();
+    let direction = Uuid::new_v4();
+    let available = Uuid::new_v4();
+    let archived = Uuid::new_v4();
+    let previously_linked = Uuid::new_v4();
+    let missing = Uuid::new_v4();
+    let old_link = Uuid::new_v4();
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":branch,"kind":"category","fields":{"title":"分类","role":"branch"}},
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"方向","role":"direction","parent_id":branch}},
+        {"action":"create","id":available,"kind":"reference","fields":{"title":"活动文献","type":"article"}},
+        {"action":"create","id":archived,"kind":"reference","fields":{"title":"归档文献","type":"article"}},
+        {"action":"create","id":previously_linked,"kind":"reference","fields":{"title":"旧关联文献","type":"article"}},
+        {"action":"create","id":old_link,"kind":"relation","fields":{"relation_type":"reference_link",
+            "from_id":direction,"from_type":"category","to_id":previously_linked,"to_type":"reference","note":"旧说明"}}
+    ]})).unwrap();
+    let archive = |id| {
+        ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+            {"action":"archive","id":id,"expect_revision":ws.record(id).unwrap().revision,"archived":true}
+        ]})).unwrap();
+    };
+    archive(archived);
+    archive(old_link);
+
+    let request = json!({"owner_id":direction,"operation_id":Uuid::new_v4(),
+        "reference_ids":[available, archived, previously_linked, missing, available]});
+    let result = dispatch(&ws, "reference link-many", request.clone()).unwrap();
+    assert_eq!(result["data"]["created"].as_array().unwrap().len(), 1);
+    assert_eq!(result["data"]["archived_references"], json!([archived]));
+    assert_eq!(result["data"]["archived_links"], json!([previously_linked]));
+    assert_eq!(result["data"]["unavailable"], json!([missing]));
+    assert_eq!(ws.record(old_link).unwrap().fields["note"], "旧说明");
+    assert_eq!(
+        dispatch(&ws, "reference link-many", request).unwrap(),
+        result
+    );
+    let reuse = dispatch(
+        &ws,
+        "reference link-many",
+        json!({"owner_id":direction,"reference_ids":[available]}),
+    )
+    .unwrap();
+    assert_eq!(reuse["data"]["existing"], json!([available]));
+    assert_eq!(reuse["changed"], false);
+
+    archive(branch);
+    let before = ws.info().unwrap().workspace_revision;
+    let failure = dispatch(
+        &ws,
+        "reference link-many",
+        json!({"owner_id":direction,"reference_ids":[available]}),
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, "INVALID_PARENT");
+    assert_eq!(ws.info().unwrap().workspace_revision, before);
+}
+
+#[test]
 fn role_conversion_rewrites_cross_links_even_for_recoverable_topics() {
     let (_root, ws) = setup();
     let first = Uuid::new_v4();

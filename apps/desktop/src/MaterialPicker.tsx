@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, Link2, Plus } from "lucide-react";
-import { errorCode, errorText, field, label, request, words, type BatchResult, type Info, type Item, type List, type SearchHit } from "./api";
+import { errorCode, errorText, field, label, linkReferences, request, words, type BatchResult, type Info, type Item, type List, type SearchHit } from "./api";
 import { Button, Empty, Modal } from "./components";
 import type { NavigationGuard } from "./NavigationGuard";
 import { ResourceForm, resourceType } from "./Materials";
@@ -26,7 +26,7 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
   const [query, setQuery] = useState("");
   const [pages, setPages] = useState<(string | null)[]>([null]);
   const [results, setResults] = useState<List<Item> | null>(null);
-  const [linked, setLinked] = useState<Set<string> | null>(null);
+  const [linked, setLinked] = useState<Map<string, boolean> | null>(null);
   const [choice, setChoice] = useState<Item | null>(null);
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -40,14 +40,16 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
     let active = true;
     setLinked(null); setLinksFailure("");
     async function readLinks() {
-      const ids = new Set<string>();
+      const ids = new Map<string, boolean>();
       let next: string | null = null;
       do {
         const page: List<Item> = await request(token, "relation list", {
           scope_id: owner.id, include_archived: true, limit: 200, cursor: next,
         });
         for (const link of page.items) {
-          if (field(link, "relation_type") === field(link, "to_type") + "_link") ids.add(field(link, "to_id"));
+          if (field(link, "relation_type") === field(link, "to_type") + "_link") {
+            ids.set(field(link, "to_id"), Boolean(link.archived_at));
+          }
         }
         next = page.next_cursor;
       } while (active && next);
@@ -81,7 +83,15 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
     setBusy(true); setFailure("");
     try {
       if (!await guard.check()) return;
-      await request(token, kind+" link", {
+      if (kind === "reference") {
+        const result=await linkReferences(token,owner.id,[choice.id]);
+        if (result.archived_references.length || result.archived_links.length || result.unavailable.length) {
+          setAttempt(count=>count+1);setChoice(null);
+          setFailure(result.archived_references.length ? "文献已归档，请先取消归档。"
+            : result.archived_links.length ? "此处的文献关联已归档，请先取消归档。" : "所选文献已不可用。");
+          return;
+        }
+      } else await request(token, kind+" link", {
         owner_id: owner.id, id: choice.id,
         ...(kind === "attachment" && folderId ? {fields: {folder_id: folderId}} : {}),
       });
@@ -120,7 +130,7 @@ export function MaterialPicker({token, owner, types, folderId, guard, onClose, o
           <input type="radio" name="material-link-target" checked={choice?.id===record.id} disabled={exists}
             onChange={()=>{setChoice(record);setFailure("");}}/>
           <span><strong>{label(record)}</strong>{details&&<small>{details}</small>}</span>
-          {exists&&<small>已关联</small>}
+          {exists&&<small>{linked?.get(record.id)?"关联已归档":"已关联"}</small>}
         </label>;
       })}
     </fieldset>}

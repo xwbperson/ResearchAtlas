@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, BookOpen, Link2 } from "lucide-react";
-import { applyRecordFieldBatch, errorCode, errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
+import { applyRecordFieldBatch, errorCode, errorText, field, itemType, label, linkReferences, request, words, type Item, type List, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Pagination } from "./components";
 import { ReferenceView } from "./Materials";
 import { LocationPicker } from "./LocationPicker";
@@ -311,22 +311,12 @@ export function LinkReferences({token,tree,items,onClose,onSaved}: {
     if(!owner||owner.archived_at){setFailure("所选对象已归档或不可用，请重新选择。");return;}
     submitting.current=true;setBusy(true);setFailure("");
     try {
-      const {workspace_revision}=await request<Info>(token,"workspace info");
-      const linked=new Map<string, Item>();
-      let cursor:string|null=null;
-      do {
-        const page:List<Item>=await request(token,"relation list",{scope_id:owner.id,cursor,include_archived:true,limit:200});
-        for(const record of page.items) if(field(record,"relation_type")==="reference_link") linked.set(field(record,"to_id"), record);
-        cursor=page.next_cursor;
-      } while(cursor);
-      const operations=items.filter(reference=>!linked.has(reference.id)).map(reference=>({
-        action:"create",kind:"relation",fields:{relation_type:"reference_link",
-          from_id:owner.id,from_type:owner.kind,to_id:reference.id,to_type:"reference"},
-      }));
-      if(operations.length)await request(token,"batch apply",{expect_workspace_revision:workspace_revision,operations});
-      const archived = items.filter(item => linked.get(item.id)?.archived_at).length;
-      const existing = items.length - operations.length - archived;
-      onSaved(`新增 ${operations.length} 条关联 · 已有关联 ${existing} 条` + (archived ? ` · 已归档关联 ${archived} 条` : ""));
+      const result=await linkReferences(token,owner.id,items.map(item=>item.id));
+      const message=[`新增 ${result.created.length} 条关联`,`已有关联 ${result.existing.length} 条`];
+      if(result.archived_links.length)message.push(`已归档关联 ${result.archived_links.length} 条`);
+      if(result.archived_references.length)message.push(`文献已归档 ${result.archived_references.length} 篇`);
+      if(result.unavailable.length)message.push(`文献不可用 ${result.unavailable.length} 篇`);
+      onSaved(message.join(" · "));
     } catch(error){setFailure(errorText(error));}
     finally{submitting.current=false;setBusy(false);}
   }

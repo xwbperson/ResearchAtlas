@@ -592,6 +592,7 @@ fn dispatch_inner(
                 payload.get("confirmed") == Some(&Value::Bool(true)),
             )
         }
+        ("reference", "link-many") => crate::links::link_references(workspace, payload),
         (group @ ("attachment" | "resource" | "reference"), "link") => {
             let owner = workspace.record(id(&payload, "owner_id")?)?;
             let target = id(&payload, "id")?;

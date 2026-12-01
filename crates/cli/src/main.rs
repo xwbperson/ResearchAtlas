@@ -87,6 +87,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "update",
             "search",
             "link",
+            "link-many",
             "unlink",
             "archive",
             "delete",

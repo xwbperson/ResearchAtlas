@@ -2,10 +2,11 @@ use crate::batch::{Editor, NewRecord, into_fields};
 use crate::journal::derived_uuid;
 use crate::package::WireRef;
 use crate::records::{find_identity, record_by_id, require_record};
-use crate::{Error, Kind, Record, Result};
+use crate::{Error, Kind, Record, Result, Workspace};
 use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag};
-use serde_json::json;
-use std::collections::BTreeMap;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use uuid::Uuid;
 
@@ -160,6 +161,77 @@ pub(crate) fn connect(
         kind:Kind::Relation,id,instantiate:false,body:None,
         fields:into_fields(json!({"relation_type":relation,"from_id":owner,"from_type":from.kind,"to_id":target,"to_type":kind}))?,
     }).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferenceLinkSelection {
+    owner_id: Uuid,
+    reference_ids: BTreeSet<Uuid>,
+    operation_id: Option<Uuid>,
+}
+
+pub(crate) fn link_references(workspace: &Workspace, payload: Value) -> Result<Value> {
+    let input: ReferenceLinkSelection = crate::commands::decode(payload)?;
+    if input.reference_ids.is_empty() {
+        return Err(Error::new("INVALID_INPUT", "请至少选择一篇文献"));
+    }
+    let operation = input.operation_id.unwrap_or_else(Uuid::new_v4);
+    let request = json!({"operation":"link_references","owner_id":input.owner_id,"reference_ids":input.reference_ids});
+    workspace.write_transaction(operation, &request, |db, files| {
+        let owner = require_record(db, input.owner_id)?;
+        if !matches!(owner.kind, Kind::Category | Kind::Topic | Kind::Section)
+            || owner.deleted_at.is_some()
+            || crate::queries::RecordLocation::new(db, owner.clone())?.archived
+        {
+            return Err(Error::new(
+                "INVALID_PARENT",
+                "所选对象已归档或不可用，请重新选择",
+            ));
+        }
+        let mut editor = Editor::new(workspace, db, files, operation, "manual");
+        let mut created = Vec::new();
+        let mut existing = Vec::new();
+        let mut archived_links = Vec::new();
+        let mut archived_references = Vec::new();
+        let mut unavailable = Vec::new();
+        for reference in input.reference_ids {
+            let Some(record) = record_by_id(db, reference)?
+                .filter(|record| record.kind == Kind::Reference && record.deleted_at.is_none())
+            else {
+                unavailable.push(reference);
+                continue;
+            };
+            if record.archived_at.is_some() {
+                archived_references.push(reference);
+                continue;
+            }
+            if let Some(link) = find_identity(
+                db,
+                Kind::Relation,
+                Some(owner.id),
+                &format!("reference_link:{reference}"),
+            )? {
+                if link.archived_at.is_some() {
+                    archived_links.push(reference);
+                } else {
+                    existing.push(reference);
+                }
+                continue;
+            }
+            if let Some(link) = connect(&mut editor, owner.id, Kind::Reference, reference)? {
+                created.push(link.id);
+            }
+        }
+        let changes = editor.finish()?;
+        Ok((
+            !changes.is_empty(),
+            json!({
+                "created":created,"existing":existing,"archived_links":archived_links,
+                "archived_references":archived_references,"unavailable":unavailable,
+            }),
+        ))
+    })
 }
 
 pub(crate) fn manual_links(

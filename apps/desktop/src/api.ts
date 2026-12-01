@@ -280,6 +280,21 @@ export function setAttachmentDropTarget(token: string, registration: string, own
 export function acceptAttachmentDrop(token: string, registration: string, ticket: string) {
   return invoke<void>("accept_attachment_drop", {token, registration, ticket});
 }
+export async function linkReferences(token:string, ownerId:string, referenceIds:string[]) {
+  const operation_id=crypto.randomUUID();
+  type Selection = {data:{
+    created:string[];existing:string[];archived_links:string[];archived_references:string[];unavailable:string[];
+  }};
+  try {
+    return (await request<Selection>(token,"reference link-many",{
+      owner_id:ownerId,reference_ids:referenceIds,operation_id,
+    })).data;
+  } catch(error) {
+    const receipt=await request<Selection|null>(token,"batch status",{operation_id}).catch(()=>null);
+    if(receipt)return receipt.data;
+    throw error;
+  }
+}
 export function openResearchLink(url: string) {
   return invoke<void>("open_research_link", { url });
 }

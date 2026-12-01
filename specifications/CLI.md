@@ -11,7 +11,7 @@
 | 普通分类、方向和具体选题 | category tree、category create、category tree-move-preview、category tree-move-apply、category convert、topic list、topic create、topic similar |
 | 正文 | section list、section get、section set-content |
 | 搜索 | search query、workspace rebuild-index |
-| 文献和科研资源 | reference add、reference catalogue、reference candidates、reference connections、reference link、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
+| 文献和科研资源 | reference add、reference catalogue、reference candidates、reference connections、reference link、reference link-many、reference_evidence add、reference bibliography-preview、reference bibliography-import、reference bibliography-export、resource add |
 | 附件和关联 | attachment add、attachment export、relation graph |
 | 评分 | evaluation add、evaluation history、evaluation detail、evaluation set-current、evaluation overview --role direction、evaluation compare、evaluation rank-changes |
 | 调研提示词和任务 | prompt render、task preview、task create、task export、task history、task list、task get |
@@ -127,6 +127,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 `history trash-purge-preview --batch-id <删除批次ID>` 预览永久清理记录。`history trash-purge-apply` 需要该批次、`expect_workspace_revision` 和 `confirmation: "永久清理"`。随后可通过 `attachment reclaim-preview` 查看无记录或历史依赖且散列校验通过的附件文件。`attachment reclaim-apply` 接受预览的 `plan`、从清单中选择的 SHA-256 数组 `selected`、确认文字 `confirmation: "释放空间"` 以及可选幂等 `operation_id`。提交会再次核对工作区、依赖和实际字节。结果记录释放的字节数和原资产审计记录，恢复副本在事务完成后清理。
 
 使用 `relation materials` 读取资料关联。`owner_id` 可指向普通分类、方向或选题。默认读取该对象及其调研板块，方向还汇总直属选题及其板块。指定 `direct_only: true` 时只返回该对象直接关联的资料，`owner_id` 也可以是板块、文献或资源。`to_types` 可选 `attachment`、`reference` 或 `resource` 的数组。响应 `items` 中的每项包含 `link`、`to`、实际 `owner`、从查询对象起算的 `owner_path` 和附件的 `availability`。同一个共享对象可能对应多条关联。默认隐藏归档的下属选题、板块、关联和目标，可用 `include_archived: true` 查看。翻页将 `next_cursor` 传给 `cursor`，并保持其他筛选条件一致。若翻页期间返回的 `workspace_revision` 改变，从第一页重新读取。
+
+`reference link-many` 接受 `owner_id`、`reference_ids` 数组和可选的 `operation_id`。提交时检查目标及上级的归档状态，按同一事务为可用文献补充关联。`data.created` 返回新增关联 ID，`existing`、`archived_links`、`archived_references` 和 `unavailable` 返回对应的文献 ID。归档的文献和关联须通过独立操作取消归档。
 
 `search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。指定分类范围时会查找树内记录及其实际关联的文献、资源、附件，并包括这些文献或资源下的附件。共享资料按对象 ID 去重。附件匹配关联显示名时，该名称可出现在 `excerpt`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。
 
