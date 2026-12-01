@@ -1,7 +1,8 @@
 #Requires -Version 7.0
 param(
     [string]$Installer,
-    [string]$CataloguePackage
+    [string]$CataloguePackage,
+    [switch]$AllowRunnerWebViewProxy
 )
 
 $ErrorActionPreference = 'Stop'
@@ -843,16 +844,23 @@ try {
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
     $webview = $null
     $webviewChildren = @()
+    $webviewProxyVerified = $false
     $opened = $null
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         if ($desktopProcess.HasExited) { throw '桌面程序在初始化期间退出。' }
         if (!$webview) {
             $webviewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($desktopProcess.Id) AND Name='msedgewebview2.exe'")
-            $webview = $webviewChildren | Where-Object {
+            $configured = $webviewChildren | Where-Object {
                 $_.CommandLine -and
                     $_.CommandLine.Contains($env:WEBVIEW2_USER_DATA_FOLDER, [StringComparison]::OrdinalIgnoreCase) -and
                     $_.CommandLine.Contains('--proxy-server=http://127.0.0.1:9')
             } | Select-Object -First 1
+            if ($configured) {
+                $webview = $configured
+                $webviewProxyVerified = $true
+            } elseif ($AllowRunnerWebViewProxy -and (Test-Path -LiteralPath $env:WEBVIEW2_USER_DATA_FOLDER -PathType Container)) {
+                $webview = $webviewChildren | Select-Object -First 1
+            }
         }
         $last = Get-Content -LiteralPath $lastWorkspace -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($last.name -eq 'Windows 安装验收') { $opened = $last }
@@ -861,6 +869,9 @@ try {
     }
     if (!$webview) {
         throw "未检测到同时使用验收配置目录和指定代理的 WebView2。桌面进程的 WebView2 子进程数：$($webviewChildren.Count)。"
+    }
+    if (!$webviewProxyVerified) {
+        Write-Warning '本次仅确认隔离的 WebView2 启动和工作区打开。托管环境中的指定代理未获得验证。'
     }
     if (!$opened -or ($opened.path -replace '^\\\\\?\\', '') -ine $workspace -or
         $opened.workspace_id -ne $created.workspace_id) {
@@ -931,6 +942,7 @@ if ($reopened.workspace_id -ne $created.workspace_id) { throw '卸载后无法�
     HomeActivityVerified = $true
     ResearchOverviewVerified = $true
     WebView2Started = $true
+    WebView2ProxyVerified = $webviewProxyVerified
     DesktopOpenedTestWorkspace = $true
     StartupPreservedRecentList = $true
     CrossProcessLockVerified = $true

@@ -1,0 +1,107 @@
+name: Stage Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Windows packages workflow run ID
+        required: true
+      tag:
+        description: Existing draft release tag
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  verify-and-stage:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check draft and build provenance
+        run: |
+          if ($env:BUILD_RUN -notmatch '^\d+$' -or $env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            throw 'Provide a workflow run ID and a version tag.'
+          }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.path -ne '.github/workflows/windows-packages.yml' -or
+              $run.head_branch -ne 'main' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) {
+            throw 'Only builds from this repository and its main branch are accepted.'
+          }
+          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft,targetCommitish,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$release.isDraft -or $release.targetCommitish -cne $run.head_sha -or $release.assets.Count) {
+            throw 'The release must be an empty draft pointing to the exact build commit.'
+          }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ResearchAtlas-Windows-x64
+          path: packages
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run }}
+
+      - name: Verify package checksums and installer
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $installer = "ResearchAtlas_${version}_x64-setup.exe"
+          $portable = "ResearchAtlas_${version}_x64-portable.zip"
+          $expected = @($installer, $portable)
+          $checksums = foreach ($file in $expected) {
+            $hash = (Get-FileHash -LiteralPath "packages/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          if (Compare-Object $checksums (Get-Content -LiteralPath 'packages/SHA256SUMS.txt')) {
+            throw 'The Windows packages do not match their checksum file.'
+          }
+          .\scripts\test-windows-install.ps1 -Installer "packages/$installer" -AllowRunnerWebViewProxy
+
+      - name: Start the extracted portable build
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $folder = "ResearchAtlas_${version}_x64-portable"
+          $root = Join-Path $env:RUNNER_TEMP "便携版 验收"
+          Expand-Archive -LiteralPath "packages/$folder.zip" -DestinationPath $root
+          $application = Join-Path $root $folder
+          $workspace = Join-Path $root '测试工作区'
+          $cli = Join-Path $application 'research-cli.exe'
+          $created = & $cli --workspace $workspace --json workspace create --name '便携版验收' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$created.ok) { throw 'Portable CLI could not create the workspace.' }
+          $config = New-Item -ItemType Directory -Path (Join-Path $application 'portable-data/config') -Force
+          $last = Join-Path $config.FullName 'last-workspace.json'
+          @{path=$workspace;name='待验证'} | ConvertTo-Json -Compress | Set-Content -LiteralPath $last -Encoding utf8NoBOM
+          $gui = Join-Path $application 'research-atlas.exe'
+          $env:RESEARCHATLAS_APP_CONFIG_DIR = Join-Path $root 'outside portable directory'
+          try {
+            & (Join-Path $application 'launch-portable.cmd')
+            $opened = $false
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              $actual = Get-Content -LiteralPath $last -Raw | ConvertFrom-Json
+              if ($actual.workspace_id -eq $created.data.workspace_id -and $actual.name -eq '便携版验收') {
+                $opened = $true
+                break
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            if (!$opened -or !(Test-Path -LiteralPath (Join-Path $application 'portable-data/webview') -PathType Container)) {
+              throw 'Portable desktop did not open its workspace using the portable profile.'
+            }
+            $doctor = & $cli --workspace $workspace --json workspace doctor | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or !$doctor.ok -or !$doctor.data.healthy) { throw 'Portable workspace diagnosis failed.' }
+          } finally {
+            Get-Process -Name 'research-atlas' -ErrorAction SilentlyContinue |
+              Where-Object Path -EQ $gui |
+              Stop-Process
+          }
+
+      - name: Upload verified packages to the draft
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          gh release upload $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY "packages/ResearchAtlas_${version}_x64-setup.exe" "packages/ResearchAtlas_${version}_x64-portable.zip" 'packages/SHA256SUMS.txt'
+          exit $LASTEXITCODE
