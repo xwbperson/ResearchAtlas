@@ -350,13 +350,8 @@ impl Workspace {
         plan: Option<&str>,
         observer: Option<&BackupObserver<'_>>,
     ) -> Result<Self> {
-        Self::restore_into(
-            input,
-            &workspace_destination(target)?,
-            false,
-            plan,
-            observer,
-        )
+        Self::restore_selected_backup_observed(input, target, false, plan, observer)
+            .map(|(workspace, _)| workspace)
     }
 
     pub fn restore_independent_backup_observed(
@@ -365,7 +360,24 @@ impl Workspace {
         plan: Option<&str>,
         observer: Option<&BackupObserver<'_>>,
     ) -> Result<Self> {
-        Self::restore_into(input, &workspace_destination(target)?, true, plan, observer)
+        Self::restore_selected_backup_observed(input, target, true, plan, observer)
+            .map(|(workspace, _)| workspace)
+    }
+
+    pub fn restore_selected_backup_observed(
+        input: &Path,
+        target: &Path,
+        independent: bool,
+        plan: Option<&str>,
+        observer: Option<&BackupObserver<'_>>,
+    ) -> Result<(Self, Uuid)> {
+        Self::restore_into(
+            input,
+            &workspace_destination(target)?,
+            independent,
+            plan,
+            observer,
+        )
     }
 
     pub fn clone_to(&self, target: &Path) -> Result<Self> {
@@ -385,7 +397,7 @@ impl Workspace {
             .tempdir_in(parent)?;
         let snapshot = stage.path().join("workspace.zip");
         self.backup(&snapshot)?;
-        Self::restore_into(&snapshot, &target, true, None, None)
+        Self::restore_into(&snapshot, &target, true, None, None).map(|(workspace, _)| workspace)
     }
 
     fn restore_into(
@@ -394,7 +406,7 @@ impl Workspace {
         independent: bool,
         plan: Option<&str>,
         observer: Option<&BackupObserver<'_>>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Uuid)> {
         let parent = target
             .parent()
             .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "恢复位置缺少上级目录"))?;
@@ -446,6 +458,7 @@ impl Workspace {
             }
             Ok(())
         })?;
+        let mut workspace_id = info.workspace_id;
         if independent {
             let name = target
                 .file_name()
@@ -454,6 +467,7 @@ impl Workspace {
             let mut connection = workspace.connect(true)?;
             let mut manifest = workspace.verify(&connection)?;
             manifest.workspace_id = Uuid::new_v4();
+            workspace_id = manifest.workspace_id;
             manifest.name = name.to_owned();
             manifest.created_at = now();
             let transaction = connection.transaction()?;
@@ -483,10 +497,13 @@ impl Workspace {
             }
             return Err(error);
         }
-        Workspace::open(target).map_err(|error| {
-            Error::new("RESTORE_OPEN_FAILED", "工作区目录已写入，暂时无法打开")
-                .with_details(json!({"path":target,"open_error":error}))
-        })
+        Workspace::open(target)
+            .map(|workspace| (workspace, workspace_id))
+            .map_err(|error| {
+                Error::new("RESTORE_OPEN_FAILED", "工作区目录已写入，暂时无法打开").with_details(
+                    json!({"path":target,"workspace_id":workspace_id,"open_error":error}),
+                )
+            })
     }
 }
 

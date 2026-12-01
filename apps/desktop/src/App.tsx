@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExtern
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDownToLine, BookOpen, ChevronDown, Compass, Download, FolderOpen, GitFork, HardDrive, History, Home as HomeIcon, RefreshCw, Search, Settings as SettingsIcon, Sparkles, Target, Trash2, X } from "lucide-react";
-import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, pickWorkspace, readTreeSnapshot, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
+import { cloneWorkspace, errorCode, errorText, forgetRecentWorkspace, label, openLastWorkspace, openRecent, openRestoredWorkspace, pickWorkspace, readTreeSnapshot, recentWorkspaces, request, restoreWorkspace, synchronizeWorkspace, type ActiveWorkspace, type Info, type Item, type RecentWorkspace, type TreeEntry } from "./api";
 import { Button, Modal, Status } from "./components";
 import type { CreateKind } from "./Library";
 import { Home, Welcome } from "./Home";
@@ -429,7 +429,8 @@ export function App() {
     {create && <CreateWorkspace operation={create} busy={opening} onClose={() => setCreate(null)}
       onCreate={name => switchWorkspace(() => pickWorkspace(name, create === "sample"))} />}
     {restore && <DeferredDialog onClose={()=>setRestore(false)}>
-      <RestoreWorkspace token={workspace?.token ?? null} onClose={()=>setRestore(false)} onRestore={recover}/>
+      <RestoreWorkspace token={workspace?.token ?? null} onClose={()=>setRestore(false)} onRestore={recover}
+        onReopen={ticket=>switchWorkspace(()=>openRestoredWorkspace(ticket))}/>
     </DeferredDialog>}
     {clone && <CreateWorkspace operation="clone" busy={opening} onClose={() => setClone(false)} onCreate={createIndependentCopy} />}
     {workspace&&homeCreate&&<DeferredDialog onClose={()=>setHomeCreate(null)}>

@@ -179,6 +179,7 @@ struct RestoreGrant {
     source: PathBuf,
     preview: BackupPreview,
     destination: Option<RestoreDestination>,
+    published_workspace_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -1562,6 +1563,7 @@ async fn inspect_restore_backup(
                 source: source.clone(),
                 preview: preview.clone(),
                 destination: None,
+                published_workspace_id: None,
             },
             false,
         )?;
@@ -1599,6 +1601,7 @@ async fn choose_restore_destination(
         let destination =
             Workspace::preview_restore_destination(&grant.source, &target, grant.preview.bytes)?;
         grant.destination = Some(destination.clone());
+        grant.published_workspace_id = None;
         session.save_restore(grant, true)?;
         Ok(Some(destination))
     })
@@ -1614,7 +1617,7 @@ async fn restore_workspace(
 ) -> Result<ActiveWorkspace> {
     worker(move || {
         let session = app.state::<Session>();
-        let grant = session.selected_restore(ticket)?;
+        let mut grant = session.selected_restore(ticket)?;
         let running = progress_id
             .map(|job| {
                 session
@@ -1624,30 +1627,69 @@ async fn restore_workspace(
             .transpose()?;
         let destination = grant
             .destination
+            .clone()
             .ok_or_else(|| Error::new("INPUT_SELECTION_REQUIRED", "请先选择并预览恢复位置"))?;
         let observe = running
             .as_ref()
             .map(|(job, active)| backup_observer(&app, grant.session, *job, active));
-        let restore = if independent.unwrap_or_default() {
-            Workspace::restore_independent_backup_observed
-        } else {
-            Workspace::restore_backup_observed
-        };
-        let workspace = restore(
+        let restored = Workspace::restore_selected_backup_observed(
             &grant.source,
             &destination.path,
+            independent.unwrap_or_default(),
             Some(&grant.preview.plan),
             observe
                 .as_ref()
                 .map(|observe| observe as &research_core::BackupObserver<'_>),
-        )?;
+        );
+        let (workspace, workspace_id) = match restored {
+            Ok(restored) => restored,
+            Err(error) => {
+                if error.code == "RESTORE_OPEN_FAILED"
+                    && let Some(id) = error.details["workspace_id"].as_str()
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                {
+                    grant.published_workspace_id = Some(id);
+                    let _ = session.save_restore(grant, true);
+                }
+                return Err(error);
+            }
+        };
+        grant.published_workspace_id = Some(workspace_id);
         session
-            .selected_restore(ticket)
+            .save_restore(grant, true)
             .and_then(|_| activate(&app, workspace, WorkspaceOpen::Explicit))
             .map_err(|error| {
                 Error::new("RESTORE_OPEN_FAILED", "工作区目录已写入，暂时无法打开")
-                    .with_details(serde_json::json!({"path":destination.path,"open_error":error}))
+                    .with_details(serde_json::json!({"path":destination.path,"workspace_id":workspace_id,"open_error":error}))
             })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_restored_workspace(app: AppHandle, ticket: Uuid) -> Result<ActiveWorkspace> {
+    worker(move || {
+        let session = app.state::<Session>();
+        let grant = session.selected_restore(ticket)?;
+        let destination = grant.destination.ok_or_else(|| {
+            Error::new(
+                "INPUT_SELECTION_REQUIRED",
+                "恢复目录记录已失效，请手动打开恢复目录",
+            )
+        })?;
+        let workspace_id = grant.published_workspace_id.ok_or_else(|| {
+            Error::new(
+                "INPUT_SELECTION_REQUIRED",
+                "没有已恢复工作区的记录，请手动打开恢复目录",
+            )
+        })?;
+        let workspace = inspect_saved_workspace(&RecentWorkspace {
+            path: destination.path,
+            name: grant.preview.name,
+            workspace_id: Some(workspace_id),
+        })?;
+        session.selected_restore(ticket)?;
+        activate(&app, workspace, WorkspaceOpen::Explicit)
     })
     .await
 }
@@ -2362,6 +2404,7 @@ fn main() {
             inspect_restore_backup,
             choose_restore_destination,
             restore_workspace,
+            open_restored_workspace,
             clone_workspace,
             synchronize_workspace,
             choose_repair_plan,

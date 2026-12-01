@@ -290,13 +290,15 @@ fn independent_clone_keeps_records_and_cannot_replay_the_source_workspace_tasks(
     let backup = temporary.path().join("原区备份.zip");
     source.backup(&backup).unwrap();
     let preview = Workspace::inspect_backup(&backup).unwrap();
-    let restored_copy = Workspace::restore_independent_backup_observed(
+    let (restored_copy, published_id) = Workspace::restore_selected_backup_observed(
         &backup,
         &temporary.path().join("备份的独立副本"),
+        true,
         Some(&preview.plan),
         None,
     )
     .unwrap();
+    assert_eq!(published_id, restored_copy.info().unwrap().workspace_id);
     assert_ne!(
         restored_copy.info().unwrap().workspace_id,
         preview.workspace_id

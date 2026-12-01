@@ -7,7 +7,10 @@ import { BackupProgress, useBackupProgress } from "./BackupProgress";
 type RestoreIssue = {message: string; path?: string; recordId?: string};
 const issuePageSize = 20;
 
-export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;onClose:()=>void;onRestore:(ticket:string,job:string,independent:boolean)=>Promise<void>}) {
+export function RestoreWorkspace({token,onClose,onRestore,onReopen}: {
+  token:string|null;onClose:()=>void;onRestore:(ticket:string,job:string,independent:boolean)=>Promise<void>;
+  onReopen:(ticket:string)=>Promise<void>;
+}) {
   const [source,setSource]=useState<RestoreSource|null>(null);
   const [destination,setDestination]=useState<RestoreDestination|null>(null);
   const [name,setName]=useState("");
@@ -17,7 +20,7 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
   const [notice,setNotice]=useState("");
   const [issues,setIssues]=useState<RestoreIssue[]>([]);
   const [issuePage,setIssuePage]=useState(0);
-  const [published,setPublished]=useState<{path:string; error:string}|null>(null);
+  const [published,setPublished]=useState<{path:string; ticket:string; error:string}|null>(null);
   const operation=useBackupProgress(token,"restore");
   const preview=source?.preview;
 
@@ -54,6 +57,7 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
         ? error.details : null;
       if (code === "RESTORE_OPEN_FAILED") {
         setPublished({path:details && "path" in details && typeof details.path === "string" ? details.path : destination.path,
+          ticket:source.ticket,
           error:details && "open_error" in details ? errorText(details.open_error) : errorText(error)});
         setSource(null);setDestination(null);
       } else if(code==="RESTORE_CANCELLED")setNotice("恢复已取消，未发布工作区。");
@@ -69,6 +73,14 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
         setSource(null);setDestination(null);
       }else if(code==="OUTPUT_EXISTS")setDestination(null);
     }finally{setBusy("");}
+  }
+
+  async function reopen(){
+    if(!published||busy)return;
+    setBusy("正在打开已恢复的工作区");
+    try{await onReopen(published.ticket);}
+    catch(error){setPublished({...published,error:errorText(error)});}
+    finally{setBusy("");}
   }
 
   return <Modal title="从完整备份恢复" wide onClose={()=>{if(!busy)onClose();}}>
@@ -113,10 +125,11 @@ export function RestoreWorkspace({token,onClose,onRestore}: {token:string|null;o
     </section>}
     {published && <div className="output-result" role="status">
       <strong>工作区已恢复到以下目录</strong><p>{published.path}</p>
-      <p>自动打开失败。可以关闭此窗口，再从「打开其他工作区」选择该目录。</p>
+      <p>自动打开失败。可以重试打开，或从「打开其他工作区」选择该目录。</p>
       <p className="muted">{published.error}</p>
     </div>}
     <div className="modal-actions"><Button onClick={onClose} disabled={!!busy}>关闭</Button>
+      {published&&<Button icon={FolderOpen} variant="primary" disabled={!!busy} onClick={()=>void reopen()}>重试打开</Button>}
       {destination&&<Button icon={ArchiveRestore} variant="primary" onClick={()=>void restore()} disabled={!!busy}>
         {independent?"恢复独立副本":"恢复工作区"}</Button>}
     </div>
