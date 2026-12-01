@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, BookOpen, Clipboard, Copy, Database, Download, FileText, FolderOpen, HardDrive, History, Layers, Link2, Plus, Search, Sparkles, Target, Upload } from "lucide-react";
-import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type SearchHit, type Template, type TreeEntry } from "./api";
+import { decisionStatus, errorCode, errorText, exportResearch, field, itemType, label, openResearchLink, readTreeSnapshot, request, researchStatus, words, type ActiveWorkspace, type BatchResult, type Item, type List, type Markdown, type SearchHit, type Template, type TreeEntry } from "./api";
 import { Button, Empty, Modal } from "./components";
 import { Links, Sections } from "./Library";
 import type { NavigationGuard } from "./NavigationGuard";
@@ -13,7 +13,7 @@ import { AttachmentReclaimDialog } from "./AttachmentTools";
 import { EditTemplateVersion, TemplateVersionDetails } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { LocationPicker } from "./LocationPicker";
-import { treeLocationChoices, treePathLabels } from "./treePaths";
+import { treeLocationChoices, treePathLabels, visibleResearchTree } from "./treePaths";
 import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 import { ExchangeHistory } from "./ExchangeHistory";
 import { InterfaceSettings } from "./InterfacePreferences";
@@ -51,6 +51,8 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   const [bibliography, setBibliography] = useState<"import" | "export" | null>(null);
   const [exchange, setExchange] = useState<{mode:"import"|"export";item:Item} | null>(null);
   const [filters,setFilters]=useState(DEFAULT_REFERENCE_FILTERS);
+  const [referenceArchivedTree,setReferenceArchivedTree] = useState<TreeEntry[]|null>(null);
+  const [referenceTreeFailure,setReferenceTreeFailure] = useState("");
   const [pages,setPages]=useState<(string|null)[]>([null]);
   const [table,setTable]=useState(false);
   const [checked,setChecked]=useState(()=>new Map<string,Item>());
@@ -64,6 +66,23 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   const listCursor=pages.at(-1)??null;
   const Icon = group === "reference" ? BookOpen : Sparkles;
   const name = group === "reference" ? "参考文献" : "提示词";
+  const referenceOwnerTree = useMemo(() => filters.include_archived && referenceArchivedTree
+    ? referenceArchivedTree : visibleResearchTree(tree), [filters.include_archived, referenceArchivedTree, tree]);
+  useEffect(() => {
+    if (group !== "reference" || !filters.include_archived) {
+      setReferenceArchivedTree(null);
+      setReferenceTreeFailure("");
+      return;
+    }
+    let active = true;
+    setReferenceTreeFailure("");
+    void readTreeSnapshot(token,true,null).then(result => {
+      if (active) setReferenceArchivedTree(result.items ?? []);
+    }).catch(error => {
+      if (active) setReferenceTreeFailure(errorText(error));
+    });
+    return () => { active = false; };
+  }, [token, group, filters.include_archived, epoch, retry]);
   useEffect(() => { if (sectionId) setReferenceTab("notes"); }, [sectionId,sectionVisit]);
   useEffect(() => {
     let running = true;
@@ -211,7 +230,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
           <label className="check-field"><input type="checkbox" checked={promptArchived}
             onChange={event=>{setPromptArchived(event.target.checked);resetReferencePage();}}/>包含归档</label>
         </div>}
-        {group==="reference"?<ReferenceList rows={records} active={active} tree={tree} table={table} filters={filters}
+        {group==="reference"?<ReferenceList token={token} epoch={epoch} rows={records} active={active} tree={referenceOwnerTree} table={table} filters={filters}
           selected={new Set(checked.keys())} onFilters={applyFilters} onTable={setTable} onSelect={selectRow}
           onCheck={(item,included)=>updateChecked([item],included)} onCheckPage={updateChecked}/>
           : records?.map(item => <button type="button" className={"recent-row" + (active?.id === item.id ? " selected" : "")}
@@ -222,6 +241,9 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
           </small></span>
           <ArrowRight size={15}/>
         </button>)}
+        {group === "reference" && filters.include_archived && (referenceTreeFailure
+          ? <div className="inline-alert" role="alert"><p>{referenceTreeFailure}</p><Button onClick={()=>setRetry(value=>value+1)}>重新读取关联对象</Button></div>
+          : !referenceArchivedTree && <p className="muted" role="status">正在读取归档的关联对象</p>)}
         {loadFailure&&<div className="inline-alert" role="alert"><p>{loadFailure}</p><Button onClick={()=>setRetry(value=>value+1)}>重新读取</Button></div>}
         {!records&&!loadFailure&&<p className="muted" role="status">正在读取{name}</p>}
         {records?.length===0&&!loadFailure&&<Empty icon={Icon}
@@ -620,7 +642,7 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
       <label className="toolbar-label">调研状态<select value={status} onChange={event => {setStatus(event.target.value);setPage(0);}}>
         <option value="">全部</option>{Object.entries(researchStatus).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>
-      <div className="evaluation-category-filter">
+      <div className="location-filter">
         <LocationPicker name="分类" choices={categoryChoices} value={category} onChange={value => {setCategory(value);setPage(0);}}>
           <option value="">全部</option>
           {!categoryVisible && <option value={category}>已选分类当前不可见</option>}

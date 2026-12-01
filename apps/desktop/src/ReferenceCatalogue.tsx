@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, Link2 } from "lucide-react";
 import { applyRecordFieldBatch, errorCode, errorText, field, itemType, label, request, words, type Info, type Item, type List, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Pagination } from "./components";
 import { ReferenceView } from "./Materials";
+import { LocationPicker } from "./LocationPicker";
 import type { NavigationGuard } from "./NavigationGuard";
 import { treePathLabels, visibleResearchTree } from "./treePaths";
 
@@ -21,19 +22,21 @@ export interface ReferenceFilters {
   verification_status: string;
   source: string;
   owner_id: string;
+  section_id: string;
   include_related: boolean;
   include_archived: boolean;
 }
 
 export const DEFAULT_REFERENCE_FILTERS: ReferenceFilters = {
-  type:"", year:"", reading_status:"", verification_status:"", source:"", owner_id:"", include_related:false, include_archived:false,
+  type:"", year:"", reading_status:"", verification_status:"", source:"", owner_id:"", section_id:"", include_related:false, include_archived:false,
 };
 
 export function referenceList(token:string, query:string, filters:ReferenceFilters, cursor:string|null) {
   return request<List<Item>>(token,"reference catalogue",{
     query, type:filters.type||null, year:filters.year?Number(filters.year):null,
     reading_status:filters.reading_status||null, verification_status:filters.verification_status||null,
-    source:filters.source||null, owner_id:filters.owner_id||null, include_related:filters.include_related,
+    source:filters.source||null, owner_id:filters.section_id||filters.owner_id||null,
+    include_related:!filters.section_id&&filters.include_related,
     include_archived:filters.include_archived, cursor, limit:40,
   });
 }
@@ -63,8 +66,8 @@ function columnValue(record: Item, key: typeof COLUMNS[number][0]) {
   return field(record,key)||"—";
 }
 
-export function ReferenceList({rows, active, tree, filters, table, selected, onFilters, onTable, onSelect, onCheck, onCheckPage}: {
-  rows:Item[]|null; active:Item|null; tree:TreeEntry[]; filters:ReferenceFilters; table:boolean; selected:ReadonlySet<string>;
+export function ReferenceList({token, epoch, rows, active, tree, filters, table, selected, onFilters, onTable, onSelect, onCheck, onCheckPage}: {
+  token:string; epoch:number; rows:Item[]|null; active:Item|null; tree:TreeEntry[]; filters:ReferenceFilters; table:boolean; selected:ReadonlySet<string>;
   onFilters:(filters:ReferenceFilters)=>void; onTable:(table:boolean)=>void; onSelect:(record:Item)=>void;
   onCheck:(record:Item,checked:boolean)=>void;
   onCheckPage:(records:Item[],checked:boolean)=>void;
@@ -100,13 +103,16 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
         setOwnerQuery(event.target.value);setOwnerPage(0);
       }}/></label>
       <label className="toolbar-label">关联到<select className="path-select" value={filters.owner_id}
-        onChange={event=>onFilters({...filters,owner_id:event.target.value,include_related:!!event.target.value&&filters.include_related})}>
+        onChange={event=>onFilters({...filters,owner_id:event.target.value,section_id:"",include_related:!!event.target.value&&filters.include_related})}>
         <option value="">全部对象</option>
         {filters.owner_id&&!ownerChoices.some(({record})=>record.id===filters.owner_id)&&
-          <option value={filters.owner_id}>{paths.get(filters.owner_id)??filters.owner_id}</option>}
+          <option value={filters.owner_id}>{paths.get(filters.owner_id)??"已选对象当前不可见"}</option>}
         {ownerChoices.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
       </select></label>
-      {filters.owner_id&&<label className="check-field"><input type="checkbox" checked={filters.include_related}
+      {owner&&<ReferenceSectionFilter key={owner.id} token={token} epoch={epoch} ownerId={owner.id}
+        archived={filters.include_archived} value={filters.section_id}
+        onChange={section_id=>onFilters({...filters,section_id})}/>}
+      {filters.owner_id&&!filters.section_id&&<label className="check-field"><input type="checkbox" checked={filters.include_related}
         onChange={event=>onFilters({...filters,include_related:event.target.checked})}/>
         {owner&&field(owner,"role")==="direction"?"包含直属选题及板块引用":"包含板块引用"}</label>}
       {ownerPages>1&&<Pagination page={ownerIndex} pages={ownerPages} label="文献关联对象筛选分页" onChange={setOwnerPage}/>}
@@ -147,6 +153,42 @@ export function ReferenceList({rows, active, tree, filters, table, selected, onF
       </div>)}
     </div>)}
   </>;
+}
+
+function ReferenceSectionFilter({token, epoch, ownerId, archived, value, onChange}: {
+  token:string; epoch:number; ownerId:string; archived:boolean; value:string; onChange:(id:string)=>void;
+}) {
+  const [sections,setSections] = useState<{archived:boolean; choices:{id:string;title:string}[]}|null>(null);
+  const [failure,setFailure] = useState("");
+  const [retry,setRetry] = useState(0);
+  const choices = sections?.archived === archived ? sections.choices : [];
+  useEffect(() => {
+    let active = true;
+    setFailure("");
+    async function read() {
+      const items:Item[] = [];
+      let cursor:string|null = null;
+      do {
+        const page:List<Item> = await request(token,"section list",{scope_id:ownerId, include_archived:archived, limit:100, cursor});
+        if (!active) return;
+        items.push(...page.items);
+        cursor = page.next_cursor;
+      } while (cursor);
+      items.sort((a,b)=>Number(a.fields.sort_order??0)-Number(b.fields.sort_order??0) || label(a).localeCompare(label(b),"zh-CN"));
+      setSections({archived, choices:items.map(item=>({id:item.id,title:label(item)}))});
+    }
+    void read().catch(error=>{ if (active) setFailure(errorText(error)); });
+    return () => { active = false; };
+  }, [token, epoch, ownerId, archived, retry]);
+  if (failure) return <div className="inline-alert" role="alert"><p>{failure}</p>
+    <Button onClick={()=>setRetry(count=>count+1)}>重新读取板块</Button></div>;
+  if (!choices.length && !value) return null;
+  return <div className="location-filter">
+    <LocationPicker name="调研板块" choices={choices} value={value} onChange={onChange}>
+      <option value="">按科研对象筛选</option>
+      {value&&!choices.some(section=>section.id===value)&&<option value={value}>已选板块当前不可见</option>}
+    </LocationPicker>
+  </div>;
 }
 
 export function BatchReferenceStatus({token,records,onClose,onSaved,onConflict}: {

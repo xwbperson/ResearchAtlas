@@ -1439,12 +1439,15 @@ fn archived_and_recycled_branches_leave_shared_references_and_assets_available()
     let direction = Uuid::new_v4();
     let other = Uuid::new_v4();
     let paper = Uuid::new_v4();
+    let section = Uuid::new_v4();
     ws.apply_batch(Uuid::new_v4(),json!({"operations":[
         {"action":"create","id":branch,"kind":"category","fields":{"role":"branch","title":"待归档分类"}},
         {"action":"create","id":direction,"kind":"category","fields":{"role":"direction","title":"待删除方向","parent_id":branch}},
         {"action":"create","id":other,"kind":"category","fields":{"role":"direction","title":"仍在使用的方向"}},
+        {"action":"create","id":section,"kind":"section","fields":{"owner_id":direction,"owner_type":"category","key":"reference_scope","title":"来源板块"}},
         {"action":"create","id":paper,"kind":"reference","fields":{"type":"article","title":"多人共用的合成文献"}},
         {"action":"create","kind":"relation","fields":{"from_id":direction,"from_type":"category","to_id":paper,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":section,"from_type":"section","to_id":paper,"to_type":"reference","relation_type":"reference_link"}},
         {"action":"create","kind":"relation","fields":{"from_id":other,"from_type":"category","to_id":paper,"to_type":"reference","relation_type":"reference_link"}}
     ]})).unwrap();
     let file = temp.path().join("共享.txt");
@@ -1477,7 +1480,22 @@ fn archived_and_recycled_branches_leave_shared_references_and_assets_available()
         )
         .unwrap()
     };
+    let scoped_papers = |owner_id, include_archived| {
+        dispatch(
+            &ws,
+            "reference catalogue",
+            json!({"owner_id":owner_id,"include_archived":include_archived}),
+        )
+        .unwrap()["items"]
+            .clone()
+    };
+    assert_eq!(scoped_papers(section, false)[0]["id"], json!(paper));
     archive(true);
+    for owner in [direction, section] {
+        assert_eq!(scoped_papers(owner, false), json!([]));
+        assert_eq!(scoped_papers(owner, true)[0]["id"], json!(paper));
+    }
+    assert_eq!(scoped_papers(other, false)[0]["id"], json!(paper));
     assert!(
         !ws.tree(Default::default())
             .unwrap()
@@ -1494,6 +1512,7 @@ fn archived_and_recycled_branches_leave_shared_references_and_assets_available()
         .any(|row| row.record.id == direction)
     );
     archive(false);
+    assert_eq!(scoped_papers(section, false)[0]["id"], json!(paper));
     soft_delete(&ws, branch);
     let deleted = ws.record(branch).unwrap();
     assert!(ws.record(direction).unwrap().deleted_at.is_some());

@@ -1,7 +1,7 @@
 use crate::queries::path_titles_with_archive;
 use crate::records::{
     ACTIVE_REFERENCE_FIELDS, DOI_RESOLVER_URL_CONDITION, LEGACY_DOI_INDEX_CONDITION,
-    doi_registrant, normalize, reference_identifier_index_available, reference_keys,
+    doi_registrant, normalize, record_by_id, reference_identifier_index_available, reference_keys,
     reference_lookup_keys, reference_url, require_record, required_string,
 };
 use crate::{Error, Fields, Kind, Record, Result, Workspace};
@@ -169,6 +169,14 @@ impl Workspace {
 
     pub(crate) fn reference_catalogue(&self, query: CatalogueQuery) -> Result<Value> {
         self.read(|db, _| {
+            if let Some(id) = query.owner_id {
+                let Some(owner) = record_by_id(db, id)? else {
+                    return Ok(json!({"items":[],"next_cursor":null}));
+                };
+                if owner.deleted_at.is_some() || (!query.include_archived && path_titles_with_archive(db, &owner)?.1) {
+                    return Ok(json!({"items":[],"next_cursor":null}));
+                }
+            }
             let text = normalize(&query.query);
             let search_index = if text.is_empty() {
                 ""
