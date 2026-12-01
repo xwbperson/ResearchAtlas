@@ -22,6 +22,18 @@ function sameDraft(left: Draft | null, right: Draft | null) {
     left.base_revision === right.base_revision && left.base_hash === right.base_hash && left.saved_at === right.saved_at);
 }
 
+async function retryOnWorkspaceLock<T>(write: () => Promise<T>): Promise<T> {
+  for (const delay of [80, 160, 320, 500, 500]) {
+    try {
+      return await write();
+    } catch (error) {
+      if (errorCode(error) !== "WORKSPACE_LOCKED") throw error;
+      await new Promise(resolve => window.setTimeout(resolve, delay));
+    }
+  }
+  return write();
+}
+
 type DraftBaseline = { revision: number; hash: string | null; body: string | null };
 type BodyConflict = { disk: Markdown; baseline: DraftBaseline };
 
@@ -208,9 +220,8 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       let stored = false;
       let note = "仅在内存，尚未持久化";
       try {
-        knownDraft.current = await request<Draft>(token, "section draft-save", {
-          ...draft, expected_draft: knownDraft.current,
-        });
+        const payload = { ...draft, expected_draft: knownDraft.current };
+        knownDraft.current = await retryOnWorkspaceLock(() => request<Draft>(token, "section draft-save", payload));
         stored = latestText.current === draft.body;
         if (stored) note = "草稿已保存在工作区";
       } catch (error) {
@@ -306,7 +317,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       try {
         await draftWrite.current;
         const savedDraft = knownDraft.current;
-        const result = await request<BatchResult>(token, group + " set-content", {...attempt}).catch(async error=>{
+        const result = await retryOnWorkspaceLock(() => request<BatchResult>(token, group + " set-content", {...attempt})).catch(async error=>{
           const receipt=await request<BatchResult|null>(token,"batch status",{
             operation_id:attempt.operation_id,
           }).catch(()=>null);
