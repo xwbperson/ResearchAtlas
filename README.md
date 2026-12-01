@@ -4,6 +4,8 @@ ResearchAtlas 是个人科研选题库。工作区用多级分类组织选题方
 
 项目按 docs/v0.1.4 中的设计基线开发。应用版本、工作区数据版本和交换包版本分别管理。当前应用版本为 0.1.0，工作区 schema 为 1，交换包版本为 1.0。
 
+Windows x64 安装版和便携版可从 [GitHub Releases](https://github.com/xwbperson/ResearchAtlas/releases/latest) 下载。
+
 ## Windows 构建
 
 需要支持 x64 MSVC 的 Rust 工具链、MSVC 构建工具、Node.js 和 Microsoft Edge WebView2。构建安装包时，Tauri 会获取 NSIS 和 WebView2 离线运行库（本机缓存已存在时可以复用部分依赖）。
