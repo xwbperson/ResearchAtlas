@@ -537,6 +537,15 @@ fn dispatch_inner(
         ("history", "body") => {
             workspace.historical_body(id(&payload, "operation_id")?, id(&payload, "record_id")?)
         }
+        ("history", "body-by-hash") => Ok(json!(
+            workspace.historical_body_by_hash(
+                id(&payload, "record_id")?,
+                payload
+                    .get("body_hash")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::new("INVALID_INPUT", "须指定正文散列"))?,
+            )?
+        )),
         ("history", "restore-body") => {
             let baseline = payload.get("expect_body_hash").cloned().ok_or_else(|| {
                 Error::new("INVALID_INPUT", "请提供当前正文散列，未登记时传入 null")

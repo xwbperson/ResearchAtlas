@@ -92,6 +92,26 @@ impl Workspace {
         })
     }
 
+    pub fn historical_body_by_hash(&self, record: Uuid, hash: &str) -> Result<Option<String>> {
+        if !crate::domain::valid_hash(hash) {
+            return Err(Error::new("INVALID_INPUT", "须提供规范的 SHA-256 正文散列"));
+        }
+        self.read(|db, _| {
+            let path: Option<String> = db
+                .query_row(
+                    "SELECT before_body_path FROM change_entries
+                 WHERE record_id=?1 AND before_body_path IS NOT NULL
+                   AND json_extract(before_json,'$.body_hash')=?2
+                 ORDER BY operation_id LIMIT 1",
+                    params![record.to_string(), hash],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            path.map(|path| self.read_verified_history_text(&path, hash))
+                .transpose()
+        })
+    }
+
     fn read_historical_body(&self, entry: &HistoryEntry) -> Result<Option<String>> {
         let Some((path, hash)) = entry
             .before_body_path
@@ -100,13 +120,15 @@ impl Workspace {
         else {
             return Ok(None);
         };
+        self.read_verified_history_text(path, hash).map(Some)
+    }
+
+    fn read_verified_history_text(&self, path: &str, hash: &str) -> Result<String> {
         let bytes = fs::read(self.resolve(path)?)?;
-        if digest(&bytes) != *hash {
+        if digest(&bytes) != hash {
             return Err(Error::new("HISTORY_MISMATCH", "历史正文与原记录散列不一致"));
         }
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| Error::new("INVALID_UTF8", "历史正文不可解码"))
+        String::from_utf8(bytes).map_err(|_| Error::new("INVALID_UTF8", "历史正文不可解码"))
     }
 
     pub(crate) fn restore_historical_body(

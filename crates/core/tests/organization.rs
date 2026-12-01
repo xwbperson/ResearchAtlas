@@ -1962,6 +1962,25 @@ fn restoring_one_historical_body_uses_the_confirmed_hash_and_preserves_newer_met
         operation
     };
     let history = edit(json!({}), Some("窗口打开时的正文"));
+    let by_hash = |record_id, hash| {
+        dispatch(
+            &ws,
+            "history body-by-hash",
+            json!({"record_id":record_id,"body_hash":hash}),
+        )
+    };
+    assert_eq!(
+        by_hash(resource, historical_hash.as_deref().unwrap()).unwrap(),
+        historical_text
+    );
+    assert_eq!(
+        by_hash(Uuid::new_v4(), historical_hash.as_deref().unwrap()).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        by_hash(resource, "bad-hash").unwrap_err().code,
+        "INVALID_INPUT"
+    );
     let restore = |baseline: Option<String>| {
         dispatch(
             &ws,
@@ -1973,6 +1992,10 @@ fn restoring_one_historical_body_uses_the_confirmed_hash_and_preserves_newer_met
     };
     let original_hash = ws.record(resource).unwrap().body_hash;
     edit(json!({}), Some("并发写入"));
+    assert_eq!(
+        by_hash(resource, historical_hash.as_deref().unwrap()).unwrap(),
+        historical_text
+    );
     assert_eq!(restore(original_hash).unwrap_err().code, "BODY_CONFLICT");
     let confirmed_hash = ws.record(resource).unwrap().body_hash;
     edit(json!({}), Some("确认后再次写入"));
