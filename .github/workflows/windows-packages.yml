@@ -31,9 +31,6 @@ jobs:
       - name: Build installer and portable ZIP
         run: .\scripts\build-windows.ps1
 
-      - name: Verify installer
-        run: .\scripts\test-windows-install.ps1
-
       - name: Collect Windows x64 packages
         uses: actions/upload-artifact@v4
         with:
@@ -44,3 +41,6 @@ jobs:
             target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
             target/x86_64-pc-windows-msvc/release/bundle/nsis/*-portable.zip
             target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+
+      - name: Verify installer
+        run: .\scripts\test-windows-install.ps1

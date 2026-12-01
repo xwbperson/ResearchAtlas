@@ -842,20 +842,26 @@ try {
         Set-Content -LiteralPath $lastWorkspace -Encoding utf8NoBOM
     $desktopProcess = Start-Process -FilePath $gui -WorkingDirectory $root -WindowStyle Hidden -PassThru
     $webview = $null
+    $webviewChildren = @()
     $opened = $null
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         if ($desktopProcess.HasExited) { throw '桌面程序在初始化期间退出。' }
         if (!$webview) {
-            $webview = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($desktopProcess.Id) AND Name='msedgewebview2.exe'" |
-                Select-Object -First 1
+            $webviewChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($desktopProcess.Id) AND Name='msedgewebview2.exe'")
+            $webview = $webviewChildren | Where-Object {
+                $_.CommandLine -and
+                    $_.CommandLine.Contains($env:WEBVIEW2_USER_DATA_FOLDER, [StringComparison]::OrdinalIgnoreCase) -and
+                    $_.CommandLine.Contains('--proxy-server=http://127.0.0.1:9')
+            } | Select-Object -First 1
         }
         $last = Get-Content -LiteralPath $lastWorkspace -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($last.name -eq 'Windows 安装验收') { $opened = $last }
         if ($webview -and $opened) { break }
         Start-Sleep -Milliseconds 500
     }
-    if (!$webview) { throw '未检测到安装版桌面程序的 WebView2。' }
-    if (!$webview.CommandLine.Contains('--proxy-server=http://127.0.0.1:9')) { throw '测试 WebView2 未使用指定代理。' }
+    if (!$webview) {
+        throw "未检测到同时使用验收配置目录和指定代理的 WebView2。桌面进程的 WebView2 子进程数：$($webviewChildren.Count)。"
+    }
     if (!$opened -or ($opened.path -replace '^\\\\\?\\', '') -ine $workspace -or
         $opened.workspace_id -ne $created.workspace_id) {
         throw '桌面启动后登记的工作区与测试工作区不一致。'
