@@ -684,18 +684,18 @@ function attachmentName({link,to}:LinkRow) {
   return field(link,"display_name_override") || label(to);
 }
 
-function ReferenceGroup({group,ownerId,token,includeArchived,onOpen,onOpenOwner,onReuse}:{
+function ReferenceGroup({group,ownerId,token,includeArchived,open,onOpenChange,onOpen,onOpenOwner,onReuse}:{
   token:string;includeArchived:boolean;
+  open:boolean;onOpenChange:(open:boolean)=>void;
   group:LinkRow[];ownerId:string;onOpen:(row:LinkRow)=>void;onOpenOwner?:(owner:Item)=>void;onReuse?:(item:Item)=>void;
 }) {
-  const [open,setOpen]=useState(false);
   const [page,setPage]=useState(0);
   const [expandedEvidence,setExpandedEvidence]=useState<string|null>(null);
   const pages=Math.max(1,Math.ceil(group.length/25));
   const index=Math.min(page,pages-1);
   const reference=group[0]?.to;
   if(!reference)return null;
-  return <details className="reference-group" onToggle={event=>setOpen(event.currentTarget.open)}>
+  return <details className="reference-group" open={open} onToggle={event=>onOpenChange(event.currentTarget.open)}>
     <summary>{label(reference)}<small className="muted">{group.length} 处关联</small></summary>
     {open&&<>
       {onReuse && !reference.archived_at && <div className="reference-group-actions">
@@ -740,6 +740,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState("");
   const [activeItem,setActiveItem]=useState<LinkRow|null>(null);
+  const [openReferences,setOpenReferences]=useState<ReadonlySet<string>>(()=>new Set());
   const [reuseReference,setReuseReference]=useState<Item|null>(null);
   const [resourceForm,setResourceForm]=useState(false);
   const [folderData, setFolderData] = useState<{key:string;items:Item[]}|null>(null);
@@ -777,6 +778,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const dropArea=useAttachmentDropTarget(token,owner.id,folderId||null,attachments&&!summary,onError,onDropAdded);
   useEffect(()=>{
     setCurrentFolder("");setAttachmentQuery("");setCheckedLinks([]);setBatchSave(null);
+    setOpenReferences(new Set());
   },[owner.id,token]);
   useEffect(() => {
     if (!attachments) return;
@@ -916,6 +918,15 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     setSummary(next);setNotice("");setLoadError(null);setCheckedLinks([]);setActiveItem(null);
   }
   function openRow(row:LinkRow){setActiveItem(row);onVisit?.(row.to);}
+  function changeReferenceOpen(id:string, open:boolean) {
+    setOpenReferences(previous => {
+      if (previous.has(id) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
   return <section ref={dropArea} data-drop-owner={attachments&&!summary?owner.id:undefined}
     data-drop-folder={attachments&&!summary?folderId:undefined}>
     <div className="section-title"><h2>{attachments ? "附件" : "关联资料"}</h2>
@@ -988,6 +999,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       <h3>参考文献</h3>
       <div className="record-list">{shownReferences.map(({id,group})=><ReferenceGroup key={id} group={group} ownerId={owner.id}
         token={token} includeArchived={includeArchived}
+        open={openReferences.has(id)} onOpenChange={open=>changeReferenceOpen(id,open)}
         onOpen={openRow} onOpenOwner={onOpenOwner ? linkedOwner=>onOpenOwner(linkedOwner,includeArchived) : undefined}
         onReuse={referenceTargets ? reference => void guard.check().then(ready => {
           if (ready) setReuseReference(reference);
