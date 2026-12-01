@@ -1,0 +1,46 @@
+name: Windows packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Prepare Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=1.99.1" >> $env:GITHUB_ENV
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm.cmd ci
+
+      - name: Build installer and portable ZIP
+        run: .\scripts\build-windows.ps1
+
+      - name: Verify installer
+        run: .\scripts\test-windows-install.ps1
+
+      - name: Collect Windows x64 packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: ResearchAtlas-Windows-x64
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*-portable.zip
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt

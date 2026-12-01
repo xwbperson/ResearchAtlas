@@ -16,7 +16,7 @@ Set-Location -LiteralPath '.\apps\desktop'
 npm.cmd run tauri -- build --debug --no-bundle -- --locked
 ```
 
-需要制作安装包时，在项目根目录执行：
+需要制作 Windows x64 安装包和便携包时，在项目根目录执行：
 
 ```powershell
 Set-Location -LiteralPath '.\apps\desktop'
@@ -25,7 +25,12 @@ Set-Location -LiteralPath '..\..'
 .\scripts\build-windows.ps1
 ```
 
-安装包输出到 `target/x86_64-pc-windows-msvc/release/bundle/nsis`。运行 `ResearchAtlas_0.1.0_x64-setup.exe` 安装桌面端。安装目录中的 `research-cli.exe` 可独立使用。
+两种包和 `SHA256SUMS.txt` 均输出到 `target/x86_64-pc-windows-msvc/release/bundle/nsis`，也可在 GitHub Actions 手动运行 **Windows packages** 构建。
+
+- 安装版运行 `ResearchAtlas_0.1.0_x64-setup.exe`。安装包包含 WebView2 离线运行库。
+- 便携版解压 `ResearchAtlas_0.1.0_x64-portable.zip` 到可写目录，双击 `launch-portable.cmd`。它使用系统已有的 WebView2，并将程序配置保存在解压目录的 `portable-data` 下。科研工作区位置在应用中选择。
+
+两种包均包含可独立使用的 `research-cli.exe`。
 
 安装、示例工作区、调研任务、导入、备份和修复的操作步骤见 [Windows 用户手册](docs/用户手册.md)。
 
