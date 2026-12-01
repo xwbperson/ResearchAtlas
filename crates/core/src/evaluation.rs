@@ -179,9 +179,8 @@ pub(crate) fn current_evaluation(db: &Connection, owner: &Record) -> Result<Opti
     Ok(Some(evaluation))
 }
 
-pub(crate) fn comparison_template(evaluation: &Record) -> Result<Value> {
-    let snapshot = evaluation
-        .fields
+pub(crate) fn comparison_template(fields: &Fields) -> Result<Value> {
+    let snapshot = fields
         .get("template_snapshot")
         .ok_or_else(|| invalid_field("template_snapshot", "评估缺少原始模板快照"))?;
     Ok(json!([
@@ -405,7 +404,7 @@ fn historical_score(
     }) else {
         return Ok(None);
     };
-    if comparison_template(&evaluation)? != *template {
+    if comparison_template(&evaluation.fields)? != *template {
         return Ok(None);
     }
     Ok(evaluation_summary(&evaluation.fields)?.score)
@@ -495,7 +494,7 @@ impl Workspace {
                 let evaluation = current_evaluation(db, &owner)?;
                 let mut chart_dimensions = serde_json::Map::new();
                 let score = if let Some(item) = &evaluation {
-                    let key = comparison_template(item)?;
+                    let key = comparison_template(&item.fields)?;
                     if let Some(existing) = &template_type {
                         comparable &= existing == &key;
                     } else {
@@ -574,7 +573,7 @@ impl Workspace {
             let mut current = HashMap::new();
             for owner in &owners {
                 let Some(evaluation) = current_evaluation(db, owner)? else { continue; };
-                let key = comparison_template(&evaluation)?;
+                let key = comparison_template(&evaluation.fields)?;
                 if template.as_ref().is_some_and(|first| first != &key) {
                     return Ok(json!({"comparable":false,"events":[],"rows":[],"cohort_size":0,"workspace_revision":revision}));
                 }
@@ -621,22 +620,36 @@ impl Workspace {
             _ => return Err(Error::new("INVALID_INPUT", "请选择方向或选题评分")),
         };
         self.read(|db, _| {
-            let mut cursor = None;
+            let mut statement = db.prepare(
+                "SELECT owner.id, selected.fields
+                 FROM records owner
+                 LEFT JOIN records selected ON selected.id=json_extract(owner.fields,'$.current_evaluation_id')
+                     AND selected.kind='evaluation' AND selected.scope_id=owner.id AND selected.deleted_at IS NULL
+                 WHERE owner.kind=?1 AND owner.deleted_at IS NULL
+                     AND (?1<>'category' OR json_extract(owner.fields,'$.role')='direction')
+                     AND json_type(owner.fields,'$.current_evaluation_id')<>'null'
+                 ORDER BY owner.id",
+            )?;
+            let mut rows = statement.query([kind.name()])?;
             let mut current = Vec::new();
-            loop {
-                let page = crate::records::record_page(db, crate::RecordQuery {
-                    kind: Some(kind), cursor, limit: Some(1000), include_archived: true, ..Default::default()
-                })?;
-                for owner in page.items.into_iter().filter(|owner| owner.role() == role) {
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let fields: Fields = if let Some(stored) = row.get::<_, Option<String>>(1)? {
+                    serde_json::from_str(&stored)?
+                } else {
+                    // Keep the normal pointer validation for unusual UUID spellings and broken references.
+                    let owner_id = Uuid::parse_str(&id).map_err(|_| {
+                        Error::new("WORKSPACE_CORRUPT", "研究对象身份无效")
+                    })?;
+                    let owner = require_record(db, owner_id)?;
                     let Some(evaluation) = current_evaluation(db, &owner)? else { continue };
-                    let template = &evaluation.fields["template_snapshot"];
-                    let key = crate::journal::digest(&serde_json::to_vec(&comparison_template(&evaluation)?)?);
-                    current.push(json!({"id": owner.id, "summary": evaluation_summary(&evaluation.fields)?,
-                        "verification_status": evaluation.fields.get("verification_status").and_then(Value::as_str).unwrap_or("unverified"),
-                        "template_key": key, "template_title": template.get("title"), "template_version": template.get("version")}));
-                }
-                cursor = page.next_cursor;
-                if cursor.is_none() { break; }
+                    evaluation.fields
+                };
+                let template = &fields["template_snapshot"];
+                let key = crate::journal::digest(&serde_json::to_vec(&comparison_template(&fields)?)?);
+                current.push(json!({"id": id, "summary": evaluation_summary(&fields)?,
+                    "verification_status": fields.get("verification_status").and_then(Value::as_str).unwrap_or("unverified"),
+                    "template_key": key, "template_title": template.get("title"), "template_version": template.get("version")}));
             }
             Ok(json!(current))
         })

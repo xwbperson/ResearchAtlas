@@ -593,6 +593,12 @@ kbd {
 .score-fields { max-height:34vh; overflow:auto; }
 .score-input-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); align-items:end; gap:8px; border-top:1px solid var(--line); }
 .evaluation-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:10px 0; }
+.evaluation-category-filter { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
+.evaluation-category-filter label { display:flex; align-items:center; gap:5px; min-width:0; font-size:.86rem; font-weight:580; }
+.evaluation-category-filter input, .evaluation-category-filter select {
+  min-width:0; max-width:min(19rem, 55vw); padding:6px 8px; border:1px solid var(--line);
+  border-radius:6px; background:var(--paper); text-overflow:ellipsis;
+}
 .compare-table { overflow-x:auto; }
 .compare-table td small { display:block; margin-top:4px; max-width:28ch; overflow-wrap:anywhere; }
 .compare-table th { min-width:105px; }

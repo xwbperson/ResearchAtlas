@@ -1663,6 +1663,21 @@ fn scoring_accounts_for_negative_dimensions_and_refuses_mixed_template_ranking()
     let overview = ws.evaluation_overview("direction").unwrap();
     assert_eq!(overview.as_array().unwrap().len(), 2);
     assert_ne!(overview[0]["template_key"], overview[1]["template_key"]);
+    let complete = overview
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(first))
+        .unwrap();
+    let incomplete = overview
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(second))
+        .unwrap();
+    assert_eq!(complete["summary"]["score"], 5.0);
+    assert_eq!(incomplete["summary"]["score"], Value::Null);
+    assert_eq!(incomplete["summary"]["coverage"], 0.5);
     assert_eq!(
         ws.compare_evaluations(&[first, second]).unwrap()["comparable"],
         false
@@ -1703,6 +1718,17 @@ fn scoring_accounts_for_negative_dimensions_and_refuses_mixed_template_ranking()
             .unwrap()
             .len(),
         1
+    );
+    ws.select_evaluation(
+        Uuid::new_v4(),
+        second,
+        ws.record(second).unwrap().revision,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ws.evaluation_overview("direction").unwrap(),
+        json!([complete])
     );
 }
 

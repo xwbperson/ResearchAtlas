@@ -12,6 +12,8 @@ import { RecordHistory, RecordManagement, TrashDialog } from "./RecordManagement
 import { AttachmentReclaimDialog } from "./AttachmentTools";
 import { EditTemplateVersion, TemplateVersionDetails } from "./TemplateTools";
 import { WorkspacePresets } from "./WorkspacePresets";
+import { LocationPicker } from "./LocationPicker";
+import { treeLocationChoices, treePathLabels } from "./treePaths";
 import { BibliographyExport, BibliographyImport } from "./BibliographyDialogs";
 import { ExchangeHistory } from "./ExchangeHistory";
 import { InterfaceSettings } from "./InterfacePreferences";
@@ -551,6 +553,11 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
     return () => { current = false; };
   }, [token, epoch, includeArchived]);
   const sourceTree = includeArchived && archivedTree ? archivedTree : tree;
+  const categoryChoices = useMemo(() => {
+    const categories = sourceTree.filter(({record}) => record.kind === "category");
+    return treeLocationChoices(categories, treePathLabels(categories));
+  }, [sourceTree]);
+  const categoryVisible = !category || categoryChoices.some(choice => choice.id === category);
   const filters = useMemo<EvaluationFilters>(() => ({
     scope, query, rating, category, status, decision, attention, verification, template, minimum, maximum, updatedAfter, includeArchived, order,
   }), [scope, query, rating, category, status, decision, attention, verification, template, minimum, maximum, updatedAfter, includeArchived, order]);
@@ -613,10 +620,12 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
       <label className="toolbar-label">调研状态<select value={status} onChange={event => {setStatus(event.target.value);setPage(0);}}>
         <option value="">全部</option>{Object.entries(researchStatus).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>
-      <label className="toolbar-label">分类<select value={category} onChange={event => {setCategory(event.target.value);setPage(0);}}>
-        <option value="">全部</option>{sourceTree.filter(({record}) => record.kind === "category").map(({record, depth}) =>
-          <option key={record.id} value={record.id}>{"　".repeat(Math.min(depth, 6))}{label(record)}</option>)}
-      </select></label>
+      <div className="evaluation-category-filter">
+        <LocationPicker name="分类" choices={categoryChoices} value={category} onChange={value => {setCategory(value);setPage(0);}}>
+          <option value="">全部</option>
+          {!categoryVisible && <option value={category}>已选分类当前不可见</option>}
+        </LocationPicker>
+      </div>
       <label className="toolbar-label">评分模板<select value={template} onChange={event => {setTemplate(event.target.value);setPage(0);}}>
         <option value="">全部</option>{Array.from(templates).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>

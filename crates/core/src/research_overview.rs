@@ -118,7 +118,7 @@ fn score(db: &Connection, owner: &Record) -> Result<Option<Value>> {
         return Ok(None);
     };
     let snapshot = &item.fields["template_snapshot"];
-    let template_key = digest(&serde_json::to_vec(&comparison_template(&item)?)?);
+    let template_key = digest(&serde_json::to_vec(&comparison_template(&item.fields)?)?);
     let summary = evaluation_summary(&item.fields)?;
     let values: BTreeMap<&str, f64> = item.fields["scores"]
         .as_array()
