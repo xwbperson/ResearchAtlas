@@ -14,6 +14,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "home-activity",
             "research-overview",
             "doctor",
+            "verify-recovery",
             "specifications-status",
             "refresh-specifications",
             "repair-schema",
@@ -650,7 +651,7 @@ fn diagnostic_command(group: &str, action: &str) -> bool {
     group == "workspace"
         && matches!(
             action,
-            "doctor" | "repair-schema" | "repair-preview" | "repair-apply"
+            "doctor" | "verify-recovery" | "repair-schema" | "repair-preview" | "repair-apply"
         )
 }
 

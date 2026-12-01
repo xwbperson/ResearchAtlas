@@ -40,6 +40,7 @@ pub struct DoctorReport {
     pub pending_assets: usize,
     pub registered_bodies: usize,
     pub active_journals: Vec<Uuid>,
+    pub recovery_check_pending: bool,
     pub search_index_needs_rebuild: Option<bool>,
 }
 
@@ -158,6 +159,7 @@ pub(crate) fn scan_observed(
     observe("database", 0, 0)?;
     let active_journals = active_operations(workspace)?;
     let repairs = crate::repair::special_operations(workspace)?;
+    let recovery_check_pending = workspace.recovery_check_pending()?;
     if let Some(error) = workspace_schema_issue(db)? {
         let settings_only = error.details["missing_tables"] == json!(["workspace_settings"]);
         let repair_blocker = settings_only
@@ -195,6 +197,7 @@ pub(crate) fn scan_observed(
             pending_assets: 0,
             registered_bodies: 0,
             active_journals,
+            recovery_check_pending,
             search_index_needs_rebuild: None,
         });
     }
@@ -292,6 +295,7 @@ pub(crate) fn scan_observed(
         pending_assets,
         registered_bodies: bodies.len(),
         active_journals,
+        recovery_check_pending,
         search_index_needs_rebuild: Some(crate::queries::search_index_needs_rebuild(db)?),
     })
 }

@@ -70,6 +70,8 @@ pub struct WorkspaceInfo {
     pub topic_count: i64,
     pub reference_count: i64,
     pub indexes_available: bool,
+    #[serde(default)]
+    pub recovery_check_pending: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -258,14 +260,14 @@ impl Workspace {
     }
 
     pub fn info(&self) -> Result<WorkspaceInfo> {
-        self.read(read_info)
+        self.read(|db, manifest| read_info(self, db, manifest))
     }
 
     pub fn inspect_info(&self) -> Result<WorkspaceInfo> {
         let _lock = self.lock(false)?;
         let connection = self.connect(false)?;
         let manifest = self.verify(&connection)?;
-        read_info(&connection, &manifest)
+        read_info(self, &connection, &manifest)
     }
 
     pub fn inspect_identity(&self) -> Result<(Uuid, i64)> {
@@ -540,9 +542,14 @@ fn require_new_sample_destination(path: &Path) -> Result<()> {
     }
 }
 
-fn read_info(connection: &Connection, manifest: &Manifest) -> Result<WorkspaceInfo> {
+fn read_info(
+    workspace: &Workspace,
+    connection: &Connection,
+    manifest: &Manifest,
+) -> Result<WorkspaceInfo> {
     let indexes_available = crate::queries::search_index_available(connection)?
         && crate::records::reference_identifier_index_available(connection)?;
+    let recovery_check_pending = workspace.recovery_check_pending()?;
     Ok(connection.query_row(
         "SELECT revision,
                     (SELECT count(*) FROM records WHERE kind = 'category' AND deleted_at IS NULL),
@@ -561,6 +568,7 @@ fn read_info(connection: &Connection, manifest: &Manifest) -> Result<WorkspaceIn
                 topic_count: row.get(2)?,
                 reference_count: row.get(3)?,
                 indexes_available,
+                recovery_check_pending,
             })
         },
     )?)

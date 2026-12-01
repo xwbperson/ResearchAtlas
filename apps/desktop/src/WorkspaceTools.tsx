@@ -425,11 +425,13 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
   const diagnose = useCallback(async () => {
     setBusy("正在检查工作区"); setFailure("");
     try {
-      setReport(await request<DoctorReport>(token, "workspace doctor"));
+      const result = await request<DoctorReport>(token, "workspace doctor");
+      setReport(result);
+      if (workspace.recovery_required && result.healthy && !result.recovery_check_pending) onChanged();
     } catch (error) {
       setFailure(errorText(error));
     } finally { setBusy(""); }
-  }, [token]);
+  }, [onChanged, token, workspace.recovery_required]);
 
   useEffect(() => {
     if (workspace.recovery_required) void diagnose();
@@ -499,10 +501,26 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     finally { setBusy(""); }
   }
 
+  async function verifyRecovery() {
+    if (busy) return;
+    setBusy("正在复查工作区完整性"); setFailure(""); setNotice("");
+    try {
+      const result = await request<DoctorReport>(token, "workspace verify-recovery");
+      setReport(result);
+      setNotice(result.healthy ? "完整性复查通过，已恢复普通操作。" : "仍有故障，请根据诊断结果继续处理。");
+      onChanged();
+    } catch (error) { setFailure(errorText(error)); }
+    finally { setBusy(""); }
+  }
+
   const schemaIssue = report?.issues.find(issue => issue.code === "WORKSPACE_SCHEMA_INCOMPLETE");
   const schemaBlocked = workspace.schema_repair_required || Boolean(schemaIssue);
-  const journalBlocked = !schemaBlocked && (workspace.recovery_required || Boolean(report?.active_journals.length));
-  const blocked = schemaBlocked || journalBlocked;
+  const followUpPending = report?.recovery_check_pending ??
+    ("recovery_check_pending" in workspace.info && workspace.info.recovery_check_pending);
+  const journalBlocked = !schemaBlocked && (report
+    ? report.active_journals.length > 0 || report.issues.some(issue => issue.code === "RECOVERY_REQUIRED")
+    : workspace.recovery_required && !followUpPending);
+  const blocked = schemaBlocked || journalBlocked || followUpPending;
   return <section id="workspace-diagnostics" className="surface settings-section">
     <div className="section-title"><h2><HardDrive size={18}/>备份与诊断</h2></div>
     <div className="maintenance-actions">
@@ -512,8 +530,13 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
       <Button icon={ArchiveRestore} onClick={onRestore} disabled={Boolean(busy)}>从备份恢复</Button>
       <Button icon={Copy} onClick={onClone} disabled={Boolean(busy) || blocked}>克隆独立副本</Button>
       {journalBlocked && <Button variant="primary" icon={ClipboardCheck} onClick={() => void prepare(null, null)} disabled={Boolean(busy)}>保全现场并预览处置</Button>}
+      {followUpPending && !schemaBlocked && !journalBlocked && <Button icon={ClipboardCheck}
+        onClick={()=>void verifyRecovery()} disabled={Boolean(busy)}>复查并恢复写入</Button>}
     </div>
     <p className="quiet-note">完整备份会保存已落盘的草稿。仅在内存中的编辑内容需先保存或另存。</p>
+    {followUpPending && !schemaBlocked && !journalBlocked && <p className="quiet-note" role="status">
+      原事务已处置。请修复诊断列出的文件，完整性复查通过后恢复普通写入。
+    </p>}
     {busy === backupLabel ? <BackupProgress operation={backupProgress} fallback={backupLabel}/>
       : busy && <p className="quiet-note" role="status">{busy}</p>}
     {notice && <p className="quiet-note" role="status">{notice}</p>}
@@ -527,9 +550,9 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
         <div><strong>{issue.message}</strong>{issue.path && <small>{issue.path}</small>}</div>
         {issue.code === "WORKSPACE_SCHEMA_INCOMPLETE" && issue.details?.repairable === true &&
           <Button onClick={() => { setFailure(""); setConfirmSchemaRepair(true); }} disabled={Boolean(busy)}>补齐设置表</Button>}
-        {!blocked && ["BODY_MISSING", "BODY_HASH_MISMATCH"].includes(issue.code) && issue.record_id && issue.path && !issue.path.startsWith("history/")
+        {!schemaBlocked && !journalBlocked && ["BODY_MISSING", "BODY_HASH_MISMATCH"].includes(issue.code) && issue.record_id && issue.path && !issue.path.startsWith("history/")
           && <Button onClick={() => void prepare(issue.record_id, null)} disabled={Boolean(busy)}>从历史修复</Button>}
-        {!blocked && issue.code === "ASSET_FAULT" && typeof issue.details?.expected_sha256 === "string"
+        {!schemaBlocked && !journalBlocked && issue.code === "ASSET_FAULT" && typeof issue.details?.expected_sha256 === "string"
           && <Button onClick={() => void prepare(null, String(issue.details?.expected_sha256))} disabled={Boolean(busy)}>选择恢复文件</Button>}
       </div>)}
     </div>}

@@ -727,7 +727,8 @@ fn activate(
         }
         Err(error) => return Err(error),
     };
-    let recovery_required = blocked.is_some();
+    let recovery_required = blocked.is_some()
+        || matches!(&info, ActiveWorkspaceInfo::Ready(info) if info.recovery_check_pending);
     let path = workspace.root().display().to_string();
     let token = Uuid::new_v4();
     let root = workspace.root().to_path_buf();
@@ -1170,7 +1171,15 @@ async fn research_request(
         } else {
             dispatch(&workspace, &command, payload)?
         };
-        if command == "workspace repair-schema" && result["repaired"] == true {
+        let may_resume_watcher = match command.as_str() {
+            "workspace info" => result["recovery_check_pending"] == false,
+            "workspace verify-recovery" => result["healthy"] == true,
+            "workspace repair-schema" if result["repaired"] == true => {
+                !workspace.info()?.recovery_check_pending
+            }
+            _ => false,
+        };
+        if may_resume_watcher {
             resume_workspace_watcher(&app, token)?;
         }
         Ok(result)

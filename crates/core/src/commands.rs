@@ -65,6 +65,7 @@ fn dispatch_inner(
             payload.get("include_archived") == Some(&Value::Bool(true)),
         ),
         ("workspace", "doctor") => Ok(json!(workspace.doctor()?)),
+        ("workspace", "verify-recovery") => Ok(json!(workspace.verify_recovery()?)),
         ("workspace", "specifications-status") => workspace.specifications_status(),
         ("workspace", "refresh-specifications") => {
             let operation = optional_id(&payload, "operation_id")?.unwrap_or_else(Uuid::new_v4);

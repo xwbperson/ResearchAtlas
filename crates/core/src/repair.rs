@@ -343,7 +343,7 @@ impl Workspace {
                 })?
             }
         };
-        let diagnostic = self.doctor()?;
+        let diagnostic = self.verify_recovery()?;
         let backup = if diagnostic.healthy {
             match self.backup(&plan.backup) {
                 Ok(result) => json!({"status":"complete","result":result}),
@@ -355,6 +355,22 @@ impl Workspace {
         Ok(
             json!({"recovery_id":plan.recovery_id,"repair":repair_result,"doctor":diagnostic,"backup":backup}),
         )
+    }
+
+    pub fn verify_recovery(&self) -> Result<crate::diagnostics::DoctorReport> {
+        let _lock = self.lock(true)?;
+        let db = self.connect(false)?;
+        let manifest = self.verify(&db)?;
+        let mut report = crate::diagnostics::scan(self, &db, manifest.workspace_id)?;
+        if report.healthy && report.recovery_check_pending {
+            fs::remove_file(self.resolve(FOLLOW_UP_CHECK)?)?;
+            report.recovery_check_pending = false;
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn recovery_check_pending(&self) -> Result<bool> {
+        Ok(self.resolve(FOLLOW_UP_CHECK)?.try_exists()?)
     }
 }
 
@@ -588,8 +604,7 @@ fn verify_recovered_workspace(
 }
 
 pub(crate) fn check_after_recovery(workspace: &Workspace, db: &Connection, id: Uuid) -> Result<()> {
-    let marker = workspace.resolve(FOLLOW_UP_CHECK)?;
-    if marker.try_exists()? {
+    if workspace.recovery_check_pending()? {
         let report = crate::diagnostics::scan(workspace, db, id)?;
         if !report.healthy {
             return Err(
@@ -597,7 +612,7 @@ pub(crate) fn check_after_recovery(workspace: &Workspace, db: &Connection, id: U
                     .with_details(json!({"issues": report.issues})),
             );
         }
-        fs::remove_file(marker)?;
+        fs::remove_file(workspace.resolve(FOLLOW_UP_CHECK)?)?;
     }
     Ok(())
 }
@@ -996,11 +1011,15 @@ mod tests {
         fs::remove_file(&other_path).unwrap();
         let result = ws.apply_repair(plan, true).unwrap();
         assert_eq!(result["backup"]["status"], "waiting_for_diagnostics");
+        assert_eq!(result["doctor"]["recovery_check_pending"], true);
         assert_eq!(fs::read_to_string(&body).unwrap(), "已提交正文");
         assert!(active_operations(&ws).unwrap().is_empty());
         assert!(special_operations(&ws).unwrap().is_empty());
         assert!(ws.resolve(FOLLOW_UP_CHECK).unwrap().is_file());
         let reopened = Workspace::open(&root).unwrap();
+        assert!(reopened.info().unwrap().recovery_check_pending);
+        let failed_check = reopened.verify_recovery().unwrap();
+        assert!(!failed_check.healthy && failed_check.recovery_check_pending);
         let item = reopened.record(item.id).unwrap();
         assert_eq!(
             reopened
@@ -1022,6 +1041,8 @@ mod tests {
             .unwrap();
         let result = reopened.apply_repair(independent, true).unwrap();
         assert_eq!(result["backup"]["status"], "complete");
+        assert_eq!(result["doctor"]["recovery_check_pending"], false);
+        assert!(!reopened.info().unwrap().recovery_check_pending);
         assert_eq!(
             fs::read_to_string(other_path).unwrap(),
             "可供修复的历史正文"
@@ -1030,6 +1051,11 @@ mod tests {
             .apply_batch(Uuid::new_v4(), change(&item, "校验通过后重新开放写入"))
             .unwrap();
         assert!(!ws.resolve(FOLLOW_UP_CHECK).unwrap().exists());
+        write_new(&ws.resolve(FOLLOW_UP_CHECK).unwrap(), b"doctor\n").unwrap();
+        assert!(reopened.doctor().unwrap().recovery_check_pending);
+        let released = reopened.verify_recovery().unwrap();
+        assert!(released.healthy && !released.recovery_check_pending);
+        assert!(!reopened.info().unwrap().recovery_check_pending);
         assert!(Workspace::open(&root).unwrap().doctor().unwrap().healthy);
     }
 

@@ -75,12 +75,14 @@ export function App() {
   const transitioning = useRef(false);
   const token = workspace?.token;
   const recoveryRequired = workspace?.recovery_required;
+  const pendingRecoveryCheck = workspace && "recovery_check_pending" in workspace.info && workspace.info.recovery_check_pending;
   const workspaceId=workspace?.info.workspace_id;
   const workspaceRevision=workspace?.info.workspace_revision;
   const indexesAvailable=workspace && "indexes_available" in workspace.info ? workspace.info.indexes_available : undefined;
   const workspaceUpdated = workspaceRevision != null && observedWorkspace !== null && observedWorkspace.token === token &&
     (observedWorkspace.info.workspace_revision > workspaceRevision ||
-      (observedWorkspace.info.workspace_revision === workspaceRevision && observedWorkspace.info.indexes_available !== indexesAvailable));
+      (observedWorkspace.info.workspace_revision === workspaceRevision && (observedWorkspace.info.indexes_available !== indexesAvailable ||
+        Boolean(observedWorkspace.info.recovery_check_pending) !== Boolean(pendingRecoveryCheck))));
 
   const changed = useCallback(() => setEpoch(current => current + 1), []);
   const report = useCallback((error: unknown) => setError(errorText(error)), []);
@@ -134,7 +136,8 @@ export function App() {
       readTreeSnapshot(token,includeArchived,treeStamp.current?.token===token?treeStamp.current.stamp:null),
     ]).then(([info, snapshot]) => {
       if (!active) return;
-      setWorkspace(current => current?.token === token ? { ...current, info, recovery_required: false, schema_repair_required: false } : current);
+      setWorkspace(current => current?.token === token ? { ...current, info, recovery_required: Boolean(info.recovery_check_pending), schema_repair_required: false } : current);
+      if (info.recovery_check_pending && !guard.hasEditors) setScreen("settings");
       setObservedWorkspace(current => current?.token === token && current.info.workspace_revision <= info.workspace_revision ? null : current);
       if(snapshot.items){
         treeStamp.current={token,stamp:snapshot.stamp};
@@ -146,14 +149,14 @@ export function App() {
       const schemaBlocked = errorCode(error) === "WORKSPACE_SCHEMA_INCOMPLETE";
       if (schemaBlocked || errorCode(error) === "RECOVERY_REQUIRED") {
         setWorkspace(current => current?.token === token ? { ...current, recovery_required: true, schema_repair_required: schemaBlocked } : current);
-        setScreen("settings");
+        if (!guard.hasEditors) setScreen("settings");
       } else {
         report(error);
       }
     })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [epoch, includeArchived, report, token]);
+  }, [epoch, guard, includeArchived, report, token]);
 
   useEffect(() => {
     if (!token || recoveryRequired) {
@@ -409,7 +412,7 @@ export function App() {
       </div>}
     <footer className="statusbar">
       <Status state={starting || opening || loading || synchronizing ? "pending" : workspace?.recovery_required ? "warning" : ""}>
-        {starting || opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.schema_repair_required ? "需要修复数据库结构" : workspace?.recovery_required ? "需要处置事务日志" : "本地运行"}
+        {starting || opening ? "正在打开工作区" : loading ? "正在读取数据" : synchronizing ? "正在同步外部正文" : workspace?.schema_repair_required ? "需要修复数据库结构" : workspace?.recovery_required ? pendingRecoveryCheck ? "待完成恢复后的完整性复查" : "需要处置事务日志" : "本地运行"}
       </Status>
       {workspace && <><span className="statusbar-workspace" title={workspace.info.name}>{workspace.info.name}</span>
         <EditorSaveStatus guard={guard}/>

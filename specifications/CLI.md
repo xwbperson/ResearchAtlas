@@ -150,6 +150,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 `workspace doctor` 检查工作区数据库缺表，并报告 `WORKSPACE_SCHEMA_INCOMPLETE` 及 `missing_tables`。元数据表缺失时，诊断响应使用工作区清单中的 `workspace_id`，`workspace_revision` 为 `null`。仅缺少 `workspace_settings` 时，若没有未完成事务，操作历史中没有保存科研约束或永久清理的记录，且数据库完整性和外键检查均通过，可用 `workspace repair-schema --confirmed` 补建。修复前会在 `.workspace` 下保留 SQLite 副本，重新核对副本的工作区身份、修订、缺表状态及数据库完整性。修复结果包含副本路径 `database_backup` 和散列 `database_backup_sha256`。若诊断显示无法补建，请从正常的完整备份另行恢复。
 
+原事务已处置、仍需修复独立文件时，`workspace info` 和 `workspace doctor` 的 `recovery_check_pending` 为 `true`。文件修复后可运行 `workspace verify-recovery`，程序在独占锁内复查完整性。返回 `healthy: true` 且 `recovery_check_pending: false` 后即可继续普通写入。
+
 已有 Markdown 位于板块或科研资源的预定路径时，可用 `section review-disk-body --id <UUID>` 或 `resource review-disk-body --id <UUID>` 核对正文、修订和 SHA-256。确认后运行同一命令组下的 `adopt-disk-body --input -`，传入 `id`、`expect_revision` 和 `sha256`。只有尚未登记正文且修订与散列都符合时才登记。该操作保留原文件字节。
 
 `workspace info` 的 `indexes_available` 表示搜索索引和文献标识索引的表结构均可用。用 `workspace doctor` 的 `search_index_needs_rebuild` 进一步检查搜索索引是否缺失记录。搜索返回 `INDEX_UNAVAILABLE` 时，可执行 `workspace rebuild-index`。重建保持业务修订，`unavailable_bodies` 列出未纳入索引的正文所属对象。

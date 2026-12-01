@@ -47,6 +47,7 @@ export interface Info {
   topic_count: number;
   reference_count: number;
   indexes_available?: boolean;
+  recovery_check_pending?: boolean;
 }
 
 export interface ActiveWorkspace {
@@ -121,6 +122,7 @@ export interface DoctorReport {
   pending_assets: number;
   registered_bodies: number;
   active_journals: string[];
+  recovery_check_pending?: boolean;
   search_index_needs_rebuild?: boolean | null;
   issues: {code: string; record_id: string | null; path: string | null; message: string; details: Record<string, unknown> | null}[];
 }
