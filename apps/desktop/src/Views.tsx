@@ -588,6 +588,7 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
   const visible = new Set(choices.map(({record}) => record.id));
   const selected = chosen.filter(id => visible.has(id));
   const dataLoading = loading || (includeArchived && !archivedTree);
+  const canExport = choices.length > 0 && !dataLoading && !readFailure && !invalidRange && !exporting;
   const columnOptions = [["category", "分类"], ["status", "调研状态"], ["attention", "关注度"],
     ["template","评分模板"],["verification","评估核验"],["coverage","覆盖率"],["researchDate","调研截止日期"],["updated", "最近更新"]] as const;
   function applyPreset(preset: {filters: EvaluationFilters; comparison: string[]; scopeIds?:string[]}) {
@@ -607,12 +608,13 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
     setExportNote("");
   }
   async function exportList(format: "markdown" | "csv") {
-    const roots = selected.length ? selected : choices.map(({record}) => record.id);
-    if (!roots.length) return;
+    if (!canExport) return;
+    const selectedIds = new Set(selected);
+    const roots = choices.map(({record}) => record.id).filter(id => !selectedIds.size || selectedIds.has(id));
     setExporting(true); setFailure(""); setExportNote("");
     try {
-      const result = await exportResearch(token, format, {roots, title: "科研评估清单", descendants: false, sections: false,
-        references: false, resources: false, attachments: false, asset_bytes: false, prompts: false, archived: includeArchived, evaluation_details: true}, null);
+      const result = await exportResearch(token, format, {roots, title: "科研评估清单",
+        references: false, archived: includeArchived, evaluation_details: true, evaluation_list: true}, null);
       if (result) setExportNote("已保存到 " + result.path);
     } catch (error) { setFailure(errorText(error)); } finally { setExporting(false); }
   }
@@ -635,8 +637,8 @@ export function Evaluations({token, workspaceId, tree, epoch, initialOwner, init
       <Button onClick={()=>setScopeDialog(true)}>{scopeIds.length?"指定对象 · "+scopeIds.length+" 项":"指定对象"}</Button>
       {chosen.length>0&&<Button variant="ghost" onClick={()=>setChosen([])}>清空比较选择</Button>}
       <Button variant="primary" disabled={selected.length < 2 || dataLoading} onClick={() => setCompare(selected)}>比较已选 {selected.length} 项</Button>
-      <Button disabled={!choices.length || dataLoading || exporting} onClick={() => void exportList("csv")}>导出 CSV</Button>
-      <Button disabled={!choices.length || dataLoading || exporting} onClick={() => void exportList("markdown")}>导出 Markdown</Button>
+      <Button disabled={!canExport} onClick={() => void exportList("csv")}>导出 CSV</Button>
+      <Button disabled={!canExport} onClick={() => void exportList("markdown")}>导出 Markdown</Button>
     </div>
     <div className="evaluation-controls">
       <label className="toolbar-label">调研状态<select value={status} onChange={event => {setStatus(event.target.value);setPage(0);}}>

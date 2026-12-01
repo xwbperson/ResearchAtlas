@@ -476,9 +476,8 @@ export function ComparisonDialog({token,ids,onSelect,onClose}: {token:string;ids
   async function saveReport(format: "markdown" | "csv") {
     setExporting(true); setFailure(""); setNotice("");
     try {
-      const result = await exportResearch(token, format, { roots: ids, title: "科研评估比较", descendants: false, sections: false,
-        references: true, resources: false, attachments: false, asset_bytes: false, prompts: false,
-        archived:true, evaluation_details: true }, null);
+      const result = await exportResearch(token, format, { roots: ids, title: "科研评估比较",
+        references: true, archived: true, evaluation_details: true, evaluation_list: true }, null);
       if (result) setNotice("已保存到 " + result.path);
     } catch (error) { setFailure(errorText(error)); }
     finally { setExporting(false); }

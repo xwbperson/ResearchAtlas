@@ -64,6 +64,7 @@ pub struct ExportScope {
     pub asset_bytes: bool,
     pub evaluations: bool,
     pub evaluation_details: bool,
+    pub evaluation_list: bool,
     pub archived: bool,
     pub prompts: bool,
 }
@@ -85,6 +86,7 @@ impl Default for ExportScope {
             asset_bytes: true,
             evaluations: true,
             evaluation_details: false,
+            evaluation_list: false,
             archived: true,
             prompts: true,
         }
@@ -209,6 +211,7 @@ struct ExportData {
     report: Vec<ReportRecord>,
     personal: bool,
     evaluation_details: bool,
+    evaluation_roots: Vec<Uuid>,
     update_targets: Vec<UpdateTarget>,
     history: Option<HistoryExportSummary>,
     includes_specifications: bool,
@@ -243,7 +246,7 @@ impl Workspace {
     ) -> Result<Value> {
         progress(observer, ExportProgress::Reading { records: 0 })?;
         self.read(|db, manifest| {
-            let scope = output_scope(scope, format);
+            let scope = output_scope(scope, format)?;
             let data = gather(
                 self,
                 db,
@@ -288,7 +291,7 @@ impl Workspace {
         let output = outside_workspace(self, &request.path)?;
         self.read(|db, workspace| {
             let reader_output = request.format.is_reading_output();
-            let scope=output_scope(request.scope,request.format);
+            let scope=output_scope(request.scope,request.format)?;
             let data = gather(self, db, workspace.workspace_id, &workspace.name, &scope, reader_output, observer)?;
             progress(observer, ExportProgress::Rendering)?;
             if let Some(expected)=plan {
@@ -319,11 +322,29 @@ impl Workspace {
     }
 }
 
-fn output_scope(mut scope: ExportScope, format: ExportFormat) -> ExportScope {
+fn output_scope(mut scope: ExportScope, format: ExportFormat) -> Result<ExportScope> {
+    if scope.evaluation_list {
+        if !matches!(format, ExportFormat::Markdown | ExportFormat::Csv)
+            || scope.roots.is_empty()
+            || !scope.evaluations
+            || scope.update_bodies
+        {
+            return Err(Error::new(
+                "INVALID_EXPORT",
+                "评估清单需要选择研究对象、包含评估并导出为 Markdown 或 CSV",
+            ));
+        }
+        scope.descendants = false;
+        scope.sections = false;
+        scope.resources = false;
+        scope.attachments = false;
+        scope.asset_bytes = false;
+        scope.prompts = false;
+    }
     if matches!(format, ExportFormat::Csv | ExportFormat::Json) {
         scope.asset_bytes = false;
     }
-    scope
+    Ok(scope)
 }
 
 fn export_plan(
@@ -552,6 +573,24 @@ fn gather(
     }
     let records = all_records(db, observer)?;
     progress(observer, ExportProgress::Selecting)?;
+    let mut evaluation_roots = Vec::new();
+    if scope.evaluation_list {
+        let mut seen = HashSet::new();
+        for &id in &scope.roots {
+            if !records
+                .get(&id)
+                .is_some_and(|record| matches!(record.role(), "direction" | "topic"))
+            {
+                return Err(
+                    Error::new("INVALID_EXPORT", "评估清单只接受选题方向和具体选题")
+                        .with_details(json!({"id":id})),
+                );
+            }
+            if seen.insert(id) {
+                evaluation_roots.push(id);
+            }
+        }
+    }
     let include_evaluation_details = !for_report || scope.evaluation_details;
     let mut selection = select(&records, scope, include_evaluation_details)?;
     let one_root = selection
@@ -867,6 +906,7 @@ fn gather(
         report,
         personal: includes_personal,
         evaluation_details: scope.evaluation_details,
+        evaluation_roots,
         update_targets: Vec::new(),
         history,
         includes_specifications: scope.specifications,
@@ -1144,6 +1184,7 @@ fn gather_updates(
         report: Vec::new(),
         personal: includes_personal,
         evaluation_details: false,
+        evaluation_roots: Vec::new(),
         update_targets,
         history: None,
         includes_specifications: true,
@@ -1499,7 +1540,8 @@ fn reading_artifact(
     let attachment_bytes = assets.iter().map(|asset| asset.size).sum::<u64>();
     let main_size = entry.size.saturating_add(extra);
     let details = json!({
-        "format":format,"records":data.included.len(),"entries":assets.len()+1,"report_files":1,
+        "format":format,"records":if data.evaluation_roots.is_empty() {data.included.len()} else {data.evaluation_roots.len()},
+        "entries":assets.len()+1,"report_files":1,
         "bytes":main_size.saturating_add(attachment_bytes),"largest_file_bytes":assets.iter().map(|asset|asset.size).fold(main_size,u64::max),
         "attachment_files":assets.len(),"attachment_bytes":attachment_bytes,"approximate":extra>0,
         "omitted":data.manifest.omitted,"includes_personal_notes":data.personal,
@@ -1674,7 +1716,18 @@ fn uri_segment(name: &str) -> String {
     encoded
 }
 
+fn evaluation_report_rows(data: &ExportData) -> Option<Vec<&ReportRecord>> {
+    if data.evaluation_roots.is_empty() {
+        return None;
+    }
+    let rows: HashMap<_, _> = data.report.iter().map(|row| (row.record.id, row)).collect();
+    Some(data.evaluation_roots.iter().map(|id| rows[id]).collect())
+}
+
 fn ordered_report_rows(data: &ExportData) -> Vec<&ReportRecord> {
+    if let Some(rows) = evaluation_report_rows(data) {
+        return rows;
+    }
     let mut rows = data
         .report
         .iter()
@@ -1913,7 +1966,8 @@ fn csv_report(data: &ExportData) -> Result<String> {
         text.push_str(",评分维度与依据");
     }
     text.push_str("\r\n");
-    for row in &data.report {
+    let rows = evaluation_report_rows(data).unwrap_or_else(|| data.report.iter().collect());
+    for row in rows {
         let revision = row.record.revision.to_string();
         let summary = row
             .record

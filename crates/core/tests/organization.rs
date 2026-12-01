@@ -1912,11 +1912,9 @@ fn comparison_and_reading_exports_keep_selected_scores_context_and_evidence() {
                 format,
                 limits: Default::default(),
                 scope: ExportScope {
-                    roots: selected.to_vec(),
+                    roots: vec![selected[1], selected[0], selected[1]],
                     evaluation_details: true,
-                    descendants: false,
-                    sections: false,
-                    attachments: false,
+                    evaluation_list: true,
                     ..Default::default()
                 },
             })
@@ -1933,6 +1931,19 @@ fn comparison_and_reading_exports_keep_selected_scores_context_and_evidence() {
         if name.ends_with(".csv") {
             assert!(body.contains("评分维度与依据\r\n"));
             assert!(body.contains("\"\"基准\"\", 中文理由"));
+            let rows: Vec<_> = body.lines().collect();
+            assert_eq!(rows.len(), 3);
+            assert!(rows[1].contains("比较所属分类 / 乙方案"));
+            assert!(rows[2].contains("比较所属分类 / 甲方案"));
+        } else {
+            let headings: Vec<_> = body
+                .lines()
+                .filter(|line| line.starts_with("## "))
+                .collect();
+            assert_eq!(
+                headings,
+                ["## 比较所属分类 / 乙方案", "## 比较所属分类 / 甲方案"]
+            );
         }
     }
     for (format, name) in [

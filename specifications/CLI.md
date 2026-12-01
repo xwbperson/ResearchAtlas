@@ -98,6 +98,8 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 在 Markdown、HTML、CSV 或 JSON 阅读输出中，用 `scope.evaluation_details: true` 附上评分理由和结论，并在同时纳入文献时附上依据。关闭详情时，CSV「评分结论」列留空，JSON 保留数值并省略理由、结论和证据引用。标准交换包的评估记录遵循包内选区。
 
+导出评估清单时可在 Markdown 或 CSV 请求中设置 `scope.evaluation_list: true`。`scope.roots` 提供至少一个选题方向或具体选题的 UUID。输出按 UUID 在 `roots` 中首次出现的顺序列出研究对象，并保留完整分类路径。附带评分依据的文献需要同时开启 `scope.references` 和 `scope.evaluation_details`。
+
 `export markdown-objects` 按对象输出 Markdown，将同一对象的板块合入一个文件。`export markdown-sections` 为板块单独生成页面。两种命令的 `--path` 均为尚未使用的目录，从输出中的 `index.md` 可以访问各页及附带资料。预览时在 JSON 请求中给 `export preview` 传入 `format: "markdown_objects"` 或 `"markdown_sections"`，可核对页面数、附件数和总字节数。
 
 常规 ZIP 或目录包支持 `scope.history: true` 和 `scope.specifications: true`。前者将所选对象的修订清单写入 `reports/history.json`，可用的旧正文写入 `reports/history/`。这些文件供核对，导入不会把它们登记为工作区历史。默认排除曾标为个人的历史正文，显式设置 `scope.personal: true` 可一并纳入。后者附带实际版本的 JSON Schema 和本命令说明。两项默认关闭。
