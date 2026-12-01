@@ -5,7 +5,7 @@ import { applyTrashPurge, errorCode, errorText, field, itemType, label, previewT
 import { Button, Empty, Modal } from "./components";
 import { ancestorIds, isUnclassifiedRoot, UNCLASSIFIED_PARENT } from "./TreeOperations";
 import { LocationPicker } from "./LocationPicker";
-import { treeLocationChoices, treePathLabels } from "./treePaths";
+import { treeLocationChoices, treePathLabels, visibleResearchTree } from "./treePaths";
 
 interface Change { id:string; title:string; kind:string; previous_revision:number|null; revision:number; deleted:boolean }
 export interface BatchPreview { workspace_revision:number; changes:Change[] }
@@ -260,8 +260,42 @@ interface RestoreLocation {
   title:string;
 }
 
+type LocatedRecord = Pick<SearchHit,"record"|"path"|"archived">;
+type RestoreOrigin = {
+  path: string;
+  issue?: string;
+  archived?: boolean;
+  ownerUnavailable?: boolean;
+};
+
 function hasRestoreLocation(item: Item) {
   return item.kind === "category" || item.kind === "topic" || item.kind === "attachment_folder";
+}
+
+async function restoreOrigin(token:string, item:Item): Promise<RestoreOrigin> {
+  async function locate(id:string) {
+    return request<LocatedRecord>(token,"record location",{id}).catch(error=>{
+      if(errorCode(error)==="RECORD_NOT_FOUND")return null;
+      throw error;
+    });
+  }
+  const folder=item.kind==="attachment_folder";
+  const owner=folder?await locate(field(item,"owner_id")):null;
+  if(folder&&(!owner||owner.record.deleted_at)){
+    return {path:owner?.path.join(" / ")??"所属对象",
+      issue:owner?"请先恢复所属对象。":"所属对象已不可用。",ownerUnavailable:true};
+  }
+  if(!item.scope_id)return {path:owner?[...owner.path,"附件根目录"].join(" / "):"工作区根目录",
+    archived:owner?.archived};
+  const parent=await locate(item.scope_id);
+  const path=[...(owner?.path??[]),...(parent?.path??[item.scope_id])].join(" / ");
+  if(!parent)return {path,issue:"原上级已不可用。"};
+  if(parent.record.deleted_at)return {path,issue:"原上级在回收站中。"};
+  if((item.kind==="category"||item.kind==="topic")&&
+      (parent.record.kind!=="category"||parent.record.fields.role!==(item.kind==="topic"?"direction":"branch"))){
+    return {path,issue:"原上级的类型已改变。"};
+  }
+  return {path,archived:parent.archived||owner?.archived};
 }
 
 async function restoreLocations(token: string, item: Item): Promise<RestoreLocation[]> {
@@ -270,14 +304,14 @@ async function restoreLocations(token: string, item: Item): Promise<RestoreLocat
   const records = folders
     ? await request<Item[]>(token, "attachment folders", {owner_id:field(item,"owner_id")})
     : (await request<TreeEntry[]>(token, "category tree", {include_archived:true})).map(({record})=>record);
-  const known = new Map(records.map(record=>[record.id,record]));
+  const tree=records.map(record=>({record,depth:0}));
+  const paths=treePathLabels(tree);
+  const active=new Set(visibleResearchTree(tree).map(({record})=>record.id));
   const role = item.kind === "topic" ? "direction" : "branch";
   return records.filter(record=>record.id!==item.id && !record.deleted_at &&
-    (folders || (record.kind==="category" && record.fields.role===role))).map(record=>{
-    const path = ancestorIds(record.id,known).reverse().map(id=>known.get(id)).filter((parent): parent is Item=>!!parent);
-    const archived = record.archived_at || path.some(parent=>parent.archived_at);
-    return {id:record.id,title:[...path,record].map(label).join(" / ")+(archived?"（已归档）":"")};
-  }).sort((left,right)=>left.title.localeCompare(right.title,"zh-CN"));
+    (folders || (record.kind==="category" && record.fields.role===role))).map(record=>({
+    id:record.id,title:(paths.get(record.id)??label(record))+(active.has(record.id)?"":"（已归档）"),
+  })).sort((left,right)=>left.title.localeCompare(right.title,"zh-CN"));
 }
 
 function trashPage(token:string, cursor?:string) {
@@ -299,11 +333,15 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const [notice,setNotice]=useState("");
   const [destination,setDestination]=useState("original");
   const [conflictingRelation,setConflictingRelation]=useState<string|null>(null);
-  const [originalParent,setOriginalParent]=useState<Pick<SearchHit,"record"|"path"|"archived">|null>(null);
-  const [locations,setLocations]=useState<RestoreLocation[]|null>(null);
-  const [locationsFailure,setLocationsFailure]=useState("");
+  const [locationData,setLocationData]=useState<{
+    key:string; origin:RestoreOrigin|null; locations:RestoreLocation[]|null; failure:string;
+  }|null>(null);
   const [locationAttempt,setLocationAttempt]=useState(0);
-  const parentId = selected?.scope_id || (selected?.kind==="attachment_folder" ? field(selected,"owner_id") : null);
+  const locationKey=JSON.stringify([token,selected?.id,selected?.revision,locationAttempt]);
+  const currentLocations=locationData?.key===locationKey?locationData:null;
+  const origin=currentLocations?.origin??null;
+  const locations=currentLocations?.locations??null;
+  const locationsFailure=currentLocations?.failure??"";
   useEffect(()=>{
     let active=true;
     setLoading(true);
@@ -314,17 +352,20 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     return()=>{active=false;};
   },[token,version]);
   useEffect(()=>{
-    setOriginalParent(null);setLocations(null);setLocationsFailure("");
     if (!selected) return;
     let active=true;
-    if (parentId) {
-      void request<Pick<SearchHit,"record"|"path"|"archived">>(token,"record location",{id:parentId})
-        .then(parent=>{if(active)setOriginalParent(parent);}).catch(()=>{});
-    }
-    void restoreLocations(token,selected).then(result=>{if(active)setLocations(result);})
-      .catch(error=>{if(active)setLocationsFailure(errorText(error));});
+    void (async()=>{
+      const source=await restoreOrigin(token,selected);
+      if(!active)return;
+      setLocationData({key:locationKey,origin:source,locations:null,failure:""});
+      const choices=source.ownerUnavailable?[]:await restoreLocations(token,selected);
+      if(active)setLocationData({key:locationKey,origin:source,locations:choices,failure:""});
+    })().catch(error=>{
+      if(active)setLocationData(current=>({key:locationKey,
+        origin:current?.key===locationKey?current.origin:null,locations:null,failure:errorText(error)}));
+    });
     return ()=>{active=false;};
-  },[token,selected,parentId,locationAttempt]);
+  },[token,selected,locationKey]);
 
   async function more(){
     if(!cursor||loading||busy)return;
@@ -347,8 +388,11 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
       }else setFailure(errorText(error));
     }finally{setBusy(false);}
   }
+  const destinationBlocked=!origin||Boolean(origin.ownerUnavailable)||(destination==="original"
+    ? Boolean(origin.issue)
+    : destination!=="root"&&destination!==UNCLASSIFIED_PARENT&&!locations?.some(location=>location.id===destination));
   async function restore(){
-    if(!selected||busy)return;
+    if(!selected||busy||destinationBlocked)return;
     setBusy(true);setFailure("");
     try{
       const target=destination==="original"?{}:destination==="root"?{to_root:true}
@@ -373,6 +417,7 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
         setConflictingRelation(error.details.relation_id);
       }
       if(errorCode(error)==="REVISION_CONFLICT"){setSelected(null);setVersion(index=>index+1);}
+      if(errorCode(error)==="INVALID_PARENT")setLocationAttempt(index=>index+1);
     }finally{setBusy(false);}
   }
   async function reviewPurge() {
@@ -405,7 +450,6 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
   const purgeRoots=purge?.preview.items.filter(item=>item.is_root)??[];
   const choices=useMemo(() => locations?.filter(location=>location.id!==selected?.scope_id)??[], [locations, selected?.scope_id]);
   const canRestoreUnclassified=!!selected&&(selected.kind==="category"||selected.kind==="topic")&&!isUnclassifiedRoot(selected);
-  const originalParentDeleted=originalParent?.record.id===parentId&&!!originalParent?.record.deleted_at;
   return <Modal title="工作区回收站" wide onClose={()=>{if (!busy) onClose();}}>
     {notice&&<p role="status">{notice}</p>}
     {loading&&<p role="status">正在读取回收站</p>}
@@ -417,21 +461,20 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
     {!loading&&!rows.length&&!failure&&<Empty icon={Trash2} title="回收站为空"/>}
     {!loading&&cursor&&<Button disabled={busy||!!purge} onClick={()=>void more()}>加载更多</Button>}
     {selected&&!purge&&<>
-      <p className="muted">原位置 {originalParent ? originalParent.path.join(" / ")+(originalParentDeleted?"（在回收站）":originalParent.archived?"（已归档）":"")
-        : parentId ?? "工作区根目录"}</p>
-      {originalParentDeleted&&hasRestoreLocation(selected)&&<p className="quiet-note">原上级在回收站。请先恢复上级，或选择其他恢复位置。</p>}
+      {origin&&<p className="muted">原位置 {origin.path}{origin.archived?"（已归档）":""}</p>}
+      {origin?.issue&&<p className="quiet-note">{origin.issue}{hasRestoreLocation(selected)&&!origin.ownerUnavailable&&" 请选择其他恢复位置。"}</p>}
       {hasRestoreLocation(selected)&&<LocationPicker key={selected.id} name="恢复位置" choices={choices} value={destination}
-        disabled={busy} onChange={id=>{setDestination(id);setConflictingRelation(null);setFailure("");}}>
-        <option value="original" disabled={originalParentDeleted}>原位置{originalParentDeleted?"（上级在回收站）":""}</option>
+        disabled={busy||!origin||origin.ownerUnavailable} onChange={id=>{setDestination(id);setConflictingRelation(null);setFailure("");}}>
+        <option value="original" disabled={Boolean(origin?.issue)}>原位置{origin?.issue?"（不可用）":""}</option>
         {selected.kind==="category"&&<option value="root">工作区根目录</option>}
         {selected.kind==="attachment_folder"&&locations&&<option value="root">所属对象的附件根目录</option>}
         {canRestoreUnclassified&&<option value={UNCLASSIFIED_PARENT}>{selected.kind==="topic"?"未分类 / 待归类选题":"未分类"}</option>}
       </LocationPicker>}
-      {hasRestoreLocation(selected) && locationsFailure && <div className="inline-actions">
+      {locationsFailure && <div className="inline-actions">
         <span role="alert" className="form-error">{locationsFailure}</span>
         <Button disabled={busy} onClick={()=>setLocationAttempt(value=>value+1)}>重试读取恢复位置</Button>
       </div>}
-      {hasRestoreLocation(selected) && !locations && !locationsFailure && <p role="status" className="muted">正在读取可选上级</p>}
+      {!locations && !locationsFailure && <p role="status" className="muted">正在核对恢复位置</p>}
     </>}
     {purge&&<section aria-label="永久清理预览">
       <h3>清理此批次的 {purge.preview.items.length} 个对象</h3>
@@ -463,7 +506,7 @@ export function TrashDialog({token,onClose,onChanged}:{token:string;onClose:()=>
         <Button onClick={onClose} disabled={busy}>关闭</Button>
         <Button onClick={()=>void reviewPurge()} disabled={!selected?.delete_batch_id||busy}>永久清理此批次</Button>
         <Button icon={RotateCcw} variant="primary" onClick={()=>void restore()}
-          disabled={!selected||busy||(destination==="original"&&originalParentDeleted&&hasRestoreLocation(selected))}>
+          disabled={!selected||busy||destinationBlocked}>
           {selected && conflictingRelation ? "关联留在回收站，恢复选题" : "恢复"}</Button>
       </>}
     </div>

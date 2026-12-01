@@ -28,7 +28,7 @@ export function LocationPicker({name, choices, value, onChange, disabled, requir
   const current = visible.some(choice => choice.id === value) ? undefined : choices.find(choice => choice.id === value);
 
   return <>
-    {(choices.length > 20 || query) && <label>查找{name}
+    {(choices.length > 0 || query) && <label>查找{name}
       <input type="search" value={query} disabled={disabled} placeholder="输入名称或上级路径"
         onChange={event => { setQuery(event.target.value); setPage(0); }}/>
     </label>}
