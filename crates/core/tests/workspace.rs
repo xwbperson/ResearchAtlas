@@ -2522,3 +2522,131 @@ fn workspace_search_filters_roles_scope_and_archived_ancestors_and_centers_excer
     assert_eq!(graph_objects.items[0].record.id, reference);
     assert!(graph_objects.next_cursor.is_none());
 }
+
+#[test]
+fn scoped_search_follows_visible_material_links_and_matches_attachment_aliases() {
+    use research_core::{AttachmentAdd, Kind, RecordQuery, SearchQuery, Workspace};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(temp.path().join("共享资料检索"), "共享资料检索").unwrap();
+    let [
+        branch,
+        direction,
+        other,
+        section,
+        paper,
+        unrelated,
+        resource,
+    ] = std::array::from_fn(|_| Uuid::new_v4());
+    ws.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","id":branch,"kind":"category","fields":{"title":"主要分支","role":"branch"}},
+        {"action":"create","id":direction,"kind":"category","fields":{"title":"工作方向","role":"direction","parent_id":branch}},
+        {"action":"create","id":other,"kind":"category","fields":{"title":"其他方向","role":"direction"}},
+        {"action":"create","id":section,"kind":"section","fields":{"title":"文献来源","key":"sources","owner_id":direction,"owner_type":"category"}},
+        {"action":"create","id":paper,"kind":"reference","fields":{"title":"毫米波文献","type":"article"}},
+        {"action":"create","id":unrelated,"kind":"reference","fields":{"title":"其他毫米波文献","type":"article"}},
+        {"action":"create","id":resource,"kind":"resource","fields":{"title":"毫米波数据集","type":"dataset"}},
+        {"action":"create","kind":"relation","fields":{"from_id":direction,"from_type":"category","to_id":paper,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":section,"from_type":"section","to_id":paper,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":other,"from_type":"category","to_id":unrelated,"to_type":"reference","relation_type":"reference_link"}},
+        {"action":"create","kind":"relation","fields":{"from_id":section,"from_type":"section","to_id":resource,"to_type":"resource","relation_type":"resource_link"}}
+    ]})).unwrap();
+    let path = temp.path().join("sample.txt");
+    std::fs::write(&path, "synthetic attachment").unwrap();
+    ws.add_attachments(
+        Uuid::new_v4(),
+        AttachmentAdd {
+            paths: vec![path],
+            owner_id: Some(paper),
+            expect_revision: None,
+            folder_id: None,
+        },
+    )
+    .unwrap();
+    let link = ws
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(paper),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    let attachment: Uuid = serde_json::from_value(link.fields["to_id"].clone()).unwrap();
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"update","id":link.id,"expect_revision":link.revision,
+        "fields":{"display_name_override":"毫米波原始附件"}}]}),
+    )
+    .unwrap();
+    let search = |scope_id, kind, archived| {
+        ws.search(SearchQuery {
+            query: "毫米波".into(),
+            scope_id,
+            kind: Some(kind),
+            include_archived: archived,
+            limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let references = search(Some(branch), Kind::Reference, false);
+    assert_eq!(references.items[0].record.id, paper);
+    assert!(references.next_cursor.is_none());
+    assert_eq!(
+        search(Some(other), Kind::Reference, false).items[0]
+            .record
+            .id,
+        unrelated
+    );
+    assert_eq!(
+        search(Some(branch), Kind::Resource, false).items[0]
+            .record
+            .id,
+        resource
+    );
+    let files = search(Some(branch), Kind::Attachment, false);
+    assert_eq!(files.items[0].record.id, attachment);
+    assert_eq!(files.items[0].excerpt.as_deref(), Some("毫米波原始附件"));
+    assert!(
+        search(Some(other), Kind::Attachment, false)
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        search(None, Kind::Attachment, false).items[0].record.id,
+        attachment
+    );
+
+    ws.apply_batch(
+        Uuid::new_v4(),
+        json!({"operations":[{"action":"archive","id":branch,
+        "expect_revision":ws.record(branch).unwrap().revision,"archived":true}]}),
+    )
+    .unwrap();
+    assert!(
+        search(Some(branch), Kind::Reference, false)
+            .items
+            .is_empty()
+    );
+    assert!(
+        search(Some(branch), Kind::Attachment, false)
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        search(Some(branch), Kind::Reference, true).items[0]
+            .record
+            .id,
+        paper
+    );
+    assert_eq!(
+        search(Some(branch), Kind::Attachment, true).items[0]
+            .record
+            .id,
+        attachment
+    );
+}

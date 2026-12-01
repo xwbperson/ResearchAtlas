@@ -16,6 +16,7 @@ const types: {id:string; title:string; kind?:RecordKind; role?:string}[] = [
   {id:"attachment",title:"附件",kind:"attachment"},
   {id:"prompt",title:"提示词",kind:"prompt"},
 ];
+const searchableKinds = [...new Set(types.flatMap(({kind})=>kind?[kind]:[]))];
 
 interface SearchState {
   key:string;
@@ -45,6 +46,7 @@ export function GlobalSearch({token, epoch, tree, treeIncludesArchived, onClose,
   const generation=useRef(0);
   const term=query.trim();
   const {kind,role}=types.find(row=>row.id===type)??{};
+  const kinds=kind?undefined:searchableKinds;
   const key=JSON.stringify([token,epoch,term,type,scope,archived,retry]);
   const view=state?.key===key ? state : null;
   const needsArchivedTree = archived && !treeIncludesArchived && archivedTree?.epoch !== epoch;
@@ -69,7 +71,7 @@ export function GlobalSearch({token, epoch, tree, treeIncludesArchived, onClose,
     const active=++generation.current;
     if(!term)return;
     const timer=window.setTimeout(()=>{
-      void request<List<SearchHit>>(token,"search query",{query:term,kind,role,scope_id:scope||null,include_archived:archived,limit:50})
+      void request<List<SearchHit>>(token,"search query",{query:term,kind,kinds,role,scope_id:scope||null,include_archived:archived,limit:50})
         .then(page=>{
           if(generation.current===active)setState({key,items:page.items,cursor:page.next_cursor,error:"",loading:false});
         }).catch(error=>{
@@ -78,14 +80,14 @@ export function GlobalSearch({token, epoch, tree, treeIncludesArchived, onClose,
         });
     },180);
     return ()=>{generation.current++;window.clearTimeout(timer);};
-  },[archived,key,kind,role,scope,term,token]);
+  },[archived,key,kind,kinds,role,scope,term,token]);
 
   async function more() {
     if(!view?.cursor||view.loading)return;
     const active=generation.current;
     setState({...view,error:"",indexUnavailable:false,loading:true});
     try {
-      const page=await request<List<SearchHit>>(token,"search query",{query:term,kind,role,scope_id:scope||null,
+      const page=await request<List<SearchHit>>(token,"search query",{query:term,kind,kinds,role,scope_id:scope||null,
         include_archived:archived,limit:50,cursor:view.cursor});
       if(generation.current===active)setState({...view,items:[...view.items,...page.items],cursor:page.next_cursor,error:"",loading:false});
     } catch(error) {

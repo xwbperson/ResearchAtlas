@@ -128,7 +128,7 @@ HTML 报告的 `scope` 可通过 `--input` 提供，沿用 `export preview` 的�
 
 使用 `relation materials` 读取资料关联。`owner_id` 可指向普通分类、方向或选题。默认读取该对象及其调研板块，方向还汇总直属选题及其板块。指定 `direct_only: true` 时只返回该对象直接关联的资料，`owner_id` 也可以是板块、文献或资源。`to_types` 可选 `attachment`、`reference` 或 `resource` 的数组。响应 `items` 中的每项包含 `link`、`to`、实际 `owner`、从查询对象起算的 `owner_path` 和附件的 `availability`。同一个共享对象可能对应多条关联。默认隐藏归档的下属选题、板块、关联和目标，可用 `include_archived: true` 查看。翻页将 `next_cursor` 传给 `cursor`，并保持其他筛选条件一致。若翻页期间返回的 `workspace_revision` 改变，从第一页重新读取。
 
-`search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。
+`search query` 可在 JSON 中传入 `query`、`kind`、`scope_id` 及 `include_archived`。分类记录还可用 `role` 区分 `branch` 和 `direction`。指定分类范围时会查找树内记录及其实际关联的文献、资源、附件，并包括这些文献或资源下的附件。共享资料按对象 ID 去重。附件匹配关联显示名时，该名称可出现在 `excerpt`。用返回的 `next_cursor` 请求下一页，并保持筛选条件一致。
 
 `task history` 分页列出调研任务摘要，可用 `--query` 检索对象名称、任务种类或任务 ID。用 `--limit` 控制页长，将 `next_cursor` 传给 `--cursor` 读取下一页。可在 JSON 请求中提供 `status`（`open`、`closed` 或 `cancelled`）。使用 `task get --id <任务 UUID>` 读取单个任务的授权、提示词和成功批次。
 

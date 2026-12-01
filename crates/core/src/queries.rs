@@ -734,17 +734,46 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
              UNION
              SELECT child.id FROM records child JOIN archived_tree parent ON child.scope_id = parent.id
              WHERE child.deleted_at IS NULL
+         ), scoped_materials(id) AS (
+             SELECT DISTINCT target.id FROM scope_ids owner
+             JOIN records link ON link.scope_id=owner.id AND link.kind='relation' AND link.deleted_at IS NULL
+             JOIN records target ON target.id=json_extract(link.fields,'$.to_id') AND target.deleted_at IS NULL
+                 AND target.kind=CASE json_extract(link.fields,'$.relation_type')
+                     WHEN 'reference_link' THEN 'reference'
+                     WHEN 'resource_link' THEN 'resource' END
+             WHERE ?4 OR (link.id NOT IN (SELECT id FROM archived_tree) AND target.archived_at IS NULL)
+         ), scoped_attachment_owners(id) AS (
+             SELECT id FROM scope_ids
+             UNION
+             SELECT id FROM scoped_materials
+         ), visible_attachment_links(id, target_id, display_name) AS (
+             SELECT link.id, json_extract(link.fields,'$.to_id'), json_extract(link.fields,'$.display_name_override')
+             FROM records link JOIN records owner ON owner.id=link.scope_id AND owner.deleted_at IS NULL
+             WHERE link.kind='relation' AND link.deleted_at IS NULL
+                 AND json_extract(link.fields,'$.relation_type')='attachment_link'
+                 AND (?3 IS NULL OR link.scope_id IN (SELECT id FROM scoped_attachment_owners))
+                 AND (?4 OR link.id NOT IN (SELECT id FROM archived_tree))
+         ), matching_attachment_names(id, display_name) AS (
+             SELECT link.target_id, min(link.display_name) FROM visible_attachment_links link
+             JOIN search_index linked_index ON linked_index.record_id=link.id
+             WHERE link.display_name IS NOT NULL AND instr(linked_index.metadata,?5)>0
+             GROUP BY link.target_id
          )
-         SELECT record.id, record.id IN (SELECT id FROM archived_tree)
+         SELECT record.id, record.id IN (SELECT id FROM archived_tree),
+             CASE WHEN record.kind='attachment' THEN
+                 (SELECT display_name FROM matching_attachment_names WHERE id=record.id) END
          FROM search_index JOIN records AS record ON search_index.record_id = record.id
          WHERE record.deleted_at IS NULL AND (?1 IS NULL OR record.id > ?1)
              AND (?2 IS NULL OR record.kind = ?2)
              AND (?8 IS NULL OR record.kind IN (SELECT value FROM json_each(?8)))
-             AND (?3 IS NULL OR record.id IN (SELECT id FROM scope_ids))
+             AND (?3 IS NULL OR record.id IN (SELECT id FROM scope_ids)
+                  OR record.id IN (SELECT id FROM scoped_materials)
+                  OR (record.kind='attachment' AND record.id IN (SELECT target_id FROM visible_attachment_links)))
              AND (?4 OR record.id NOT IN (SELECT id FROM archived_tree))
              AND (?7 IS NULL OR (record.kind='category' AND json_extract(record.fields,'$.role')=?7))
              AND (instr(search_index.metadata, ?5) > 0 OR instr(search_index.body_normalized, ?5) > 0
-                  OR (record.kind='reference' AND instr(CAST(json_extract(record.fields,'$.year') AS TEXT),?5)>0))
+                  OR (record.kind='reference' AND instr(CAST(json_extract(record.fields,'$.year') AS TEXT),?5)>0)
+                  OR (record.kind='attachment' AND record.id IN (SELECT id FROM matching_attachment_names)))
          ORDER BY record.id LIMIT ?6",
     )?;
     let matches = statement
@@ -763,7 +792,13 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
                     .map(serde_json::to_string)
                     .transpose()?,
             ],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
         )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let has_more = matches.len() > limit;
@@ -772,7 +807,7 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
         "SELECT body FROM search_index WHERE record_id = ?1 AND instr(body_normalized, ?2) > 0",
     )?;
     let mut items = Vec::with_capacity(matches.len().min(limit));
-    for (raw_id, archived) in matches.into_iter().take(limit) {
+    for (raw_id, archived, attachment_name) in matches.into_iter().take(limit) {
         let id = Uuid::parse_str(&raw_id)
             .map_err(|_| Error::new("WORKSPACE_CORRUPT", "索引对象 ID 无效"))?;
         let record = require_record(db, id)?;
@@ -784,7 +819,7 @@ fn search_records(db: &Connection, query: SearchQuery) -> Result<SearchResult> {
             })?;
             search_excerpt(body, query.query.trim(), &text)
         } else {
-            None
+            attachment_name
         };
         items.push(SearchHit {
             record,
