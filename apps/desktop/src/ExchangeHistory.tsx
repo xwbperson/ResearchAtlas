@@ -19,6 +19,7 @@ interface ImportReceipt {
 }
 
 interface ImportDetails {
+  receipt: ImportReceipt;
   items: ImportOutcome[];
   total: number;
   matched_total?: number;
@@ -45,6 +46,10 @@ function loadPage(token: string, mode: Mode, before: string | null = null): Prom
     : listExportHistory(token, before);
 }
 
+function loadImportDetails(token: string, operationId: string, offset=0, rootsOnly=false) {
+  return request<ImportDetails>(token,"history import-detail",{operation_id:operationId,offset,roots_only:rootsOnly});
+}
+
 interface HistoryProps {
   token:string; onClose:()=>void; onChanged:()=>void;
   onOpenItem:(item:Item, revealArchived?:boolean)=>Promise<boolean>;
@@ -62,7 +67,14 @@ export function ExchangeHistory({token,onClose,onChanged,onOpenItem}:HistoryProp
   </Modal>;
 }
 
-function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mode:Mode}) {
+export function ImportBatchHistory({operationId, onOpenItem, ...props}:HistoryProps&{operationId:string}) {
+  return <Modal title="调研回写批次" wide onClose={props.onClose}>
+    <ReceiptPage key={operationId} mode="imports" operationId={operationId} onOpenItem={onOpenItem} {...props}/>
+    <div className="modal-actions"><Button onClick={props.onClose}>关闭</Button></div>
+  </Modal>;
+}
+
+function ReceiptPage({token,mode,onChanged,onClose,onOpenItem,operationId}:HistoryProps&{mode:Mode;operationId?:string}) {
   const [page,setPage]=useState<List<Receipt>|null>(null);
   const [selected,setSelected]=useState<ImportReceipt|null>(null);
   const [details,setDetails]=useState<ImportDetails|null>(null);
@@ -73,10 +85,16 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
 
   useEffect(()=>{
     let active=true;
-    void loadPage(token,mode).then(result=>{if(active)setPage(result);})
-      .catch(error=>{if(active)setFailure(errorText(error));});
+    if (operationId) {
+      void loadImportDetails(token,operationId).then(result=>{
+        if(active){setSelected(result.receipt);setDetails(result);}
+      }).catch(error=>{if(active)setFailure(errorText(error));});
+    } else {
+      void loadPage(token,mode).then(result=>{if(active)setPage(result);})
+        .catch(error=>{if(active)setFailure(errorText(error));});
+    }
     return ()=>{active=false;};
-  },[token,mode,attempt]);
+  },[token,mode,operationId,attempt]);
 
   async function more() {
     if (!page?.next_cursor) return;
@@ -92,7 +110,8 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
     setSelected(row); setBusy(true); setFailure("");
     if (row.operation_id!==selected?.operation_id) setDetails(null);
     try {
-      const result=await request<ImportDetails>(token,"history import-detail",{operation_id:row.operation_id,offset,roots_only:rootsOnly});
+      const result=await loadImportDetails(token,row.operation_id,offset,rootsOnly);
+      setSelected(result.receipt);
       setDetails(result);
     } catch(error) { setFailure(errorText(error)); }
     finally { setBusy(false); }
@@ -111,7 +130,7 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
   const parent=selected?.target_parent_id?details?.targets[selected.target_parent_id]:null;
 
   return <>
-    {!page && !failure && <p role="status">正在读取交换历史</p>}
+    {!(operationId ? selected : page) && !failure && <p role="status">{operationId?"正在读取批次详情":"正在读取交换历史"}</p>}
     {page?.items.length===0 && <Empty icon={History} title={mode==="imports"?"暂无导入批次":"暂无本机桌面导出记录"}/>}
     <div className="task-list">
       {page?.items.map(row=>"operation_id" in row
@@ -178,6 +197,7 @@ function ReceiptPage({token,mode,onChanged,onClose,onOpenItem}:HistoryProps&{mod
     {undo&&selected&&<ImportUndo token={token} batchId={selected.operation_id} onClose={()=>setUndo(false)}
       onDone={()=>{setUndo(false);setDetails(null);onChanged();void detail(selected,details?.offset??0,details?.roots_only);}}/>}
     {failure&&<p role="alert" className="form-error">{failure}</p>}
-    {!page && failure && <Button onClick={()=>{setFailure("");setAttempt(value=>value+1);}}>重试读取</Button>}
+    {!(operationId ? selected : page) && failure && <Button onClick={()=>{setFailure("");setAttempt(value=>value+1);}}>重试读取</Button>}
+    {failure && selected && !details && <Button onClick={()=>void detail(selected)} disabled={busy}>重试读取批次</Button>}
   </>;
 }

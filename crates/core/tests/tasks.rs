@@ -998,6 +998,11 @@ fn authorizes_topic_returns_after_restart_and_rejects_a_different_destination() 
             .returns,
         vec![operation]
     );
+    let details = workspace.import_history_details(operation, 0).unwrap();
+    assert_eq!(details["receipt"]["task_id"], json!(task.payload.task_id));
+    assert_eq!(details["receipt"]["operation_id"], json!(operation));
+    assert_eq!(details["receipt"]["intent"], "task-return");
+    assert_eq!(details["items"], first_result["data"]["report"]["records"]);
 
     let workspace_b = Workspace::create(temporary.path().join("独立工作区"), "调研副本").unwrap();
     direction(&workspace_b, allowed, "映射到另一区");

@@ -1685,6 +1685,7 @@ fn imports_the_supplied_direction_example_under_a_chosen_parent_and_replays_it()
     assert_eq!(receipt["items"][0]["source_name"], "最小方向包示例");
     assert_eq!(receipt["items"][0]["target_parent_id"], json!(parent));
     let details = reopened.import_history_details(operation, 0).unwrap();
+    assert_eq!(details["receipt"], receipt["items"][0]);
     assert_eq!(details["items"], result["data"]["report"]["records"]);
     assert_eq!(details["total"], 3);
     assert_eq!(details["changed"], true);

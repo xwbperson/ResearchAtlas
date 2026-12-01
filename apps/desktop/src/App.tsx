@@ -394,7 +394,7 @@ export function App() {
           onVisit={rememberVisit} onChanged={changed} onError={report} />}
         {(screen === "reference" || screen === "prompt") && <Catalogue key={screen} token={workspace.token} workspaceId={workspace.info.workspace_id}
           group={screen} selected={selected} sectionId={sectionId} sectionVisit={sectionVisit} epoch={epoch} guard={guard} tree={tree} includeArchived={includeArchived}
-          onVisit={rememberVisit} onOpenItem={(item,archived)=>void openItem(item,archived)} onChanged={changed} onError={report}/>}
+          onVisit={rememberVisit} onOpenItem={openItem} onChanged={changed} onError={report}/>}
         {screen === "evaluation" && <Evaluations token={workspace.token} workspaceId={workspace.info.workspace_id}
           tree={tree} epoch={epoch} initialOwner={comparisonOwner} initialArchived={!!comparisonOwner&&includeArchived}
           onSelect={item => void openItem(item)} />}

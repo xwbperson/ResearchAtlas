@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowDownToLine, Clipboard, Eye, FileArchive, History, Sparkles } from "lucide-react";
 import { errorCode, errorText, exportTask, field, label, request, words, type Item, type List, type ResearchTask,
   type TaskPayload, type TaskPreview, type Template, type TreeEntry } from "./api";
-import { Button, Empty, Modal, Status } from "./components";
+import { Button, Empty, Modal, Pagination, Status } from "./components";
+import { ImportBatchHistory } from "./ExchangeHistory";
 import { ImportDialog } from "./ImportDialog";
+import { locateImportResult } from "./ImportResults";
 import { promptDefaults, promptVariables, type PromptContextChoices } from "./PromptTools";
 import { treePathLabels } from "./treePaths";
 
@@ -463,13 +465,16 @@ interface TaskHistoryRow {
 }
 
 export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
-  token: string; tree: TreeEntry[]; onClose: () => void; onChanged: () => void; onOpenTarget:(item:Item)=>void;
+  token: string; tree: TreeEntry[]; onClose: () => void; onChanged: () => void;
+  onOpenTarget:(item:Item,revealArchived?:boolean)=>Promise<boolean>;
 }) {
   const [page, setPage] = useState<List<TaskHistoryRow> | null>(null);
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [selected, setSelected] = useState<string | null>(null);
   const [target, setTarget] = useState<ResearchTask | null>(null);
   const [returning, setReturning] = useState<string | null>(null);
+  const [returnBatch, setReturnBatch] = useState<string | null>(null);
+  const [returnPage, setReturnPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [listFailure, setListFailure] = useState("");
@@ -478,6 +483,9 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
   const [statusFilter,setStatusFilter]=useState("");
   const [attempt,setAttempt]=useState(0);
   const cursor = cursors.at(-1);
+  const returnPageSize = 20;
+  const returnPages = Math.max(1,Math.ceil((target?.returns.length ?? 0)/returnPageSize));
+  const returnIndex = Math.min(returnPage,returnPages-1);
   useEffect(() => {
     let active = true;
     setPage(null); setListFailure("");
@@ -498,12 +506,15 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
   }, [token, selected, attempt]);
   async function openTarget(){
     if(!target||busy)return;
-    setFailure("");
+    setFailure("");setBusy(true);
     try{
-      const item=await request<Item>(token,"record get",{id:target.payload.target.id});
-      if(item.deleted_at)throw new Error("原调研对象已移到回收站。");
-      onClose();onOpenTarget(item);
+      const {record,archived}=await locateImportResult(token,target.payload.target.id);
+      if(await onOpenTarget(record,archived))onClose();
     }catch(error){setFailure(errorText(error));}
+    finally{setBusy(false);}
+  }
+  function refreshHistory() {
+    onChanged();setAttempt(value => value + 1);
   }
   async function update(action: "close" | "cancel" | "export") {
     if (!target) return;
@@ -531,7 +542,7 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
       </div>
       <div className="task-list">
         {page?.items.map(item => <button key={item.task_id} className={"recent-row" + (selected === item.task_id ? " selected" : "")}
-          type="button" disabled={busy} onClick={() => {setSelected(item.task_id); setNote("");}}>
+          type="button" disabled={busy} onClick={() => {setSelected(item.task_id);setReturnPage(0);setNote("");}}>
           <History size={16}/><span><strong>{item.target_title} · {item.task_type}</strong>
             <small>{new Date(item.created_at).toLocaleString()} · 已回写 {item.return_count} 批</small></span>
           <Status state={item.status === "open" ? "" : "pending"}>{item.status === "open" ? "开放" : item.status === "closed" ? "关闭" : "取消"}</Status>
@@ -556,7 +567,12 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
         </dl>
         <TaskScopeSummary payload={target.payload}/>
         {target.returns.length>0&&<details className="task-sections"><summary>成功回写批次 · {target.returns.length} 批</summary>
-          <ul>{target.returns.map(id=><li key={id}>{id}</li>)}</ul></details>}
+          <ul>{target.returns.slice(returnIndex*returnPageSize,(returnIndex+1)*returnPageSize).map(id=>
+            <li key={id} className="diagnostic-row"><code>{id}</code>
+              <Button icon={Eye} disabled={busy} onClick={()=>setReturnBatch(id)} aria-label={`查看回写批次 ${id}`}>查看结果</Button>
+            </li>)}</ul>
+          <Pagination page={returnIndex} pages={returnPages} label="回写批次分页" disabled={busy} onChange={setReturnPage}/>
+        </details>}
         <textarea className="prompt-preview" value={target.prompt} readOnly aria-label="历史任务提示词"/>
         <div className="page-actions">
           <Button onClick={()=>void openTarget()} disabled={busy}>定位原对象</Button>
@@ -576,8 +592,13 @@ export function TaskHistory({token, tree, onClose, onChanged,onOpenTarget}: {
       {note && <p className="quiet-note" role="status">{note}</p>}
       <div className="modal-actions"><Button onClick={onClose} disabled={busy}>关闭窗口</Button></div>
     </Modal>
+    {returnBatch && <ImportBatchHistory operationId={returnBatch} token={token} onClose={()=>setReturnBatch(null)}
+      onChanged={refreshHistory} onOpenItem={async (item,archived)=>{
+        if (!await onOpenTarget(item,archived)) return false;
+        onClose();return true;
+      }}/>}
     {returning && <ImportDialog token={token} tree={tree} expectedTaskId={returning} onClose={() => setReturning(null)}
-      onChanged={() => { onChanged(); setAttempt(value => value + 1); }}
-      onOpen={item=>{onClose();onOpenTarget(item);}}/>}
+      onChanged={refreshHistory}
+      onOpen={async (item,archived)=>{if(await onOpenTarget(item,archived))onClose();}}/>}
   </>;
 }

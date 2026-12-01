@@ -84,7 +84,7 @@ import inspect、import preview 和 import apply 支持单文件 JSON、ZIP 或�
 
 如需核对单条预览，给 `import preview` 传同一份导入选项、原 `plan` 和 `review`（包内记录键）。结果提供字段值、正文片段及散列和当前评估差异。它不会改变预览选区。遇到同 ID 和版本的模板冲突时，错误会列出本地等价版本。可通过 `template_map` 选择等价版本，或在 `copy_templates` 中指定要以独立身份保存的来源模板记录键。分类或方向包可用 `mount_at_root: true` 把选中根挂到工作区根目录。
 
-`history import-list` 列出已提交导入。可用 `--limit` 控制页长，并在 JSON 中将返回的 `next_cursor` 作为 `before_operation` 请求下一页。`history import-detail --operation-id <UUID>` 返回对应批次的处理结果及本地映射。用 JSON 参数 `roots_only: true` 可只返回本次导入范围内标记为根对象的包内记录。`total` 是批次总数，`matched_total` 是当前筛选总数。下一页用 `offset` 接收返回的 `next_offset`。较早的批次可按完整范围读取。确认撤销前先执行 `history preview-undo`。
+`history import-list` 列出已提交导入。可用 `--limit` 控制页长，并在 JSON 中将返回的 `next_cursor` 作为 `before_operation` 请求下一页。`history import-detail --operation-id <UUID>` 返回对应批次的回执 `receipt`、处理结果及本地映射。由调研任务提交的批次可通过回执中的 `task_id` 对照原任务。用 JSON 参数 `roots_only: true` 可只返回本次导入范围内标记为根对象的包内记录。`total` 是批次总数，`matched_total` 是当前筛选总数。下一页用 `offset` 接收返回的 `next_offset`。较早的批次可按完整范围读取。确认撤销前先执行 `history preview-undo`。
 
 `history list` 可通过 JSON 中的 `record_id` 读取一个对象的历史。各条记录的 `operation_source` 表示本次操作来源，包括 `manual`、`import`、`ai`、`external_edit`、`undo`、`repair`。早期未记录来源的操作返回 null。使用 `history body` 并在 JSON 中提供 `operation_id` 和 `record_id` 可取回该次变更前经散列校验的正文及操作来源。
 

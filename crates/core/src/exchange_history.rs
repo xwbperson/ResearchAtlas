@@ -3,7 +3,7 @@ use crate::queries::RecordLocation;
 use crate::records::record_by_id;
 use crate::workspace::now;
 use crate::{Result, Workspace};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -15,6 +15,28 @@ use uuid::Uuid;
 const IMPORTS: &str = "json_type(result_json, '$.data.report.records') = 'array'
                        AND json_type(result_json, '$.data.package_id') = 'text'";
 const IMPORT_DETAIL_PAGE: u32 = 50;
+const IMPORT_RECEIPT: &str = "op.operation_id, op.committed_at, json_extract(op.result_json, '$.workspace_revision'),
+    json_extract(op.result_json, '$.data.package_id'), json_extract(op.result_json, '$.data.package_title'),
+    json_extract(op.result_json, '$.data.source_name'), json_extract(op.result_json, '$.data.target_parent_id'),
+    json_extract(op.result_json, '$.data.mounted_at_root'), coalesce(json_extract(op.result_json, '$.data.report.intent'), 'exchange'),
+    (SELECT task_id FROM research_task_returns WHERE operation_id = op.operation_id),
+    coalesce(json_extract(op.result_json, '$.data.purged_history'), 0)";
+
+fn import_receipt(row: &Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "operation_id": row.get::<_, String>(0)?,
+        "committed_at": row.get::<_, String>(1)?,
+        "workspace_revision": row.get::<_, i64>(2)?,
+        "package_id": row.get::<_, String>(3)?,
+        "package_title": row.get::<_, Option<String>>(4)?,
+        "source_name": row.get::<_, Option<String>>(5)?,
+        "target_parent_id": row.get::<_, Option<String>>(6)?,
+        "mounted_at_root": row.get::<_, Option<bool>>(7)?,
+        "intent": row.get::<_, String>(8)?,
+        "task_id": row.get::<_, Option<String>>(9)?,
+        "purged_history": row.get::<_, bool>(10)?,
+    }))
+}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,15 +50,7 @@ impl Workspace {
         self.read(|db, _| {
             let limit = query.limit.unwrap_or(30).clamp(1, 100);
             let sql = format!(
-                "SELECT op.operation_id, op.committed_at, json_extract(op.result_json, '$.workspace_revision'),
-                        json_extract(op.result_json, '$.data.package_id'),
-                        json_extract(op.result_json, '$.data.package_title'),
-                        json_extract(op.result_json, '$.data.source_name'),
-                        json_extract(op.result_json, '$.data.target_parent_id'),
-                        json_extract(op.result_json, '$.data.mounted_at_root'),
-                        json_extract(op.result_json, '$.data.report.intent'),
-                        (SELECT task_id FROM research_task_returns WHERE operation_id = op.operation_id),
-                        coalesce(json_extract(op.result_json, '$.data.purged_history'), 0)
+                "SELECT {IMPORT_RECEIPT}
                  FROM committed_operations op WHERE {IMPORTS}
                    AND (?1 IS NULL OR (op.committed_at, op.operation_id) <
                        (SELECT committed_at, operation_id FROM committed_operations WHERE operation_id = ?1))
@@ -44,21 +58,7 @@ impl Workspace {
             );
             let mut statement = db.prepare(&sql)?;
             let items = statement
-                .query_map(params![query.before_operation.map(|id| id.to_string()), limit + 1], |row| {
-                    Ok(json!({
-                        "operation_id": row.get::<_, String>(0)?,
-                        "committed_at": row.get::<_, String>(1)?,
-                        "workspace_revision": row.get::<_, i64>(2)?,
-                        "package_id": row.get::<_, String>(3)?,
-                        "package_title": row.get::<_, Option<String>>(4)?,
-                        "source_name": row.get::<_, Option<String>>(5)?,
-                        "target_parent_id": row.get::<_, Option<String>>(6)?,
-                        "mounted_at_root": row.get::<_, Option<bool>>(7)?,
-                        "intent": row.get::<_, String>(8)?,
-                        "task_id": row.get::<_, Option<String>>(9)?,
-                        "purged_history": row.get::<_, bool>(10)?,
-                    }))
-                })?
+                .query_map(params![query.before_operation.map(|id| id.to_string()), limit + 1], import_receipt)?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             Ok(page(items, limit as usize, "operation_id"))
         })
@@ -77,17 +77,17 @@ impl Workspace {
         self.read(|db, _| {
             let key = operation.to_string();
             let sql = format!(
-                "SELECT json_array_length(result_json, '$.data.report.records'),
+                "SELECT {IMPORT_RECEIPT}, json_array_length(result_json, '$.data.report.records'),
                         json_extract(result_json, '$.changed'),
-                        coalesce(json_extract(result_json, '$.data.purged_history'), 0),
-                        json_extract(result_json, '$.data.target_parent_id'),
                         coalesce(json_extract(result_json, '$.data.report.root_count'), 0)
-                 FROM committed_operations WHERE operation_id=?1 AND {IMPORTS}"
+                 FROM committed_operations op WHERE op.operation_id=?1 AND {IMPORTS}"
             );
-            let (total, changed, purged, parent, root_count): (u32, bool, bool, Option<String>, u32) = db
-                .query_row(&sql, [&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+            let (receipt, total, changed, root_count): (Value, u32, bool, u32) = db
+                .query_row(&sql, [&key], |row| Ok((import_receipt(row)?, row.get(11)?, row.get(12)?, row.get(13)?)))
                 .optional()?
                 .ok_or_else(|| crate::Error::new("RECORD_NOT_FOUND", "找不到已提交的导入批次"))?;
+            let parent = receipt["target_parent_id"].as_str();
+            let purged = receipt["purged_history"] == true;
             let mut statement = db.prepare(
                 "SELECT outcome.value FROM committed_operations op,
                          json_each(op.result_json, '$.data.report.records') outcome
@@ -99,7 +99,7 @@ impl Workspace {
                 .map(|row| Ok(serde_json::from_str::<Value>(&row?)?))
                 .collect::<Result<Vec<_>>>()?;
             let mut targets = BTreeMap::new();
-            for id in items.iter().filter_map(|row| row["target"]["id"].as_str()).chain(parent.as_deref()) {
+            for id in items.iter().filter_map(|row| row["target"]["id"].as_str()).chain(parent) {
                 if targets.contains_key(id) { continue; }
                 let id = crate::diagnostics::parse_id(id)?;
                 if let Some(record) = record_by_id(db, id)? {
@@ -116,7 +116,7 @@ impl Workspace {
             let next = offset.saturating_add(items.len() as u32);
             let matched_total = if roots_only {root_count} else {total};
             Ok(json!({
-                "items":items,"total":total,"changed":changed,"purged_history":purged,
+                "receipt":receipt,"items":items,"total":total,"changed":changed,"purged_history":purged,
                 "root_count":root_count,"roots_only":roots_only,"matched_total":matched_total,
                 "targets":targets, "reverted":reverted,
                 "offset":offset, "page_size":IMPORT_DETAIL_PAGE,

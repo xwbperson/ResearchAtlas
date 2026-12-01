@@ -32,7 +32,7 @@ export function Catalogue({ token, workspaceId, group, selected, sectionId, sect
   token: string; workspaceId: string; group: "reference" | "prompt"; selected: string | null; sectionId: string | null;
   sectionVisit:number; epoch: number; guard: NavigationGuard; tree: TreeEntry[]; includeArchived:boolean;
   onError: (error: unknown) => void; onChanged: () => void; onVisit: (item:Item)=>void;
-  onOpenItem: (item:Item, revealArchived?:boolean)=>void;
+  onOpenItem: (item:Item, revealArchived?:boolean)=>Promise<boolean>;
 }) {
   const [records, setRecords] = useState<Item[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
