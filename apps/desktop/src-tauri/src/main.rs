@@ -13,7 +13,7 @@ use research_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
@@ -559,16 +559,34 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("科研图谱.svg");
         let bytes = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
-        write_new_export_file(&output, bytes).unwrap();
+        write_new_export_file(&output, |file| file.write_all(bytes)).unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
         assert_eq!(
-            write_new_export_file(&output, b"different")
+            write_new_export_file(&output, |file| file.write_all(b"different"))
                 .unwrap_err()
                 .code,
             "OUTPUT_EXISTS"
         );
         assert_eq!(fs::read(&output).unwrap(), bytes);
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn interrupted_rescue_export_leaves_no_file_and_can_retry_with_the_same_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("科研草稿.md");
+        let text = "# 内存中的草稿\r\n第一段\r\n第二段\r\n";
+        let error = write_new_export_file(&output, |file| {
+            file.write_all("# 内存中的草稿\r\n".as_bytes())?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "STORAGE_FULL");
+        assert!(!output.exists());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+
+        write_new_export_file(&output, |file| file.write_all(text.as_bytes())).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), text.as_bytes());
     }
 
     #[test]
@@ -2264,18 +2282,21 @@ async fn save_map_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Res
                 format!("请选择 .{extension} 文件名"),
             ));
         }
-        write_new_export_file(&path, &bytes)?;
+        write_new_export_file(&path, |file| file.write_all(&bytes))?;
         Ok(true)
     })
     .await
 }
 
-fn write_new_export_file(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_new_export_file(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| Error::new("INVALID_OUTPUT_PATH", "请选择导出目录"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(bytes)?;
+    write(temporary.as_file_mut())?;
     temporary.as_file().sync_all()?;
     temporary.persist_noclobber(path).map_err(|error| {
         if error.error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -2316,7 +2337,7 @@ async fn save_template_json(app: AppHandle, token: Uuid, id: Uuid, version: u32)
         }
         let mut bytes = serde_json::to_vec_pretty(&template)?;
         bytes.push(b'\n');
-        write_new_export_file(&path, &bytes)?;
+        write_new_export_file(&path, |file| file.write_all(&bytes))?;
         Ok(true)
     })
     .await
@@ -2325,32 +2346,11 @@ async fn save_template_json(app: AppHandle, token: Uuid, id: Uuid, version: u32)
 #[tauri::command]
 async fn save_rescue_markdown(app: AppHandle, body: String) -> Result<bool> {
     worker(move || {
-        let Some(file) = app
-            .dialog()
-            .file()
-            .set_title("另存草稿全文")
-            .set_file_name("科研草稿.md")
-            .add_filter("Markdown", &["md"])
-            .blocking_save_file()
+        let Some(path) = choose_output(&app, "另存草稿全文", "科研草稿.md", &["md"])?
         else {
             return Ok(false);
         };
-        let path = file
-            .into_path()
-            .map_err(|_| Error::new("INVALID_INPUT", "请选择本地文件"))?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    Error::new("OUTPUT_EXISTS", "目标文件已存在，请选择一个未使用的名称")
-                } else {
-                    error.into()
-                }
-            })?;
-        output.write_all(body.as_bytes())?;
-        output.sync_all()?;
+        write_new_export_file(&path, |file| file.write_all(body.as_bytes()))?;
         Ok(true)
     })
     .await

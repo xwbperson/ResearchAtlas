@@ -139,6 +139,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const [mode, setMode] = useState<EditorMode>(preferences.editorMode);
   const [note, setNote] = useState("");
   const [failure, setFailure] = useState("");
+  const [rescueFailure, setRescueFailure] = useState("");
   const [draftStored, setDraftStored] = useState(false);
   const [saved, setSaved] = useState(false);
   const [conflict, setConflict] = useState<BodyConflict | null>(null);
@@ -155,6 +156,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   const active = useRef(true);
   const latestText = useRef("");
   const rescuedText = useRef<string | null>(null);
+  const rescueAttempt = useRef(0);
   const savedPromise = useRef<Promise<boolean> | null>(null);
   const pendingSave = useRef<BodySaveRequest | null>(null);
   const knownDraft = useRef<Draft | null>(null);
@@ -190,7 +192,11 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
   useLayoutEffect(() => () => guard.setEditorStatus(statusId, null), [guard, statusId]);
 
   const setDraftText = useCallback((value: string) => {
-    if (value !== latestText.current) rescuedText.current = null;
+    if (value !== latestText.current) {
+      rescuedText.current = null;
+      rescueAttempt.current += 1;
+      setRescueFailure("");
+    }
     latestText.current = value;
     setText(value);
   }, []);
@@ -227,6 +233,8 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
 
   const load = useCallback(async () => {
     const run = ++generation.current;
+    rescueAttempt.current += 1;
+    setRescueFailure("");
     setFailure("");
     setNote("");
     const data = await request<Markdown>(token, group + " get", { id, check_unregistered:true });
@@ -446,14 +454,17 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
 
   async function rescue(copy: boolean) {
     const body = latestText.current;
+    const attempt = ++rescueAttempt.current;
+    setRescueFailure("");
+    const isCurrent = () => active.current && rescueAttempt.current === attempt;
     try {
       if (copy) await navigator.clipboard.writeText(body);
       else if (!await saveRescue(body)) return;
-      if (!active.current || latestText.current !== body) return;
+      if (!isCurrent()) return;
       rescuedText.current = body;
       setNote(copy ? "已复制全文" : "已另存草稿全文");
     } catch (error) {
-      setFailure(errorText(error));
+      if (isCurrent()) setRescueFailure(errorText(error));
     }
   }
 
@@ -620,7 +631,7 @@ export function Editor({ token, item, guard, onSaved, onDeleted }: {
       {canEdit && <Button icon={Search} disabled={discarding} aria-expanded={findOpen} onClick={openFindReplace}>查找替换</Button>}
     </div>}
     {failure && <div className="inline-alert" role="alert">
-      <div><strong>{failure}</strong>{note && <p>{note}</p>}</div>
+      <div><strong>{failure}</strong>{note && <p>{note}</p>}{rescueFailure && <p>{rescueFailure}</p>}</div>
       {dirty && <div className="inline-actions">
         <Button icon={Clipboard} disabled={discarding} onClick={() => void rescue(true)}>复制全文</Button>
         <Button icon={FileDown} disabled={discarding} onClick={() => void rescue(false)}>另存草稿</Button>
