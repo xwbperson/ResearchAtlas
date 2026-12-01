@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, FileArchive, FolderOpen, RotateCcw } from "lucide-react";
 import { beginExchangeJob, cancelExchangeJob, chooseImport, DEFAULT_PACKAGE_LIMITS, endExchangeJob, errorCode, errorText, importRequest, label, request, type ImportProgressEvent, type Item, type List, type ResearchTask, type SearchHit, type TreeEntry } from "./api";
@@ -121,6 +121,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const [adoptEvaluation, setAdoptEvaluation] = useState(false);
   const [ready, setReady] = useState<PreparedImport | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(() => readPendingImport(recoveryKey));
+  const [initialRecoveryOperation] = useState(() => unconfirmed?.operation);
+  const [checkingReceipt, setCheckingReceipt] = useState(Boolean(initialRecoveryOperation));
   const [summary, setSummary] = useState<ImportResult | null>(null);
   const [reviewing,setReviewing]=useState<string|null>(null);
   const [undo,setUndo]=useState(false);
@@ -345,18 +347,40 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     return selected ? {...selected, directory} : null;
   }
 
-  function showResult(result: ImportResult) {
+  const showResult = useCallback((result: ImportResult) => {
     clearPendingImport(recoveryKey, result.operation_id);
     retrySource.current = null;
     setSummary(result);
     setUnconfirmed(null);
     setReady(null);
+    setFailure("");
+    setNotice("");
     onChanged();
-  }
+  }, [onChanged, recoveryKey]);
 
-  function readResult(operation: string) {
+  const readResult = useCallback((operation: string) => {
     return request<ImportResult|null>(token, "import status", {operation_id:operation});
-  }
+  }, [token]);
+
+  const awaitingOperation = unconfirmed?.operation;
+  useEffect(() => {
+    if (!checkingReceipt || !initialRecoveryOperation || awaitingOperation !== initialRecoveryOperation) return;
+    let active = true;
+    async function recover(operation: string) {
+      try {
+        const result = await readResult(operation);
+        if (!active) return;
+        if (result) showResult(result);
+        else setNotice("暂未查到回执。可以继续查询，或用原数据包重试。");
+      } catch (error) {
+        if (active) setFailure(errorText(error));
+      } finally {
+        if (active) setCheckingReceipt(false);
+      }
+    }
+    void recover(initialRecoveryOperation);
+    return () => { active = false; };
+  }, [awaitingOperation, checkingReceipt, initialRecoveryOperation, readResult, showResult]);
 
   async function applyPending(pending: PendingImport, selection: Source, job: string, recovering: boolean) {
     let result: ImportResult;
@@ -389,15 +413,19 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
     showResult(result);
   }
 
-  async function resumeImport(retry: boolean) {
-    if (!unconfirmed || submitting.current || busy) return;
+  async function resumeImport(action: "check" | "retry" | "forget") {
+    if (!unconfirmed || submitting.current || busy || checkingReceipt) return;
     const pending = unconfirmed;
     submitting.current = true;
     setBusy("正在核对原批次");setFailure("");setNotice("");
     try {
       const committed = await readResult(pending.operation);
       if (committed) { showResult(committed); return; }
-      if (!retry) {
+      if (action === "check") {
+        setNotice("暂未查到回执。可以继续查询，或用原数据包重试。");
+        return;
+      }
+      if (action === "forget") {
         clearPendingImport(recoveryKey, pending.operation);
         retrySource.current = null;
         setUnconfirmed(null);setReady(null);setSource(null);setDetails(null);
@@ -684,7 +712,10 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const allowedParent = !topicTarget && parentRole !== null && !returning;
   const optionsLocked = !!busy;
   return <Modal title={promptsOnly ? "导入提示词模板" : topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
-    {unconfirmed ? <p className="quiet-note">待核对导入批次 {unconfirmed.operation} · {unconfirmed.name}。有回执时直接显示结果；需要重试时请使用原数据包。</p> : <>
+    {unconfirmed ? <>
+      <p className="quiet-note">待核对导入批次 {unconfirmed.operation} · {unconfirmed.name}。</p>
+      {checkingReceipt && <p role="status">正在查询原批次回执</p>}
+    </> : <>
     {promptsOnly ? <p className="quiet-note">支持提示词库导出的模板包。遇到相同模板 ID 时保留本地版本。</p>
       : topicTarget ? <p className="quiet-note path-hint">目标方向 · {paths.get(topicTarget.id) ?? label(topicTarget)}</p>
       : unclassifiedContext && !details ? <p className="quiet-note">默认位置 · 未分类</p>
@@ -949,8 +980,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
       </Button>}
       <Button onClick={onClose} disabled={!!busy}>{summary ? "完成" : "关闭"}</Button>
       {unconfirmed && <>
-        <Button onClick={()=>void resumeImport(false)} disabled={!!busy}>结束跟踪</Button>
-        <Button icon={Check} variant="primary" onClick={()=>void resumeImport(true)} disabled={!!busy}>核对并重试</Button>
+        <Button onClick={()=>void resumeImport("forget")} disabled={!!busy||checkingReceipt}>结束跟踪</Button>
+        <Button onClick={()=>void resumeImport("check")} disabled={!!busy||checkingReceipt}>查询回执</Button>
+        <Button icon={Check} variant="primary" onClick={()=>void resumeImport("retry")} disabled={!!busy||checkingReceipt}>核对并重试</Button>
       </>}
       {summary?.changed&&!undone&&<Button icon={RotateCcw} onClick={()=>setUndo(true)} disabled={!!busy}>撤销导入</Button>}
       {details && !summary && !unconfirmed && !returning && !topicTarget && <Button onClick={() => void runImport(false)}
