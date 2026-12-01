@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ArchiveRestore, ClipboardCheck, Copy, Download, HardDrive, RefreshCw, ScanLine } from "lucide-react";
-import { applyRepair, backupWorkspace, beginExchangeJob, cancelExchangeJob, chooseRepair, DEFAULT_PACKAGE_LIMITS, endExchangeJob, errorCode, errorText, exportResearch, previewExport, rebuildSearchIndex, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type ExportProgressEvent, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
+import { applyRepair, backupWorkspace, beginExchangeJob, cancelExchangeJob, chooseRepair, DEFAULT_PACKAGE_LIMITS, displayPath, endExchangeJob, errorCode, errorText, exportResearch, previewExport, rebuildSearchIndex, request, type ActiveWorkspace, type DoctorReport, type ExportFormat, type ExportProgressEvent, type PackageLimits, type RepairPlan, type TreeEntry } from "./api";
 import { Button, Modal, Pagination, Status } from "./components";
 import { WorkspacePresets } from "./WorkspacePresets";
 import { UpdateTargets } from "./UpdateTargets";
@@ -493,9 +493,11 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
   async function repairSchema() {
     setBusy("正在保全数据库并补齐设置表"); setFailure(""); setNotice("");
     try {
-      const result = await request<{repaired:boolean;database_backup:string|null;database_backup_sha256:string|null}>(token, "workspace repair-schema", {confirmed:true});
+      const result = await request<
+        {repaired:true;database_backup:string;database_backup_sha256:string} | {repaired:false}
+      >(token, "workspace repair-schema", {confirmed:true});
       setConfirmSchemaRepair(false);
-      setNotice(result.repaired ? `已补齐数据库设置表。已校验的修复前副本保存在 ${result.database_backup}（SHA-256 ${result.database_backup_sha256}）。` : "数据库表结构完整");
+      setNotice(result.repaired ? `已补齐数据库设置表。已校验的修复前副本保存在 ${displayPath(result.database_backup)}（SHA-256 ${result.database_backup_sha256}）。` : "数据库表结构完整");
       onChanged();
       setReport(await request<DoctorReport>(token, "workspace doctor"));
     } catch (error) { setFailure(errorText(error)); }
@@ -540,7 +542,7 @@ export function WorkspaceMaintenance({workspace, onRestore, onClone, onChanged}:
     </p>}
     {busy === backupLabel ? <BackupProgress operation={backupProgress} fallback={backupLabel}/>
       : busy && <p className="quiet-note" role="status">{busy}</p>}
-    {notice && <p className="quiet-note" role="status">{notice}</p>}
+    {notice && <p className="quiet-note path-hint" role="status">{notice}</p>}
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {report && <div className="diagnostic-results">
       <Status state={report.healthy ? "" : "warning"}>{report.healthy ? "完整性检查通过" : report.issues.length + " 项需要处理"}</Status>
