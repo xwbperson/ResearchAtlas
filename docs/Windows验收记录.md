@@ -19,6 +19,8 @@ cargo test --offline --locked --workspace
 
 最终安装验收可加上 `-CataloguePackage '<用户提供的 ZIP 路径>'`。脚本将用本次安装的 CLI 在独立工作区验证实际目录包，报告中的 `CatalogueImport` 包含其源文件 SHA-256、全量与选区导入结果。`InstalledCliSha256` 记录执行验收的 CLI 散列。未传入 ZIP 时，`CatalogueImport` 为 `null`。
 
+同一脚本在另一个独立工作区核对 A68–A69 的核心导入流程。报告中的 `TopicImport` 记录单 JSON 与三个 ZIP 的 SHA-256、首批号、共享文献 ID、引用数和最终 PDF 字节散列。脚本检查内嵌正文、同 DOI 文献复用、同字节 PDF 改名复用、不同字节版本冲突与保留两版。桌面导入入口、冲突弹窗和 PDF 阅读仍需在同一构建上操作核对。
+
 当前脚本新增 `SchemaRepair` 和 `BackupRestore` 两项报告，皆待统一执行。`SchemaRepair` 用系统 SQLite 在临时验收工作区移除设置表，再用安装版 CLI 检查诊断、修复前 SQLite 副本和修复后再次导入。传入 `-CataloguePackage` 时，修复后的工作区直接预览并导入这份目录 ZIP。已保存过科研约束的缺表工作区应拒绝补建。运行此故障注入需使用支持 STRICT 表的 Windows 系统 SQLite（3.37 或更新版本）。 [系统 SQLite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/custom-versions) · [SQLite STRICT 表](https://sqlite.org/stricttables.html)
 
 `BackupRestore` 用安装版 CLI 将同一备份恢复为原工作区及独立副本，核对 ID、正文、修订历史、附件散列与任务授权。图形界面的缺表提示和恢复选项仍按手动清单复测。

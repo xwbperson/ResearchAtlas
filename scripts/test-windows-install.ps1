@@ -238,6 +238,103 @@ function Test-InstalledBackupRestore([string]$Direction, [string]$Section, [stri
     }
 }
 
+function New-TopicAcceptanceZip([System.Collections.IDictionary]$Payload, [string]$Topic, [string]$PdfName, [string]$PdfContent) {
+    $id = [guid]::NewGuid().ToString()
+    $layout = Join-Path $root $id
+    $archive = Join-Path $root "$id.zip"
+    $assets = Join-Path $layout 'assets'
+    $null = New-Item -ItemType Directory -Path $assets -Force
+    $pdf = Join-Path $assets $PdfName
+    [IO.File]::WriteAllText($pdf, $PdfContent)
+    $sha = (Get-FileHash -LiteralPath $pdf -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Payload.manifest.package_id = $id
+    $Payload.records[0].fields.title = $Topic
+    $Payload.records += @(
+        @{record_key='pdf';kind='attachment';op='create';fields=@{
+            display_name=$PdfName;asset_file="assets/$PdfName";sha256=$sha;size_bytes=(Get-Item -LiteralPath $pdf).Length
+        }},
+        @{record_key='paper_pdf';kind='relation';op='create';fields=@{
+            relation_type='attachment_link';from=@{local='paper'};from_type='reference'
+            to=@{local='pdf'};to_type='attachment'
+        }}
+    )
+    ConvertTo-Json -InputObject $Payload -Depth 20 | Set-Content -LiteralPath (Join-Path $layout 'package.json') -Encoding utf8NoBOM
+    [IO.Compression.ZipFile]::CreateFromDirectory($layout, $archive)
+    return [pscustomobject]@{Path=$archive; AttachmentSha256=$sha}
+}
+
+function Test-InstalledTopicImport {
+    $topicWorkspace = Join-Path $root '定向选题验收'
+    $example = Join-Path $project 'docs\v0.1.4\examples\最小选题导入.json'
+    $null = Invoke-ResearchCli @('workspace','create','--name','定向选题验收') -WorkspacePath $topicWorkspace
+    $direction = (Invoke-ResearchCli @('category','create') @{
+        fields=@{title='共享文献验收方向';role='direction'}
+    } -WorkspacePath $topicWorkspace).data.data.results[0].id
+
+    $options = @{path=$example;target_parent_id=$direction;topics_only=$true}
+    $options.plan = (Invoke-ResearchCli @('import','preview') $options -WorkspacePath $topicWorkspace).data.plan
+    $first = (Invoke-ResearchCli @('import','apply') $options -WorkspacePath $topicWorkspace).data
+    $reference = ($first.data.report.records | Where-Object record_key -ceq 'paper').target.id
+    $sectionId = ($first.data.report.records | Where-Object record_key -ceq 'overview').target.id
+    $body = (Invoke-ResearchCli @('section','get','--id',$sectionId) -WorkspacePath $topicWorkspace).data
+    if (!$reference -or $body.body -notlike '*竞争窗口*') { throw '单文件 JSON 未恢复文献和内嵌正文。' }
+
+    $firstPdf = "%PDF-1.4`n% ResearchAtlas fixture A`n%%EOF`n"
+    $secondPdf = "%PDF-1.4`n% ResearchAtlas fixture B`n%%EOF`n"
+    $zip = New-TopicAcceptanceZip (Get-Content -LiteralPath $example -Raw | ConvertFrom-Json -AsHashtable) '带文献附件的选题' 'paper.pdf' $firstPdf
+    $same = New-TopicAcceptanceZip (Get-Content -LiteralPath $example -Raw | ConvertFrom-Json -AsHashtable) '同一个 PDF 的选题' 'renamed.pdf' $firstPdf
+    $different = New-TopicAcceptanceZip (Get-Content -LiteralPath $example -Raw | ConvertFrom-Json -AsHashtable) '带另一版本 PDF 的选题' 'version-b.pdf' $secondPdf
+    foreach ($source in @($zip, $same)) {
+        $options = @{path=$source.Path;target_parent_id=$direction;topics_only=$true}
+        $options.plan = (Invoke-ResearchCli @('import','preview') $options -WorkspacePath $topicWorkspace).data.plan
+        $applied = (Invoke-ResearchCli @('import','apply') $options -WorkspacePath $topicWorkspace).data
+        $paper = $applied.data.report.records | Where-Object record_key -ceq 'paper'
+        if ($paper.action -ne 'reuse' -or $paper.target.id -ne $reference) { throw '同 DOI 选题 ZIP 没有复用原文献。' }
+    }
+    $materials = @{owner_id=$reference;to_types=@('attachment');direct_only=$true}
+    $sharedPdf = (Invoke-ResearchCli @('relation','materials') $materials -WorkspacePath $topicWorkspace).data.items
+    if (@($sharedPdf).Count -ne 1 -or $sharedPdf[0].availability -ne 'available' -or
+        $sharedPdf[0].to.fields.sha256 -cne $zip.AttachmentSha256) {
+        throw '同字节改名的 PDF 未复用为同一条可用附件关联。'
+    }
+
+    $options = @{path=$different.Path;target_parent_id=$direction;topics_only=$true}
+    $beforeConflict = Invoke-ResearchCli @('workspace','info') -WorkspacePath $topicWorkspace
+    $conflict = (Invoke-ResearchCli @('import','preview') $options 'REFERENCE_REVIEW_REQUIRED' -WorkspacePath $topicWorkspace).error.details.conflicts |
+        Where-Object record_key -ceq 'paper'
+    if (!($conflict.candidates | Where-Object { $_.id -eq $reference -and $_.pdf_differs })) {
+        throw '不同字节的 PDF 未返回原文献和版本冲突。'
+    }
+    $afterConflict = Invoke-ResearchCli @('workspace','info') -WorkspacePath $topicWorkspace
+    if ($afterConflict.workspace_revision -ne $beforeConflict.workspace_revision) { throw '冲突预览修改了工作区。' }
+    $options.reference_choices = @{paper=@{action='reuse';id=$reference;keep_incoming_pdfs=$true}}
+    $options.plan = (Invoke-ResearchCli @('import','preview') $options -WorkspacePath $topicWorkspace).data.plan
+    $null = Invoke-ResearchCli @('import','apply') $options -WorkspacePath $topicWorkspace
+    $versions = (Invoke-ResearchCli @('relation','materials') $materials -WorkspacePath $topicWorkspace).data.items
+    $hashes = foreach ($version in $versions) {
+        $path = (Invoke-ResearchCli @('attachment','location','--id',$version.to.id) -WorkspacePath $topicWorkspace).data.path
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $citations = (Invoke-ResearchCli @('relation','materials') @{
+        owner_id=$direction;to_types=@('reference')
+    } -WorkspacePath $topicWorkspace).data.items
+    $info = (Invoke-ResearchCli @('workspace','info') -WorkspacePath $topicWorkspace).data
+    if ($info.reference_count -ne 1 -or $info.topic_count -ne 4 -or
+        @($hashes).Count -ne 2 -or $zip.AttachmentSha256 -cnotin $hashes -or $different.AttachmentSha256 -cnotin $hashes -or
+        @($citations).Count -ne 4 -or (@($citations.owner.id | Sort-Object -Unique)).Count -ne 4 -or
+        ($citations | Where-Object { $_.to.id -ne $reference })) {
+        throw '保留两版 PDF 或方向汇总中的四处独立引用不正确。'
+    }
+    return [pscustomobject]@{
+        ReferenceId=$reference
+        FirstImportOperationId=$first.operation_id
+        CitationCount=@($citations).Count
+        AssetSha256=@($hashes | Sort-Object)
+        JsonSha256=(Get-FileHash -LiteralPath $example -Algorithm SHA256).Hash
+        ZipSha256=@(@($zip,$same,$different) | ForEach-Object { (Get-FileHash -LiteralPath $_.Path -Algorithm SHA256).Hash })
+    }
+}
+
 $previousEncoding = $OutputEncoding
 $previousConsoleEncoding = [Console]::OutputEncoding
 $previousWebView = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
@@ -647,6 +744,7 @@ try {
 
     $schemaRepairResult = Test-InstalledSchemaRepair
     $backupRestoreResult = Test-InstalledBackupRestore $otherDirection $questions.id $storedId
+    $topicImportResult = Test-InstalledTopicImport
     if ($CataloguePackage) {
         $catalogueJson = & (Join-Path $PSScriptRoot 'test-catalogue-zip.ps1') -Package $CataloguePackage `
             -Cli $cli -ExpectedRoots 7 -ExpectedBranches 374 -ExpectedDirections 2327
@@ -723,6 +821,7 @@ if ($reopened.workspace_id -ne $created.workspace_id) { throw '卸载后无法�
     InstalledCliSha256 = $installedCliSha256
     SchemaRepair = $schemaRepairResult
     BackupRestore = $backupRestoreResult
+    TopicImport = $topicImportResult
     CatalogueImport = $catalogueResult
     Workspace = $workspace
     WorkspaceId = $created.workspace_id
