@@ -21,6 +21,8 @@ cargo test --offline --locked --workspace
 
 同一脚本在另一个独立工作区核对 A68–A69 的核心导入流程。报告中的 `TopicImport` 记录单 JSON 与三个 ZIP 的 SHA-256、首批号、共享文献 ID、引用数和最终 PDF 字节散列。脚本检查内嵌正文、同 DOI 文献复用、同字节 PDF 改名复用、不同字节版本冲突与保留两版。桌面导入入口、冲突弹窗和 PDF 阅读仍需在同一构建上操作核对。
 
+报告中的 `HistoricalBodyRestore` 记录 A70 的历史与恢复操作号、恢复后的修订及原始字节的 SHA-256。脚本用安装版 CLI 检查两次正文变化都拒绝旧确认、恢复时保留最新标题、UTF-8 BOM 与 CRLF 原样恢复，以及正文相同时重复恢复不增加修订。桌面仍需核对冲突时显示的当前正文与确认交互。
+
 当前脚本新增 `SchemaRepair` 和 `BackupRestore` 两项报告，皆待统一执行。`SchemaRepair` 用系统 SQLite 在临时验收工作区移除设置表，再用安装版 CLI 检查诊断、修复前 SQLite 副本和修复后再次导入。传入 `-CataloguePackage` 时，修复后的工作区直接预览并导入这份目录 ZIP。已保存过科研约束的缺表工作区应拒绝补建。运行此故障注入需使用支持 STRICT 表的 Windows 系统 SQLite（3.37 或更新版本）。 [系统 SQLite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/custom-versions) · [SQLite STRICT 表](https://sqlite.org/stricttables.html)
 
 `BackupRestore` 用安装版 CLI 将同一备份恢复为原工作区及独立副本，核对 ID、正文、修订历史、附件散列与任务授权。图形界面的缺表提示和恢复选项仍按手动清单复测。
@@ -113,7 +115,7 @@ cargo test --release --locked -p research-core --test scale -- --ignored --nocap
 | A67 | 待验证 | `interchange.rs` 有 2701 条反序、多层目录 ZIP 的合成用例。`data_consistency.rs` 验证旧工作区补齐目录模板和按需落盘。另用下文脚本对真实目录 ZIP 复测。 |
 | A68 | 待验证 | `topic_import.rs` 覆盖定向 JSON/ZIP、工作区文献复用、包内依赖、部分选题选择及「未分类」挂载。桌面需复核右键默认位置、方向汇总和文献跳转。 |
 | A69 | 待验证 | `topic_import.rs` 覆盖无 DOI 的匹配、同散列、不同版本、书目冲突和拒绝缺失元数据。桌面需核对四类处理选项及完整 SHA-256 的显示。 |
-| A70 | 待验证 | `organization.rs` 新增单份历史正文恢复用例，核对两次正文变化时拒绝旧散列、纯元数据变化后保留最新字段、正文已一致时修订不变。仍需执行该用例，并在桌面历史窗口与外部编辑或 CLI 并行复测，核对最新正文的显示和确认流程。 |
+| A70 | 待验证 | 核心用例和安装验收脚本均覆盖旧基线拒绝、原字节恢复、最新字段保留及重复恢复不增加修订。统一验收时执行脚本，并在桌面历史窗口与外部编辑或 CLI 并行复测，核对最新正文的显示和确认流程。 |
 
 ### 实际目录 ZIP 复测
 

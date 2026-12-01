@@ -335,6 +335,77 @@ function Test-InstalledTopicImport {
     }
 }
 
+function Test-InstalledHistoricalBodyRestore {
+    $recordId = (Invoke-ResearchCli @('resource','add') @{
+        fields=@{title='历史正文验收资料';type='dataset'}
+        body='初始正文'
+    }).data.data.results[0].id
+    $record = (Invoke-ResearchCli @('resource','get','--id',$recordId)).data.record
+    $path = Join-Path $workspace $record.body_path
+    $historical = "历史正文`r`n保留原始换行`r`n"
+    [IO.File]::WriteAllText($path, $historical, [Text.UTF8Encoding]::new($true))
+    $historicalSha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $registered = (Invoke-ResearchCli @('resource','get','--id',$recordId)).data.record
+    if ($registered.body_hash -cne $historicalSha256) { throw '历史正文的 BOM 与 CRLF 未按磁盘字节登记。' }
+
+    $edit = (Invoke-ResearchCli @('resource','set-content') @{
+        id=$recordId;expect_revision=$registered.revision;expect_body_hash=$registered.body_hash;body='打开历史窗口时的正文'
+    }).data
+    $first = $edit.data.results[0]
+    $restore = @{batch_id=$edit.operation_id;record_id=$recordId;expect_body_hash=$first.body_hash}
+    $history = (Invoke-ResearchCli @('history','body') @{operation_id=$edit.operation_id;record_id=$recordId}).data
+    if ($history.entry.before.body_hash -cne $historicalSha256 -or
+        $history.body -cne ([string][char]0xFEFF + $historical)) {
+        throw '此次历史修订未绑定原始正文。'
+    }
+
+    [IO.File]::WriteAllText($path, '外部编辑尚未登记')
+    $externalSha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    $null = Invoke-ResearchCli @('history','restore-body') $restore 'BODY_CONFLICT'
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $externalSha256) {
+        throw '拒绝历史恢复时外部正文被改动。'
+    }
+    $confirmed = (Invoke-ResearchCli @('resource','get','--id',$recordId)).data.record
+    $restore.expect_body_hash = $confirmed.body_hash
+    $latest = (Invoke-ResearchCli @('resource','set-content') @{
+        id=$recordId;expect_revision=$confirmed.revision;expect_body_hash=$confirmed.body_hash;body='确认后另一进程的新正文'
+    }).data.data.results[0]
+    $null = Invoke-ResearchCli @('history','restore-body') $restore 'BODY_CONFLICT'
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $latest.body_hash) {
+        throw '过期确认覆盖了后来提交的正文。'
+    }
+
+    $restore.expect_body_hash = $latest.body_hash
+    $title = '恢复前刚提交的新标题'
+    $null = Invoke-ResearchCli @('resource','update') @{
+        id=$recordId;expect_revision=$latest.revision;fields=@{title=$title}
+    }
+    $restored = (Invoke-ResearchCli @('history','restore-body') $restore).data
+    $restoredRecord = $restored.data.record
+    if (!$restored.changed -or $restoredRecord.fields.title -cne $title -or
+        $restoredRecord.body_hash -cne $historicalSha256 -or
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $historicalSha256) {
+        throw '历史正文恢复改变了最新标题或原始文件字节。'
+    }
+    $restore.expect_body_hash = $restoredRecord.body_hash
+    $again = (Invoke-ResearchCli @('history','restore-body') $restore).data
+    if ($again.changed -or $again.data.record.revision -ne $restoredRecord.revision -or
+        $again.workspace_revision -ne $restored.workspace_revision) {
+        throw '正文已经一致时，重复恢复不应增加修订。'
+    }
+
+    return [pscustomobject]@{
+        RecordId=$recordId
+        HistoryOperationId=$edit.operation_id
+        RestoreOperationId=$restored.operation_id
+        HistoricalSha256=$historicalSha256
+        RestoredRevision=$restoredRecord.revision
+        ConflictsRejected=2
+        MetadataPreserved=$true
+        RepeatCreatedRevision=$false
+    }
+}
+
 $previousEncoding = $OutputEncoding
 $previousConsoleEncoding = [Console]::OutputEncoding
 $previousWebView = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
@@ -745,6 +816,7 @@ try {
     $schemaRepairResult = Test-InstalledSchemaRepair
     $backupRestoreResult = Test-InstalledBackupRestore $otherDirection $questions.id $storedId
     $topicImportResult = Test-InstalledTopicImport
+    $historyRestoreResult = Test-InstalledHistoricalBodyRestore
     if ($CataloguePackage) {
         $catalogueJson = & (Join-Path $PSScriptRoot 'test-catalogue-zip.ps1') -Package $CataloguePackage `
             -Cli $cli -ExpectedRoots 7 -ExpectedBranches 374 -ExpectedDirections 2327
@@ -822,6 +894,7 @@ if ($reopened.workspace_id -ne $created.workspace_id) { throw '卸载后无法�
     SchemaRepair = $schemaRepairResult
     BackupRestore = $backupRestoreResult
     TopicImport = $topicImportResult
+    HistoricalBodyRestore = $historyRestoreResult
     CatalogueImport = $catalogueResult
     Workspace = $workspace
     WorkspaceId = $created.workspace_id
