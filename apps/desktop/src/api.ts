@@ -277,6 +277,9 @@ export function setAttachmentDropTarget(token: string, registration: string, own
   folderId: string | null, release = false) {
   return invoke<void>("set_attachment_drop_target", { token, registration, owner, folderId, release });
 }
+export function acceptAttachmentDrop(token: string, registration: string, ticket: string) {
+  return invoke<void>("accept_attachment_drop", {token, registration, ticket});
+}
 export function openResearchLink(url: string) {
   return invoke<void>("open_research_link", { url });
 }

@@ -762,7 +762,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const folderId = folder?.id ?? "";
   const resultStart=useRef<HTMLDivElement>(null);
   useEffect(()=>setResultPage(0),[token,owner.id,summary,attachmentQuery,materialType,attachmentOrder,folderId]);
-  useAttachmentDropTarget(token,owner.id,folderId||null,attachments&&!summary,onError);
+  const dropArea=useAttachmentDropTarget(token,owner.id,folderId||null,attachments&&!summary,onError);
   useEffect(()=>{
     setCurrentFolder("");setAttachmentQuery("");setCheckedLinks([]);setBatchSave(null);
   },[owner.id,token]);
@@ -915,7 +915,8 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     setSummary(next);setNotice("");setLoadError(null);setCheckedLinks([]);setActiveItem(null);
   }
   function openRow(row:LinkRow){setActiveItem(row);onVisit?.(row.to);}
-  return <section>
+  return <section ref={dropArea} data-drop-owner={attachments&&!summary?owner.id:undefined}
+    data-drop-folder={attachments&&!summary?folderId:undefined}>
     <div className="section-title"><h2>{attachments ? "附件" : "关联资料"}</h2>
       {supportsSummary&&<div className="segmented" role="group" aria-label={attachments?"附件范围":"科研资源范围"}>
         <button type="button" aria-pressed={!summary} onClick={()=>changeScope(false)}>直接关联</button>
@@ -933,6 +934,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
         <Button icon={Link2} onClick={() => void pick()}>关联已有{attachments ? "附件" : "资料"}</Button>
       </div>}
     </div>
+    {attachments&&!summary&&<p className="muted">可将文件或文件夹拖到附件区域。</p>}
     {notice && <p className="muted" role="status">{notice}</p>}
     {loadFailure&&<div className="attachment-controls"><p className="form-error" role="alert">{loadFailure}
       {rows?.length?` · 仅显示已读取的 ${rows.length.toLocaleString()} 条关联`:""}</p>

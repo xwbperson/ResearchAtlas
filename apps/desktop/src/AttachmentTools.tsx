@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { FileUp, FolderPlus, Save, Trash2 } from "lucide-react";
-import { chooseAttachmentVersion, errorCode, errorText, field, label, request, revealAttachment, saveAttachmentLinks, setAttachmentDropTarget, words, type BatchResult, type Item } from "./api";
+import { acceptAttachmentDrop, chooseAttachmentVersion, errorCode, errorText, field, label, request, revealAttachment, saveAttachmentLinks, setAttachmentDropTarget, words, type BatchResult, type Item } from "./api";
 import { Button, Modal } from "./components";
 import { ancestorIds } from "./TreeOperations";
 
@@ -242,6 +243,7 @@ export function AttachmentUsageDialog({token,item,onClose,onDeleted}: {
 export function useAttachmentDropTarget(token:string, owner:string|null, folder:string|null,
   enabled:boolean, onError:(error:unknown)=>void) {
   const [registration]=useState(()=>crypto.randomUUID());
+  const area=useRef<HTMLElement>(null);
   useEffect(()=>{
     if(!enabled)return;
     return()=>{void setAttachmentDropTarget(token,registration,null,null,true).catch(()=>{});};
@@ -252,6 +254,24 @@ export function useAttachmentDropTarget(token:string, owner:string|null, folder:
     void setAttachmentDropTarget(token,registration,owner,folder).catch(error=>{if(active)onError(error);});
     return()=>{active=false;};
   },[enabled,folder,onError,owner,registration,token]);
+  useEffect(()=>{
+    if(!enabled||!owner)return;
+    let active=true;
+    let stop:(()=>void)|undefined;
+    void listen<{
+      token:string; registration:string; ticket:string; owner:string; folder:string|null; x:number; y:number;
+    }>("researchatlas-attachment-drop", ({payload})=>{
+      const panel=area.current;
+      if(!active||!panel?.isConnected||payload.token!==token||payload.registration!==registration
+        ||payload.owner!==panel.dataset.dropOwner||(payload.folder??"")!==panel.dataset.dropFolder) return;
+      const hit=document.elementFromPoint(payload.x/window.devicePixelRatio,payload.y/window.devicePixelRatio);
+      if(!hit||!panel.contains(hit)||hit.closest("dialog")!==panel.closest("dialog"))return;
+      void acceptAttachmentDrop(token,registration,payload.ticket).catch(error=>{if(active)onError(error);});
+    }).then(unlisten=>{if(active)stop=unlisten;else unlisten();})
+      .catch(error=>{if(active)onError(error);});
+    return()=>{active=false;stop?.();};
+  },[enabled,onError,owner,registration,token]);
+  return area;
 }
 
 export function AttachmentRecordForm({token,item,onClose,onSaved}: {

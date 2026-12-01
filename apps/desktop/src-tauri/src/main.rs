@@ -35,7 +35,7 @@ struct Session {
     repairs: Mutex<BTreeMap<Uuid, RepairPlan>>,
     restore: Mutex<Option<RestoreGrant>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
-    drop_targets: Mutex<Vec<(Uuid, Option<AttachmentDropTarget>)>>,
+    attachment_drops: Mutex<AttachmentDrops>,
 }
 
 const RUNNING: u8 = 0;
@@ -122,11 +122,24 @@ impl Drop for ActiveExchangeCall {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct AttachmentDropTarget {
     token: Uuid,
     owner: Uuid,
     folder_id: Option<Uuid>,
+}
+
+#[derive(Default)]
+struct AttachmentDrops {
+    targets: Vec<(Uuid, Option<AttachmentDropTarget>)>,
+    pending: Option<PendingAttachmentDrop>,
+}
+
+struct PendingAttachmentDrop {
+    ticket: Uuid,
+    registration: Uuid,
+    target: AttachmentDropTarget,
+    paths: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -207,10 +220,7 @@ impl Session {
             .clear();
         self.repairs.lock().map_err(|_| session_error())?.clear();
         *self.restore.lock().map_err(|_| session_error())? = None;
-        self.drop_targets
-            .lock()
-            .map_err(|_| session_error())?
-            .clear();
+        *self.attachment_drops.lock().map_err(|_| session_error())? = AttachmentDrops::default();
         *self.watcher.lock().map_err(|_| session_error())? = watcher;
         *active = Some((token, workspace));
         Ok(())
@@ -317,27 +327,79 @@ impl Session {
         release: bool,
     ) -> Result<()> {
         self.with_selected(token, |_| {
-            let mut targets = self.drop_targets.lock().map_err(|_| session_error())?;
+            let mut drops = self.attachment_drops.lock().map_err(|_| session_error())?;
+            let previous = drops.targets.last().copied();
             if release {
-                targets.retain(|(id, _)| *id != registration);
+                drops.targets.retain(|(id, _)| *id != registration);
             } else {
                 let target = owner.map(|owner| AttachmentDropTarget {
                     token,
                     owner,
                     folder_id,
                 });
-                if let Some((_, current)) = targets.iter_mut().find(|(id, _)| *id == registration) {
+                if let Some((_, current)) =
+                    drops.targets.iter_mut().find(|(id, _)| *id == registration)
+                {
                     *current = target;
                 } else {
-                    targets.push((registration, target));
+                    drops.targets.push((registration, target));
                 }
+            }
+            if previous != drops.targets.last().copied() {
+                drops.pending = None;
             }
             Ok(())
         })
     }
 
+    #[cfg(test)]
     fn attachment_drop_target(&self) -> Option<AttachmentDropTarget> {
-        self.drop_targets.lock().ok()?.last()?.1
+        self.attachment_drops.lock().ok()?.targets.last()?.1
+    }
+
+    fn offer_attachment_drop(
+        &self,
+        paths: Vec<PathBuf>,
+    ) -> Option<(AttachmentDropTarget, Uuid, Uuid)> {
+        let mut drops = self.attachment_drops.lock().ok()?;
+        drops.pending = None;
+        if paths.is_empty() {
+            return None;
+        }
+        let &(registration, target) = drops.targets.last()?;
+        let target = target?;
+        let ticket = Uuid::new_v4();
+        drops.pending = Some(PendingAttachmentDrop {
+            ticket,
+            registration,
+            target,
+            paths,
+        });
+        Some((target, registration, ticket))
+    }
+
+    fn accept_attachment_drop(
+        &self,
+        token: Uuid,
+        registration: Uuid,
+        ticket: Uuid,
+    ) -> Result<Option<(Workspace, PendingAttachmentDrop)>> {
+        self.with_selected(token, |workspace| {
+            let mut drops = self.attachment_drops.lock().map_err(|_| session_error())?;
+            let matches = drops.pending.as_ref().is_some_and(|pending| {
+                pending.ticket == ticket
+                    && pending.registration == registration
+                    && pending.target.token == token
+            });
+            Ok(if matches {
+                drops
+                    .pending
+                    .take()
+                    .map(|pending| (workspace.clone(), pending))
+            } else {
+                None
+            })
+        })
     }
 }
 
@@ -543,10 +605,25 @@ mod tests {
         let attachment_panel = Uuid::new_v4();
         let resource_owner = Uuid::new_v4();
         let original_folder = Uuid::new_v4();
+        let dropped_paths = vec![temporary.path().join("拖入的文件")];
+        let (_, _, previous_drop) = session
+            .offer_attachment_drop(dropped_paths.clone())
+            .unwrap();
         session
             .set_drop_target(second_token, modal, None, None, false)
             .unwrap();
         assert!(session.attachment_drop_target().is_none());
+        assert!(
+            session
+                .accept_attachment_drop(second_token, page_target, previous_drop)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            session
+                .offer_attachment_drop(dropped_paths.clone())
+                .is_none()
+        );
         session
             .set_drop_target(
                 second_token,
@@ -579,6 +656,27 @@ mod tests {
         assert_eq!(
             session.attachment_drop_target().unwrap().folder_id,
             Some(original_folder)
+        );
+        let (_, registration, ticket) = session
+            .offer_attachment_drop(dropped_paths.clone())
+            .unwrap();
+        assert!(
+            session
+                .accept_attachment_drop(second_token, modal, ticket)
+                .unwrap()
+                .is_none()
+        );
+        let (_, pending) = session
+            .accept_attachment_drop(second_token, registration, ticket)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.target.folder_id, Some(original_folder));
+        assert_eq!(pending.paths, dropped_paths);
+        assert!(
+            session
+                .accept_attachment_drop(second_token, registration, ticket)
+                .unwrap()
+                .is_none()
         );
         let task_id = Uuid::parse_str(task["payload"]["task_id"].as_str().unwrap()).unwrap();
         assert_eq!(
@@ -1880,25 +1978,26 @@ fn set_attachment_drop_target(
     state.set_drop_target(token, registration, owner, folder_id, release)
 }
 
-fn add_dropped_files(app: &AppHandle, paths: Vec<PathBuf>) {
-    let state = app.state::<Session>();
-    let Some(AttachmentDropTarget {
-        token,
-        owner,
-        folder_id,
-    }) = state.attachment_drop_target()
+#[tauri::command]
+fn accept_attachment_drop(
+    app: AppHandle,
+    state: State<'_, Session>,
+    token: Uuid,
+    registration: Uuid,
+    ticket: Uuid,
+) -> Result<()> {
+    let Some((workspace, pending)) = state.accept_attachment_drop(token, registration, ticket)?
     else {
-        return;
+        return Ok(());
     };
-    let Ok(workspace) = state.selected(token) else {
-        return;
-    };
-    let app = app.clone();
+    let AttachmentDropTarget {
+        owner, folder_id, ..
+    } = pending.target;
     tauri::async_runtime::spawn_blocking(move || {
         let result = workspace.add_attachments(
             Uuid::new_v4(),
             research_core::AttachmentAdd {
-                paths,
+                paths: pending.paths,
                 owner_id: Some(owner),
                 expect_revision: None,
                 folder_id,
@@ -1912,6 +2011,7 @@ fn add_dropped_files(app: &AppHandle, paths: Vec<PathBuf>) {
         };
         let _ = app.emit("researchatlas-attachments", payload);
     });
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -2220,8 +2320,16 @@ fn main() {
         })
         .on_window_event(window_state::handle_event)
         .on_webview_event(|webview, event| {
-            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
-                add_dropped_files(webview.app_handle(), paths.clone());
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) =
+                event
+                && let Some((target, registration, ticket)) = webview
+                    .state::<Session>()
+                    .offer_attachment_drop(paths.clone())
+            {
+                let _ = webview.emit("researchatlas-attachment-drop", serde_json::json!({
+                    "token":target.token, "owner":target.owner, "folder":target.folder_id,
+                    "registration":registration, "ticket":ticket, "x":position.x, "y":position.y,
+                }));
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -2259,6 +2367,7 @@ fn main() {
             choose_repair_plan,
             apply_repair_plan,
             set_attachment_drop_target,
+            accept_attachment_drop,
             open_research_link,
             open_associated_attachment,
             reveal_attachment,
