@@ -34,11 +34,13 @@
 2. JSON 顶层只含 `manifest` 和 `records`。一个选题用 `package_type: "topic"`。批量调研多个选题时用 `"selection"`，`roots` 列出各选题的本地键。每次生成新的 `package_id`，`created_at` 使用实际打包时间和时区。
 3. 所有记录使用 `op: "create"` 和唯一的 `record_key`。根记录使用 `kind: "topic"`。可用 `title`、`summary`、`keywords`、`research_as_of` 和 `decision_status: "candidate"` 描述选题。由用户在应用中选择目标方向，因此把方向名称作为调研上下文，并省略选题的 `direction` 字段。分类、方向、工作区 ID 和任务 ID 均省略。
 4. 每个有正文的板块写一条 `kind: "section"`。在 `fields` 内填写 `owner`、`owner_type: "topic"`、`key`、`title` 和 `content_status: "draft"`。Markdown 写进同一记录的 `body` 字符串，和 `fields` 同级。没写的板块可省略。新选题会显示模板中尚未填写的板块。
-5. 要让文献进入工作区文献库，为实际引用的每篇文献建立 `reference`，用 `reference_link` 从选题或板块关联到文献。填写题名 `title` 和类型 `type`，可补作者 `authors`（字符串数组）、年份 `year`（整数）、刊物 `venue`、发布机构 `publisher`、`doi`、其他标识 `identifiers` 和原始链接 `url`。`identifiers` 使用标识类型到字符串的对象，例如 `{"arxiv":"实际 arXiv 编号", "isbn":"实际 ISBN"}`；没有可核实的编号就省略。DOI 优先写在 `doi` 字段，已有数据中的 `identifiers.doi` 或 `url` 里的无查询参数 DOI 解析链接也可识别。`url` 使用完整的 HTTP 或 HTTPS 链接。同一篇文献在包内共用一个文献记录键。可在关联的 `note` 中说明用途，正文注明可核实的页码、章节或结论出处。仅写在 Markdown 里的引文会随正文保存。
+5. 为实际引用的每篇文献建立一条 `reference`。填写题名 `title` 和类型 `type`，可补作者 `authors`（字符串数组）、年份 `year`（整数）、刊物 `venue`、发布机构 `publisher`、`doi`、其他标识 `identifiers` 和原始链接 `url`。`identifiers` 使用标识类型到字符串的对象，例如 `{"arxiv":"实际 arXiv 编号","isbn":"实际 ISBN"}`。没有可核实的编号就省略。DOI 优先填入 `doi`，已有数据中的 `identifiers.doi` 或 `url` 里的无查询参数 DOI 解析链接也可识别。`url` 使用完整的 HTTP 或 HTTPS 链接。
+6. 用 `reference_link` 把文献关联到引用它的选题或板块。正文中的可点击引文使用 `[引用文字](ref:local/paper)`，其中 `paper` 是该文献的 `record_key`。从板块正文引用时，在关联的 `from` 中也指向该板块，并填 `from_type: "section"`。同一篇文献只建一条书目，每处引用可分别填写说明。
+7. 对可定位的证据，每处新增一条 `reference_evidence`，用 `fields.relation` 指向对应的 `reference_link`。填写 `purpose`，按实际核验结果填写 `locator` 和 `note`。`locator` 中的页码、章节或图表编号用字符串，如 `{"page":"3","section":"实验方法"}`。同一关联中的不同证据分别登记。
 
 ### 单文件 JSON 示例
 
-示例文献为合成记录。交付时替换选题、正文、UUID 和时间，按可核实资料填写书目。类型可用 `article`（期刊论文）、`conference`（会议论文）、`preprint`（预印本）、`book`、`standard`、`thesis`、`report` 或 `other`。没有可核实文献时可省略示例中的文献和关联。
+示例文献和页码为合成数据。交付时替换选题、正文、UUID 和时间，按可核实资料填写书目。类型可用 `article`（期刊论文）、`conference`（会议论文）、`preprint`（预印本）、`book`、`standard`、`thesis`、`report` 或 `other`。没有可核实文献时，省略对应的书目、关联、证据和正文链接。
 
 ```json
 {
@@ -76,7 +78,7 @@
       "record_key": "validation",
       "kind": "section",
       "op": "create",
-      "body": "## 对照实验\n\n以固定轮询为基线。控制到达过程和链路速率，记录尾时延、吞吐量及排队长度。",
+      "body": "## 对照实验\n\n参考[固定轮询的对照方法](ref:local/paper)。控制到达过程和链路速率，记录尾时延、吞吐量及排队长度。",
       "fields": { "owner": { "local": "topic" }, "owner_type": "topic", "key": "validation", "title": "验证与评价设想", "content_status": "draft" }
     },
     {
@@ -91,11 +93,22 @@
       "op": "create",
       "fields": {
         "relation_type": "reference_link",
-        "from": { "local": "topic" },
-        "from_type": "topic",
+        "from": { "local": "validation" },
+        "from_type": "section",
         "to": { "local": "paper" },
         "to_type": "reference",
         "note": "用于说明如何登记对照方法的文献来源。"
+      }
+    },
+    {
+      "record_key": "paper_method",
+      "kind": "reference_evidence",
+      "op": "create",
+      "fields": {
+        "relation": { "local": "paper_link" },
+        "purpose": "对照基线",
+        "locator": { "page": "3", "section": "实验方法" },
+        "note": "记录固定轮询的配置和对照条件。"
       }
     }
   ]
@@ -133,7 +146,7 @@
 
 导入人在已有方向打开 **导入具体选题 → 选择 JSON 或 ZIP**，选定文件后点 **导入**。附件按 SHA-256 复用实际字节，文件改名也可以匹配。同一数据包内的文献具有相同标识或附件时，也会检查重复；书目信息或版本不一致时，可选择复用包内文献、保留哪些附件、另建条目或跳过。复用包内文献时保留候选条目的书目信息，各选题的文献关联保留。已关联的文献可在文献库、选题和方向的资料汇总中查看。
 
-复用本地或包内文献时，系统保留候选条目的书目信息，不自动合并来源的新字段。请尽量为同一篇文献使用一致且可核实的题名、类型、作者、年份、来源网址和摘要；确有不同版本或信息时如实填写，交由导入人选择。
+复用本地或包内文献时，系统保留候选条目的书目信息。请为同一篇文献使用一致且可核实的题名、类型、作者、年份、来源网址和摘要。确有不同版本或信息时如实填写，交由导入人选择。若准备跳过的书目仍被保留的正文链接引用，请先调整该处引用，再生成新包。
 
 若本地匹配的文献或同文件附件已归档，导入窗口会提示先取消归档，或者另建、跳过。取消归档是用户明确发起的独立操作，不会因取消后续导入而撤销。
 

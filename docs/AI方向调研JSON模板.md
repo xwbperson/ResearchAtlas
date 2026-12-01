@@ -87,7 +87,7 @@
     {"record_key":"section_foundations","kind":"section","op":"create","body":"## 基础知识\n\n[整理必需的协议、理论、算法和术语。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"foundations","title":"基础知识","sort_order":2,"content_status":"draft"}},
     {"record_key":"section_history","kind":"section","op":"create","body":"## 发展历程\n\n[按时间列代表工作与路线变化。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"history","title":"发展历程","sort_order":3,"content_status":"draft"}},
     {"record_key":"section_state_of_art","kind":"section","op":"create","body":"## 研究现状\n\n[总结常用方法、成熟程度及已解决的问题。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"state_of_art","title":"研究现状","sort_order":4,"content_status":"draft"}},
-    {"record_key":"section_frontier","kind":"section","op":"create","body":"## 前沿进展\n\n[写近年代表性成果、时间、原始出处与影响。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"frontier","title":"前沿进展","sort_order":5,"content_status":"draft"}},
+    {"record_key":"section_frontier","kind":"section","op":"create","body":"## 前沿进展\n\n结合[代表性成果](ref:local/paper_example)，说明方法的时间、适用范围及影响。\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"frontier","title":"前沿进展","sort_order":5,"content_status":"draft"}},
     {"record_key":"section_approaches","kind":"section","op":"create","body":"## 主流技术路线\n\n[比较各路线的原理、前提、适用场景和代价。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"approaches","title":"主流技术路线","sort_order":6,"content_status":"draft"}},
     {"record_key":"section_questions","kind":"section","op":"create","body":"## 核心研究问题\n\n[列出主要研究问题与关键挑战。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"questions","title":"核心研究问题","sort_order":7,"content_status":"draft"}},
     {"record_key":"section_gaps","kind":"section","op":"create","body":"## 现有研究缺口\n\n[逐条写缺口、依据和待核验事项。]\n","fields":{"owner":{"local":"direction"},"owner_type":"category","key":"gaps","title":"现有研究缺口","sort_order":8,"content_status":"draft"}},
@@ -138,7 +138,7 @@
 | 把材料挂到方向 | `kind: "relation"`，`fields` 含 `relation_type: "reference_link"` 或 `"resource_link"`、`from: {"local":"direction"}`、`from_type: "category"`、`to: {"local":"材料的 record_key"}`、`to_type: "reference"` 或 `"resource"`。要关联到具体板块时，`from` 指向该板块记录，`from_type` 用 `section` |
 | 文献证据 | `kind: "reference_evidence"`，`fields` 含 `relation: {"local":"文献关联记录的 record_key"}` 和 `purpose`。可加 `locator: {"page":"3","section":"方法"}` 和 `note`。只填写实际核验过的位置 |
 
-每条记录都须给出唯一的 `record_key` 和 `op: "create"`。文献及材料必须能从方向、选题或板块通过包内关系找到。直接写进 Markdown 的文献描述只作为正文保存；结构化文献进入工作区文献库，关联到方向的文献在方向的“科研资源 → 直接关联”中查看，关联到板块的文献可在板块材料及方向的汇总视图查看。
+每条记录都须给出唯一的 `record_key` 和 `op: "create"`。文献及材料必须能从方向、选题或板块通过包内关系找到。要从板块正文打开引用，使用 `[引用文字](ref:local/paper_example)`，并让该文献关联指向引用它的板块。普通 Markdown 引文随正文保存。结构化文献进入工作区文献库。方向文献可在 **科研资源 → 直接关联** 查看，板块文献可在板块材料及方向的汇总视图查看。
 
 ## 用户怎样手动导入
 
