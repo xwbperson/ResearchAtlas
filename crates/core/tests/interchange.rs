@@ -2188,6 +2188,85 @@ fn partial_exchange_keeps_only_metadata_needed_by_body_links() {
 }
 
 #[test]
+fn selected_exchange_carries_dependencies_added_to_markdown_outside_the_app() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("source"), "外部正文").unwrap();
+    let direction = Uuid::new_v4();
+    let section = Uuid::new_v4();
+    let reference = Uuid::new_v4();
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"create","kind":"category","id":direction,"fields":{"title":"方向","role":"direction"}},
+        {"action":"create","kind":"section","id":section,"fields":{"title":"新板块","key":"external_notes",
+          "owner_id":direction,"owner_type":"category"},"body":"初始正文"},
+        {"action":"create","kind":"reference","id":reference,
+          "fields":{"title":"外部编辑引用的文献","type":"article","abstract":"保留书目摘要"}}
+    ]})).unwrap();
+    let input = temporary.path().join("sample.txt");
+    let file_bytes = "共享附件内容".as_bytes();
+    std::fs::write(&input, file_bytes).unwrap();
+    let uploaded = source
+        .add_attachments(
+            Uuid::new_v4(),
+            AttachmentAdd {
+                paths: vec![input],
+                owner_id: None,
+                expect_revision: None,
+                folder_id: None,
+            },
+        )
+        .unwrap();
+    let attachment: Uuid =
+        serde_json::from_value(uploaded["data"]["results"][0]["id"].clone()).unwrap();
+    let body = format!("[说明](attachment:{attachment})，参阅 <ref:{reference}>。");
+    let path = source.record(section).unwrap().body_path.unwrap();
+    std::fs::write(source.root().join(path), &body).unwrap();
+    source.register_external_markdown(section).unwrap();
+    let citations = || RecordQuery {
+        kind: Some(Kind::Relation),
+        scope_id: Some(section),
+        ..Default::default()
+    };
+    assert!(source.list_records(citations()).unwrap().items.is_empty());
+
+    let output = temporary.path().join("direction");
+    let result = source
+        .export_data(ExportRequest {
+            path: output.clone(),
+            format: ExportFormat::Directory,
+            scope: ExportScope {
+                roots: vec![direction],
+                ..Default::default()
+            },
+            limits: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(result["preview"]["attachment_files"], 1);
+    let target = Workspace::create(temporary.path().join("target"), "接收").unwrap();
+    apply(
+        &target,
+        ImportRequest {
+            path: output,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        target.markdown(section).unwrap().body.as_deref(),
+        Some(body.as_str())
+    );
+    assert_eq!(
+        target.record(reference).unwrap().fields["abstract"],
+        "保留书目摘要"
+    );
+    assert_eq!(target.list_records(citations()).unwrap().items.len(), 2);
+    let restored_file = temporary.path().join("restored.txt");
+    target
+        .export_attachment(attachment, &restored_file)
+        .unwrap();
+    assert_eq!(std::fs::read(restored_file).unwrap(), file_bytes);
+    assert!(source.list_records(citations()).unwrap().items.is_empty());
+}
+
+#[test]
 fn snapshot_current_score_changes_only_for_an_explicit_adopted_selection() {
     let temporary = tempfile::tempdir().unwrap();
     let source = Workspace::create(temporary.path().join("评分来源"), "评分迁移").unwrap();
