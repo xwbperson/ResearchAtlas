@@ -2088,6 +2088,106 @@ fn partial_export_excludes_personal_text_and_asset_bytes_and_reports_limits() {
 }
 
 #[test]
+fn partial_exchange_keeps_only_metadata_needed_by_body_links() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = Workspace::create(temporary.path().join("source"), "链接依赖").unwrap();
+    apply(
+        &source,
+        ImportRequest {
+            path: fixture("方向快照往返示例"),
+            ..Default::default()
+        },
+    );
+    let first = |kind| {
+        source
+            .list_records(RecordQuery {
+                kind: Some(kind),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let direction = first(Kind::Category);
+    let section = first(Kind::Section);
+    let reference = first(Kind::Reference);
+    let attachment = first(Kind::Attachment);
+    let unrelated = Uuid::new_v4();
+    let body = format!(
+        "引用 [论文][paper]，附件 <attachment:{}>。\n\n[paper]: ref:{}",
+        attachment.id, reference.id
+    );
+    source.apply_batch(Uuid::new_v4(), json!({"operations":[
+        {"action":"update","id":reference.id,"expect_revision":reference.revision,
+         "fields":{"abstract":"此摘要不随包导出"}},
+        {"action":"update","id":section.id,"expect_revision":section.revision,
+         "expect_body_hash":section.body_hash,"body":body},
+        {"action":"create","id":unrelated,"kind":"reference","fields":{"title":"无关文献","type":"article"}}
+    ]})).unwrap();
+
+    let output = temporary.path().join("partial");
+    let result = source
+        .export_data(ExportRequest {
+            path: output.clone(),
+            format: ExportFormat::Directory,
+            scope: ExportScope {
+                roots: vec![direction.id],
+                references: false,
+                attachments: false,
+                ..Default::default()
+            },
+            limits: Default::default(),
+        })
+        .unwrap();
+    let omissions = result["preview"]["omitted"].as_array().unwrap();
+    for id in [reference.id, attachment.id] {
+        assert!(
+            omissions
+                .iter()
+                .any(|item| item["object"]["id"] == json!(id)
+                    && item["reason"] == "metadata_required_by_body")
+        );
+    }
+    assert_eq!(result["preview"]["attachment_files"], 0);
+    assert!(!output.join("assets").exists());
+    let records = std::fs::read_to_string(output.join("records.json")).unwrap();
+    assert!(!records.contains("此摘要不随包导出"));
+    assert!(!records.contains(&unrelated.to_string()));
+
+    let target = Workspace::create(temporary.path().join("target"), "接收").unwrap();
+    apply(
+        &target,
+        ImportRequest {
+            path: output,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        target.markdown(section.id).unwrap().body.as_deref(),
+        Some(body.as_str())
+    );
+    assert_eq!(
+        target.record(reference.id).unwrap().title(),
+        reference.title()
+    );
+    assert_eq!(
+        target.attachment_info(attachment.id).unwrap().availability,
+        "pending"
+    );
+    let links = target
+        .list_records(RecordQuery {
+            kind: Some(Kind::Relation),
+            scope_id: Some(section.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    for id in [reference.id, attachment.id] {
+        assert!(links.iter().any(|link| link.fields["to_id"] == json!(id)));
+    }
+}
+
+#[test]
 fn snapshot_current_score_changes_only_for_an_explicit_adopted_selection() {
     let temporary = tempfile::tempdir().unwrap();
     let source = Workspace::create(temporary.path().join("评分来源"), "评分迁移").unwrap();

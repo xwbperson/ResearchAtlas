@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -547,7 +548,7 @@ fn gather(
     }
     let records = all_records(db, observer)?;
     progress(observer, ExportProgress::Selecting)?;
-    let selection = select(&records, scope)?;
+    let mut selection = select(&records, scope)?;
     let one_root = selection
         .roots
         .first()
@@ -602,6 +603,9 @@ fn gather(
     let mut templates = BTreeMap::new();
     let mut report = Vec::new();
     let mut includes_personal = false;
+    let mut body_dependencies = BTreeSet::new();
+    let mut unavailable_body_links = BTreeSet::new();
+    let retain_body_dependencies = !for_report && (!scope.references || !scope.attachments);
     let total = selection.included.len();
     for (index, &id) in selection.included.iter().enumerate() {
         let gathering = ExportProgress::Gathering {
@@ -673,19 +677,45 @@ fn gather(
             let name = format!("content/{}.md", record.id);
             let byte_count = fs::metadata(&source)?.len();
             check_decoded_size(&name, byte_count, BODY_BYTES)?;
-            if for_report {
-                let bytes = fs::read(&source)?;
+            if for_report || retain_body_dependencies {
+                let mut bytes = Vec::new();
+                fs::File::open(&source)?
+                    .take(BODY_BYTES + 1)
+                    .read_to_end(&mut bytes)?;
+                check_decoded_size(&name, bytes.len() as u64, BODY_BYTES)?;
                 if crate::journal::digest(&bytes) != *hash {
-                    return Err(Error::new(
-                        "BODY_CONFLICT",
-                        "阅读报告生成期间，正文与已登记版本不同",
-                    )
-                    .with_details(json!({"id": id})));
+                    return Err(
+                        Error::new("BODY_CONFLICT", "导出期间，正文与已登记版本不同")
+                            .with_details(json!({"id": id})),
+                    );
                 }
-                report_body = Some(
-                    String::from_utf8(bytes)
-                        .map_err(|_| Error::new("INVALID_UTF8", "阅读报告包含无法解码的正文"))?,
-                );
+                let body = String::from_utf8(bytes)
+                    .map_err(|_| Error::new("INVALID_UTF8", "导出包含无法解码的正文"))?;
+                if for_report {
+                    report_body = Some(body);
+                } else {
+                    for link in crate::links::logical_links(&body) {
+                        let WireRef::Id { id: target } = link.reference else {
+                            continue;
+                        };
+                        let excluded = match link.kind {
+                            Kind::Attachment => !scope.attachments,
+                            Kind::Reference => !scope.references,
+                            _ => false,
+                        };
+                        if !excluded {
+                            continue;
+                        }
+                        if records.get(&target).is_some_and(|record| {
+                            record.kind == link.kind
+                                && (scope.archived || record.archived_at.is_none())
+                        }) {
+                            body_dependencies.insert(target);
+                        } else {
+                            unavailable_body_links.insert((id, target));
+                        }
+                    }
+                }
             } else if crate::journal::current_hash(&source)?.as_ref() != Some(hash) {
                 return Err(Error::new(
                     "BODY_CONFLICT",
@@ -758,6 +788,63 @@ fn gather(
             total,
         },
     )?;
+    if !body_dependencies.is_empty() {
+        manifest.omitted.retain(|entry| {
+            entry["reason"] != "excluded_by_selection"
+                || !entry["object"]["id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .is_some_and(|id| body_dependencies.contains(&id))
+        });
+    }
+    manifest
+        .omitted
+        .extend(unavailable_body_links.into_iter().map(|(id, target)| {
+            json!({"object":{"id":id},"field":"body_link",
+               "target_id":target,"reason":"dependency_outside_scope"})
+        }));
+    for id in body_dependencies {
+        if selection.included.insert(id) {
+            let record = &records[&id];
+            let mut fields = wire_fields(record, &selection, scope)?;
+            let keys: &[&str] = if record.kind == Kind::Reference {
+                &[
+                    "title",
+                    "type",
+                    "authors",
+                    "year",
+                    "venue",
+                    "publisher",
+                    "doi",
+                    "identifiers",
+                    "url",
+                    "archived",
+                ]
+            } else {
+                &[
+                    "display_name",
+                    "sha256",
+                    "size_bytes",
+                    "extension",
+                    "mime_type",
+                    "archived",
+                ]
+            };
+            fields.retain(|key, _| keys.contains(&key.as_str()));
+            if record.kind == Kind::Attachment {
+                fields.insert("omitted".into(), json!(true));
+            }
+            wire_records.push(
+                json!({"record_key":format!("record_{id}"),"kind":record.kind,
+                "op":"snapshot","id":id,"fields":fields,
+                "provenance":{"revision":record.revision,"updated_at":record.updated_at}}),
+            );
+            manifest
+                .omitted
+                .push(json!({"object":{"id":id},"kind":record.kind,
+                "field":"details","reason":"metadata_required_by_body"}));
+        }
+    }
     for ((id, version), template) in templates {
         wire_records.push(json!({"record_key":format!("template_{id}_{version}"),"kind":"template","op":"snapshot","id":id,
             "fields":{"title":template.title,"kind":template.kind,"applicable_to":template.applicable_to,

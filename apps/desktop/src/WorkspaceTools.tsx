@@ -278,11 +278,13 @@ function exportSize(bytes:number) {
 
 function exportOmission(entry:unknown) {
   if(!entry||typeof entry!=="object")return String(entry);
-  const item=entry as {object?:{id?:string};kind?:string;field?:string;reason?:string;sha256?:string};
-  const fields:Record<string,string>={sections:"板块集合",current_evaluation:"当前评估",asset_bytes:"附件字节"};
+  const item=entry as {object?:{id?:string};kind?:string;field?:string;reason?:string;sha256?:string;target_id?:string};
+  const fields:Record<string,string>={sections:"板块集合",current_evaluation:"当前评估",asset_bytes:"附件字节",
+    details:item.kind==="attachment"?"附件详细资料及字节":"文献详细资料",body_link:"正文链接"};
   const reasons:Record<string,string>={partial_selection:"选区仅包含部分内容",excluded_by_selection:"被选区或内容选项排除",
-    dependency_outside_scope:"必要的关联对象位于导出范围之外",pending:"工作区的附件字节待补齐"};
-  return [item.object?.id,item.field?fields[item.field]??item.field:item.kind,item.reason?reasons[item.reason]??item.reason:"",item.sha256]
+    dependency_outside_scope:"必要的关联对象位于导出范围之外",pending:"工作区的附件字节待补齐",
+    metadata_required_by_body:"为正文链接保留最少识别信息"};
+  return [item.object?.id,item.field?fields[item.field]??item.field:item.kind,item.reason?reasons[item.reason]??item.reason:"",item.target_id,item.sha256]
     .filter(Boolean).join(" · ")||JSON.stringify(item);
 }
 
