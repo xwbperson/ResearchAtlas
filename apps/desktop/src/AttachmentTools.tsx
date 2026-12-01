@@ -241,7 +241,7 @@ export function AttachmentUsageDialog({token,item,onClose,onDeleted}: {
 }
 
 export function useAttachmentDropTarget(token:string, owner:string|null, folder:string|null,
-  enabled:boolean, onError:(error:unknown)=>void) {
+  enabled:boolean, onError:(error:unknown)=>void, onAdded?:(count:number)=>void) {
   const [registration]=useState(()=>crypto.randomUUID());
   const area=useRef<HTMLElement>(null);
   useEffect(()=>{
@@ -271,6 +271,18 @@ export function useAttachmentDropTarget(token:string, owner:string|null, folder:
       .catch(error=>{if(active)onError(error);});
     return()=>{active=false;stop?.();};
   },[enabled,onError,owner,registration,token]);
+  useEffect(()=>{
+    if(!enabled||!owner||!onAdded)return;
+    let active=true;
+    let stop:(()=>void)|undefined;
+    void listen<{token:string;owner:string;count?:number;error?:unknown}>("researchatlas-attachments",({payload})=>{
+      if(!active||payload.token!==token||payload.owner!==owner)return;
+      if(payload.error)onError(payload.error);
+      else onAdded(payload.count??0);
+    }).then(unlisten=>{if(active)stop=unlisten;else unlisten();})
+      .catch(error=>{if(active)onError(error);});
+    return()=>{active=false;stop?.();};
+  },[enabled,onAdded,onError,owner,token]);
   return area;
 }
 

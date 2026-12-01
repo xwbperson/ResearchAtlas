@@ -1,5 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowDownRight, ArrowUp, BookOpen, ChevronRight, Clipboard, Compass, Download, Ellipsis, FileText, Folder, FolderOpen, FolderPlus, GitFork, History, LayoutGrid, Link2, List, Paperclip, Plus, SlidersHorizontal, Sparkles, Upload } from "lucide-react";
 import { chooseAttachments, errorText, field, itemType, label, request, researchStatus, decisionStatus, saveAttachment, words, type BatchResult, type GraphEdge, type Info, type Item, type List as Page, type ResearchGraph, type TreeEntry } from "./api";
 import { Button, Empty, Modal, Pagination, Status } from "./components";
@@ -771,7 +770,11 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
   const folderId = folder?.id ?? "";
   const resultStart=useRef<HTMLDivElement>(null);
   useEffect(()=>setResultPage(0),[token,owner.id,summary,attachmentQuery,materialType,attachmentOrder,folderId]);
-  const dropArea=useAttachmentDropTarget(token,owner.id,folderId||null,attachments&&!summary,onError);
+  const onDropAdded=useCallback((count:number)=>{
+    setNotice(`已添加 ${count} 个附件`);
+    onChanged();
+  },[onChanged]);
+  const dropArea=useAttachmentDropTarget(token,owner.id,folderId||null,attachments&&!summary,onError,onDropAdded);
   useEffect(()=>{
     setCurrentFolder("");setAttachmentQuery("");setCheckedLinks([]);setBatchSave(null);
   },[owner.id,token]);
@@ -784,17 +787,6 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
       .catch(error => { if (active) setFolderError({key:folderRequestKey,message:errorText(error)}); });
     return () => { active = false; };
   }, [attachments, epoch, folderKey, folderRequestKey, owner.id, token]);
-  useEffect(()=>{
-    if(!attachments||summary)return;
-    let active=true;
-    let end:(()=>void)|undefined;
-    void listen<{token:string;owner:string;count?:number;error?:unknown}>("researchatlas-attachments",event=>{
-      if(!active||event.payload.token!==token||event.payload.owner!==owner.id)return;
-      if(event.payload.error){onError(event.payload.error);return;}
-      setNotice("已添加 "+(event.payload.count??0)+" 个附件");onChanged();
-    }).then(stop=>{if(active)end=stop;else stop();}).catch(onError);
-    return()=>{active=false;end?.();};
-  },[attachments,onChanged,onError,owner.id,summary,token]);
   useEffect(() => {
     let active = true;
     setLoadError(null);setLoaded({key:loadKey,rows:[],complete:false});

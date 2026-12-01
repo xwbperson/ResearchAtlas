@@ -306,9 +306,14 @@ function ReferenceFiles({token,reference,guard,onBusy,onChanged}:{
     return()=>{live=false;};
   },[token,reference.id,cursor,attempt,includeArchived]);
 
-  function refresh() {
+  const refresh = useCallback(() => {
     setPages([null]);setAttempt(value=>value+1);onChanged?.();
-  }
+  },[onChanged]);
+  const reportDropError=useCallback((error:unknown)=>{setNotice("");setActionFailure(errorText(error));},[]);
+  const onDropAdded=useCallback((count:number)=>{
+    setActionFailure("");setNotice(`已添加 ${count} 个文献附件`);refresh();
+  },[refresh]);
+  const dropArea=useAttachmentDropTarget(token,reference.id,null,true,reportDropError,onDropAdded);
   async function add() {
     if(choosing.current)return;
     choosing.current=true;setWorking(true);onBusy(true);setActionFailure("");setNotice("");
@@ -318,12 +323,13 @@ function ReferenceFiles({token,reference,guard,onBusy,onChanged}:{
     } catch(error) {setActionFailure(errorText(error));}
     finally {choosing.current=false;setWorking(false);onBusy(false);}
   }
-  return <section className="reference-attachments" aria-label="文献附件">
+  return <section ref={dropArea} className="reference-attachments" aria-label="文献附件"
+    data-drop-owner={!working&&!active&&!picking?reference.id:undefined} data-drop-folder="">
     <div className="section-title"><h3>文献附件</h3><div className="page-actions">
       <Button icon={Link2} disabled={working} onClick={()=>setPicking(true)}>关联已有附件</Button>
       <Button icon={Plus} disabled={working} onClick={()=>void add()}>添加文件</Button>
     </div></div>
-    <p className="muted">这里的文件属于这条文献，可在引用该文献的其他选题中使用。</p>
+    <p className="muted">可将文件或文件夹拖入此处。引用该文献的其他选题也能使用这些文件。</p>
     <label className="check-field"><input type="checkbox" checked={includeArchived} disabled={working} onChange={event=>{
       setPage(null);setPages([null]);setIncludeArchived(event.target.checked);
     }}/>包含归档附件</label>
