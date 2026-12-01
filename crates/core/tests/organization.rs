@@ -1917,6 +1917,61 @@ fn comparison_and_reading_exports_keep_selected_scores_context_and_evidence() {
             assert!(body.contains("\"\"基准\"\", 中文理由"));
         }
     }
+    for (format, name) in [
+        (ExportFormat::Csv, "仅评分清单.csv"),
+        (ExportFormat::Json, "仅评分清单.json"),
+    ] {
+        let path = temp.path().join(name);
+        let request = ExportRequest {
+            path: path.clone(),
+            format,
+            limits: Default::default(),
+            scope: ExportScope {
+                roots: selected.to_vec(),
+                sections: false,
+                evaluation_details: false,
+                ..Default::default()
+            },
+        };
+        workspace.export_data(request.clone()).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        for excluded in ["中文理由", "两阶段验证", "中文评估证据"] {
+            assert!(!text.contains(excluded));
+        }
+        assert!(text.contains("比较模板"));
+        if format == ExportFormat::Json {
+            let json: Value = serde_json::from_str(&text).unwrap();
+            let fields = &json["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|record| record["kind"] == "evaluation")
+                .unwrap()["fields"];
+            assert!(fields["scores"][0]["value"].is_number());
+            assert!(fields["scores"][0].get("reason").is_none());
+            assert!(fields["scores"][0].get("evidence_refs").is_none());
+
+            let details_path = temp.path().join("评分详情.json");
+            workspace
+                .export_data(ExportRequest {
+                    path: details_path.clone(),
+                    scope: ExportScope {
+                        evaluation_details: true,
+                        ..request.scope
+                    },
+                    ..request
+                })
+                .unwrap();
+            let text = fs::read_to_string(details_path).unwrap();
+            assert!(
+                text.contains("中文理由")
+                    && text.contains("两阶段验证")
+                    && text.contains("中文评估证据")
+            );
+        } else {
+            assert!(text.contains("4.00") && text.contains("8.00"));
+        }
+    }
 }
 
 #[test]

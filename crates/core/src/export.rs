@@ -391,7 +391,11 @@ struct Selection {
     whole: bool,
 }
 
-fn select(records: &BTreeMap<Uuid, Record>, scope: &ExportScope) -> Result<Selection> {
+fn select(
+    records: &BTreeMap<Uuid, Record>,
+    scope: &ExportScope,
+    include_evaluation_details: bool,
+) -> Result<Selection> {
     let whole = scope.roots.is_empty();
     let roots: BTreeSet<Uuid> = if whole {
         records
@@ -476,7 +480,7 @@ fn select(records: &BTreeMap<Uuid, Record>, scope: &ExportScope) -> Result<Selec
                 queue.push_back((folder, false));
             }
         }
-        if record.kind == Kind::Evaluation && scope.references {
+        if record.kind == Kind::Evaluation && scope.references && include_evaluation_details {
             for evidence in evidence_ids(record)? {
                 queue.push_back((evidence, true));
             }
@@ -548,7 +552,8 @@ fn gather(
     }
     let records = all_records(db, observer)?;
     progress(observer, ExportProgress::Selecting)?;
-    let mut selection = select(&records, scope)?;
+    let include_evaluation_details = !for_report || scope.evaluation_details;
+    let mut selection = select(&records, scope, include_evaluation_details)?;
     let one_root = selection
         .roots
         .first()
@@ -615,7 +620,7 @@ fn gather(
         progress(observer, gathering)?;
         processed += 1;
         let record = &records[&id];
-        let mut fields = wire_fields(record, &selection, scope)?;
+        let mut fields = wire_fields(record, &selection, scope, include_evaluation_details)?;
         let minimal = metadata_only.contains(&id);
         if minimal {
             let keys: &[&str] = if record.kind == Kind::Reference {
@@ -1191,7 +1196,12 @@ fn wire_ref(id: Uuid) -> Value {
     json!({"id": id})
 }
 
-fn wire_fields(record: &Record, selection: &Selection, scope: &ExportScope) -> Result<Fields> {
+fn wire_fields(
+    record: &Record,
+    selection: &Selection,
+    scope: &ExportScope,
+    include_evaluation_details: bool,
+) -> Result<Fields> {
     let mut fields = record.fields.clone();
     for (internal, external) in [
         ("parent_id", "parent"),
@@ -1239,6 +1249,9 @@ fn wire_fields(record: &Record, selection: &Selection, scope: &ExportScope) -> R
     if record.archived_at.is_some() {
         fields.insert("archived".into(), json!(true));
     }
+    if record.kind == Kind::Evaluation && !include_evaluation_details {
+        fields.remove("conclusion");
+    }
     if let Some(scores) = fields.get_mut("scores").and_then(Value::as_array_mut) {
         for score in scores {
             let score = score
@@ -1248,6 +1261,10 @@ fn wire_fields(record: &Record, selection: &Selection, scope: &ExportScope) -> R
                 .remove("evidence_reference_ids")
                 .and_then(|value| value.as_array().cloned())
                 .unwrap_or_default();
+            if !include_evaluation_details {
+                score.remove("reason");
+                continue;
+            }
             let refs = evidence
                 .into_iter()
                 .filter_map(|id| id.as_str().and_then(|id| Uuid::parse_str(id).ok()))
@@ -1919,15 +1936,16 @@ fn csv_report(data: &ExportData) -> Result<String> {
                 snapshot["title"].as_str().unwrap_or_default(),
                 snapshot["version"]
             );
-            (
-                score,
-                template,
+            let conclusion = if data.evaluation_details {
                 evaluation
                     .fields
                     .get("conclusion")
                     .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            )
+                    .unwrap_or_default()
+            } else {
+                ""
+            };
+            (score, template, conclusion)
         } else {
             (String::new(), String::new(), "")
         };

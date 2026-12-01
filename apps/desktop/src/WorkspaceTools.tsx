@@ -21,7 +21,7 @@ const EXPORT_FLAGS = [
   ["attachments", "附件记录", true],
   ["asset_bytes", "附件实际文件", true],
   ["evaluations", "评估和选择记录", true],
-  ["evaluation_details", "报告中的评分理由与依据", false],
+  ["evaluation_details", "评分理由、结论与文献依据", false],
   ["archived", "已归档内容", true],
   ["prompts", "提示词", true],
   ["personal", "个人笔记", false],
@@ -219,8 +219,7 @@ export function ExportDialog({token, workspaceId, item, tree, initialRoots, onCl
     {!incremental&&!promptTemplate&&<div className="export-options">{(exchange?[...EXPORT_FLAGS,...PACKAGE_EXTRAS]:EXPORT_FLAGS).map(([key, title]) => (
       <label className="check-field" key={key}><input type="checkbox" checked={flags[key]&&(key!=="asset_bytes"||supportsAssetBytes&&flags.attachments)}
         disabled={busy || (key === "asset_bytes" && (!flags.attachments||!supportsAssetBytes))
-          || (key === "evaluation_details" && (!flags.evaluations
-            || (!splitMarkdown && format !== "markdown" && format !== "html" && format !== "csv")))}
+          || (key === "evaluation_details" && (!flags.evaluations || exchange))}
         onChange={event => { setFlags(previous => ({...previous, [key]:event.target.checked})); invalidate(); }}/>{title}</label>
     ))}</div>}
     {exchange && <PackageLimitFields limits={limits} disabled={busy} onChange={value => { setLimits(value); invalidate(); }}/>}
