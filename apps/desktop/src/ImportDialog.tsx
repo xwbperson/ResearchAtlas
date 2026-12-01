@@ -592,8 +592,9 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
           if ("workspace_revision" in detail && typeof detail.workspace_revision === "number")
             setReferenceRevision(detail.workspace_revision);
         }
-        if (errorCode(error) === "REFERENCE_REVIEW_REQUIRED" && "conflicts" in detail && Array.isArray(detail.conflicts)) {
+        if (errorCode(error) === "REFERENCE_REVIEW_REQUIRED" && "conflicts" in detail && Array.isArray(detail.conflicts) && detail.conflicts.length) {
           const conflicts = detail.conflicts as ReferenceConflict[];
+          setFailure("");
           setReferenceConflicts(conflicts);
           if ("workspace_revision" in detail && typeof detail.workspace_revision === "number")
             setReferenceRevision(detail.workspace_revision);
@@ -711,7 +712,8 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
   const shown = summary?.data.report ?? ready?.plan.report;
   const allowedParent = !topicTarget && parentRole !== null && !returning;
   const optionsLocked = !!busy;
-  return <Modal title={promptsOnly ? "导入提示词模板" : topicTarget ? "导入具体选题" : "导入科研数据"} wide onClose={() => { if (!busy) onClose(); }}>
+  return <Modal title={promptsOnly ? "导入提示词模板" : topicTarget ? "导入具体选题" : "导入科研数据"} wide className="import-dialog" onClose={() => { if (!busy) onClose(); }}>
+    <div className="import-scroll">
     {unconfirmed ? <>
       <p className="quiet-note">待核对导入批次 {unconfirmed.operation} · {unconfirmed.name}。</p>
       {checkingReceipt && <p role="status">正在查询原批次回执</p>}
@@ -976,6 +978,7 @@ export function ImportDialog({token, tree, expectedTaskId, context, unclassified
         onOpen={summary&&!undone&&onOpen&&!busy?id=>void openResult(id):undefined}/>
       {summary&&<Status>{undone?"此批次已撤销":summary.changed?"当前工作区已更新":"本次无需写入业务变更"}</Status>}
     </section>}
+    </div>
     <div className="modal-actions">
       {importJob && <Button onClick={() => void cancelImport()} disabled={cancelPending || cancelRequested || progress?.cancellable === false}>
         {cancelRequested ? "正在取消" : busy === "正在读取数据包" ? "取消读取" : busy === "正在核对数据差异" ? "取消核对" : "取消导入"}

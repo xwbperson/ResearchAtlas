@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Pagination } from "./components";
 
 export interface ArchivedReferenceRecord {
@@ -80,14 +80,20 @@ export function ReferenceImportReview({conflicts, choices, onChange, onRestore, 
   disabled?: boolean;
 }) {
   const [page, setPage] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
   const pageSize = 20;
   const pages = Math.max(1, Math.ceil(conflicts.length / pageSize));
   const currentPage = Math.min(page, pages - 1);
   const selected = conflicts.reduce((total, conflict)=>total + (choices[conflict.record_key] ? 1 : 0), 0);
-  useEffect(()=>setPage(0), [conflicts]);
+  useEffect(() => {
+    setPage(0);
+    heading.current?.focus();
+  }, [conflicts]);
   return <section aria-label="文献及附件冲突">
-    <h3>确认文献及附件</h3>
-    <p className="muted" role="status">已选择 {selected} / {conflicts.length}</p>
+    <h3 ref={heading} tabIndex={-1}>确认文献及附件</h3>
+    <p className="muted" role="status">{selected === conflicts.length
+      ? `已为全部 ${conflicts.length} 篇文献选择处理方式。`
+      : `还需为 ${conflicts.length - selected} 篇文献选择处理方式。`}</p>
     {conflicts.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(conflict => {
       const sourceHashes = new Set(conflict.pdfs.map(file => file.sha256));
       const choice = choices[conflict.record_key];

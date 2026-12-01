@@ -20,15 +20,15 @@ export function Pagination({page, pages, onChange, label, disabled = false}: {
   </nav>;
 }
 
-export function Modal({ title, children, onClose, wide = false }:
-  { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
+export function Modal({ title, children, onClose, wide = false, className = "" }:
+  { title: string; children: ReactNode; onClose: () => void; wide?: boolean; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  return <dialog ref={ref} className={"modal" + (wide ? " modal-wide" : "")}
+  return <dialog ref={ref} className={["modal", wide && "modal-wide", className].filter(Boolean).join(" ")}
     aria-label={title} onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="modal-frame">
       <header className="modal-header">
