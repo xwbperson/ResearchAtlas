@@ -7,7 +7,7 @@ import type { NavigationGuard } from "./NavigationGuard";
 import { PromptPreview, TaskDialog } from "./ResearchActions";
 import { EvaluationHistory } from "./Evaluation";
 import { RecordHistory, RecordManagement } from "./RecordManagement";
-import { AttachmentPreview, ReferenceView, ResourceForm, UnlinkDialog, RESOURCE_TYPES, resourceType } from "./Materials";
+import { AttachmentPreview, EvidenceRows, ReferenceView, ResourceForm, UnlinkDialog, RESOURCE_TYPES, resourceType } from "./Materials";
 import { AttachmentDirectoryExportDialog, AttachmentFolderDialog, useAttachmentDropTarget } from "./AttachmentTools";
 import { ApplyContentTemplate, ContentProgress } from "./TemplateTools";
 import { ImportantTopics, ResearchChildren, ResearchSnapshot, useResearchOverview, type ChildListMemory } from "./ResearchOverview";
@@ -685,11 +685,13 @@ function attachmentName({link,to}:LinkRow) {
   return field(link,"display_name_override") || label(to);
 }
 
-function ReferenceGroup({group,ownerId,onOpen,onOpenOwner,onReuse}:{
+function ReferenceGroup({group,ownerId,token,includeArchived,onOpen,onOpenOwner,onReuse}:{
+  token:string;includeArchived:boolean;
   group:LinkRow[];ownerId:string;onOpen:(row:LinkRow)=>void;onOpenOwner?:(owner:Item)=>void;onReuse?:(item:Item)=>void;
 }) {
   const [open,setOpen]=useState(false);
   const [page,setPage]=useState(0);
+  const [expandedEvidence,setExpandedEvidence]=useState<string|null>(null);
   const pages=Math.max(1,Math.ceil(group.length/25));
   const index=Math.min(page,pages-1);
   const reference=group[0]?.to;
@@ -703,12 +705,19 @@ function ReferenceGroup({group,ownerId,onOpen,onOpenOwner,onReuse}:{
       {group.slice(index*25,(index+1)*25).map(row=>{
         const linkedOwner=row.owner;
         const path=row.owner_path?.join(" / ") || (linkedOwner ? label(linkedOwner) : "");
-        return <div className="record-row static" key={row.link.id}>
-          {onOpenOwner&&linkedOwner&&linkedOwner.id!==ownerId
-            ? <button type="button" className="record-detail-button" title="打开关联位置" onClick={()=>onOpenOwner(linkedOwner)}>{path}</button>
-            : <span>{path}</span>}
-          {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
-          <Button onClick={()=>onOpen(row)}>查看文献证据</Button>
+        const expanded=expandedEvidence===row.link.id;
+        return <div className="reference-group-citation" key={row.link.id}>
+          <div className="record-row static">
+            {onOpenOwner&&linkedOwner&&linkedOwner.id!==ownerId
+              ? <button type="button" className="record-detail-button" title="打开关联位置" onClick={()=>onOpenOwner(linkedOwner)}>{path}</button>
+              : <span>{path}</span>}
+            {field(row.link,"note")&&<small>{field(row.link,"note")}</small>}
+            <Button aria-label={`${path}的文献证据`} aria-expanded={expanded}
+              onClick={()=>setExpandedEvidence(expanded?null:row.link.id)}>{expanded?"收起证据":"展开证据"}</Button>
+            <Button onClick={()=>onOpen(row)}>打开文献详情</Button>
+          </div>
+          {expanded&&<EvidenceRows key={String(includeArchived)} token={token} ownerLink={row.link.id}
+            includeArchived={includeArchived} readOnly/>}
         </div>;
       })}
       <Pagination page={index} pages={pages} label={`${label(reference)}关联分页`} onChange={setPage}/>
@@ -986,6 +995,7 @@ export function Links({ token, owner, types, epoch, guard, includeArchived=false
     {shownReferences.length>0&&<section className="material-group">
       <h3>参考文献</h3>
       <div className="record-list">{shownReferences.map(({id,group})=><ReferenceGroup key={id} group={group} ownerId={owner.id}
+        token={token} includeArchived={includeArchived}
         onOpen={openRow} onOpenOwner={onOpenOwner ? linkedOwner=>onOpenOwner(linkedOwner,includeArchived) : undefined}
         onReuse={referenceTargets ? reference => void guard.check().then(ready => {
           if (ready) setReuseReference(reference);

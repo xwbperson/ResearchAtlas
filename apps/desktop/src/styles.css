@@ -407,7 +407,9 @@ kbd {
 .reference-group > summary { cursor: pointer; padding: 12px 4px; }
 .reference-group > summary small { margin-left: 8px; }
 .reference-group-actions { padding: 0 4px 6px 20px; }
-.reference-group > .record-row { padding-left: 20px; border-bottom: 0; }
+.reference-group-citation { padding-left: 20px; }
+.reference-group-citation > .record-row { border-bottom: 0; }
+.reference-group-citation > .evidence-list { margin: 0 0 12px 14px; }
 .attachment-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 8px; }
 .attachment-controls input[type="search"] { flex: 1 1 11rem; max-width: 22rem; min-height: 32px; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 .attachment-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(15rem,100%),1fr)); gap:8px; border:0; margin-bottom:8px; }

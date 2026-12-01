@@ -362,7 +362,9 @@ function evidenceLocator(record:Item) {
   ):{};
 }
 
-function EvidenceRows({token,ownerLink,onChanged}:{token:string;ownerLink:string;onChanged?:()=>void}){
+export function EvidenceRows({token,ownerLink,onChanged,readOnly=false,includeArchived=false}:{
+  token:string;ownerLink:string;onChanged?:()=>void;readOnly?:boolean;includeArchived?:boolean;
+}){
   const [page,setPage]=useState<List<Item>|null>(null);
   const [pages,setPages]=useState<(string|null)[]>([null]);
   const [chosen,setChosen]=useState<Item|"new"|null>(null);
@@ -372,17 +374,24 @@ function EvidenceRows({token,ownerLink,onChanged}:{token:string;ownerLink:string
   useEffect(()=>{
     let active=true;
     setPage(null);setFailure("");
-    void request<List<Item>>(token,"reference_evidence list",{scope_id:ownerLink,limit:30,cursor}).then(result=>{
+    void request<List<Item>>(token,"reference_evidence list",{
+      scope_id:ownerLink,include_archived:includeArchived,limit:30,cursor,
+    }).then(result=>{
       if(active)setPage(result);
     }).catch(error=>{if(active)setFailure(errorText(error));});
     return()=>{active=false;};
-  },[ownerLink,refresh,token,cursor]);
-  return <section className="evidence-list">
-    <div className="section-title"><h2>关联证据</h2><Button icon={Plus} onClick={()=>setChosen("new")}>新增证据</Button></div>
-    {page?.items.map(row=><button type="button" key={row.id} className="recent-row" onClick={()=>setChosen(row)}>
-      <FileText size={16}/><span><strong>{field(row,"purpose")}</strong><small>{field(row,"note")}</small></span>
-      <small>{Object.entries(evidenceLocator(row)).map(([key,value])=>(locatorNames.get(key)??key)+" "+value).join(" · ")}</small>
-    </button>)}
+  },[ownerLink,refresh,token,cursor,includeArchived]);
+  return <section className="evidence-list" aria-label="关联证据">
+    {!readOnly&&<div className="section-title"><h2>关联证据</h2><Button icon={Plus} onClick={()=>setChosen("new")}>新增证据</Button></div>}
+    {page?.items.map(row=>{
+      const content=<>
+        <FileText size={16}/><span><strong>{field(row,"purpose")}</strong><small>{field(row,"note")}</small></span>
+        <small>{Object.entries(evidenceLocator(row)).map(([key,value])=>(locatorNames.get(key)??key)+" "+value).join(" · ")}
+          {row.archived_at&&"（已归档）"}</small>
+      </>;
+      return readOnly ? <div key={row.id} className="recent-row">{content}</div>
+        : <button type="button" key={row.id} className="recent-row" onClick={()=>setChosen(row)}>{content}</button>;
+    })}
     {!page&&!failure&&<p className="muted" role="status">正在读取关联证据</p>}
     {page?.items.length===0&&<p className="muted">{cursor?"此页没有证据":"暂无证据"}</p>}
     {page&&(pages.length>1||page.next_cursor)&&<div className="evaluation-controls">
