@@ -16,6 +16,36 @@ export function topicTotals(tree:TreeEntry[]) {
   return totals;
 }
 
+export function treeNodeExpanded(depth:number, levels:number, override:boolean|undefined) {
+  return override ?? depth < levels;
+}
+
+export function projectTree(groups:ReadonlyMap<string|null,TreeEntry[]>, origin:Item|undefined,
+  workspace:{id:string;title:string}, levels:number, limit:number, expanded:ReadonlyMap<string,boolean>):MapView {
+  const topLevel=groups.get(null)??[];
+  const hasWorkspaceRoot=!origin&&topLevel.length>0;
+  const queue=origin?[{record:origin,depth:0}]:topLevel.map(({record})=>({record,depth:1}));
+  const nodes:MapView["nodes"]=hasWorkspaceRoot?[{record:{...workspace,kind:"workspace"},depth:0}]:[];
+  const edges:MapView["edges"]=[];
+  const visited=new Set<string>();
+  let hidden=0;
+  // Walk expanded branches breadth-first so the canvas favors upper levels and counts omitted descendants.
+  for(const node of queue){
+    const {record,depth}=node;
+    if(visited.has(record.id))continue;
+    visited.add(record.id);
+    if(nodes.length<limit){
+      nodes.push(node);
+      const parent=depth>0?(record.scope_id??workspace.id):null;
+      if(parent)edges.push({id:record.id,from:parent,to:record.id,kind:"parent",note:null});
+    }else hidden++;
+    if(treeNodeExpanded(depth,levels,expanded.get(record.id))){
+      for(const child of groups.get(record.id)??[])queue.push({record:child.record,depth:depth+1});
+    }
+  }
+  return {nodes,edges,hidden};
+}
+
 export function projectKeywords(graph:ResearchGraph,limit:number):MapView {
   const byTerm=new Map<string,{title:string;records:Map<string,number>}>();
   for(const {record,depth} of graph.nodes){
@@ -60,18 +90,4 @@ export function layoutScene(view:MapView,direction:MapDirection,moved:ReadonlyMa
     width=Math.max(width,x+MAP_NODE_WIDTH+28);height=Math.max(height,y+MAP_NODE_HEIGHT+32);
   }
   return {width,height,positions,direction};
-}
-
-export function locateTreeNode(record:Item,tree:TreeEntry[],groups:Map<string|null,TreeEntry[]>,limit:number){
-  const index=new Map(tree.map(({record})=>[record.id,record]));
-  const ancestors=new Set<string>();
-  let parent=record.scope_id;
-  while(parent&&!ancestors.has(parent)){
-    ancestors.add(parent);parent=index.get(parent)?.scope_id??null;
-  }
-  const localRoot=record.scope_id;
-  const siblings=groups.get(localRoot)??[];
-  const indexAmongSiblings=siblings.findIndex(({record:item})=>item.id===record.id);
-  const root=indexAmongSiblings>=limit-1?record.id:localRoot??record.id;
-  return {root,expanded:Object.fromEntries([...ancestors].map(id=>[id,true]))};
 }

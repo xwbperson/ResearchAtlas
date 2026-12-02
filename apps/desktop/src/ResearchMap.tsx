@@ -1,16 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { BookOpen, ChevronDown, ChevronRight, Download, FileText, Folder, GitFork, Hash, LocateFixed, Maximize2, Paperclip, Search, Target, ZoomIn, ZoomOut } from "lucide-react";
 import { errorCode, errorText, field, label, readTreeSnapshot, request, researchStatus, saveMapImage, type GraphEdge, type ResearchGraph,
   type Item, type List, type SearchHit, type TreeEntry } from "./api";
-import { Button, Empty, Pagination } from "./components";
+import { Button, Empty, Modal, Pagination } from "./components";
 import type { EvaluationOverview } from "./Evaluation";
-import { layoutScene, locateTreeNode, projectKeywords, topicTotals } from "./mapScene";
+import { layoutScene, projectTree, projectKeywords, topicTotals, treeNodeExpanded } from "./mapScene";
 import { MAP_NODE_HEIGHT, MAP_NODE_WIDTH, isMapItem, mapEdgePath, mapImage, mapNodeColor, mapNodeTitle, mapNodeType,
   type MapDirection, type MapRecord, type MapView } from "./mapImage";
 import { treePathLabels } from "./treePaths";
 
 const LIMITS = [50,100,200,500,1000];
 const LEVELS = [1,2,3,4,8,20];
+const NODE_PAGE_SIZE = 25;
 const RELATIONS:Record<string,string> = {
   related_to:"相关研究",secondary_direction:"交叉方向",secondary_category:"交叉分类",
   reference_link:"引用文献",resource_link:"关联科研资源",depends_on:"研究依赖",attachment_link:"附件引用",
@@ -62,10 +63,12 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const [mode,setMode]=useState(initialRoot?"graph":initial.mode);
   const [selectedRoot,setSelectedRoot]=useState(initialRoot?.id??initial.root);
   const [levels,setLevels]=useState(initial.levels);
+  const [overviewLevels,setOverviewLevels]=useState(1);
   const [hops,setHops]=useState(initial.hops);
   const [scale,setScale]=useState(1);
+  const [zoom,setZoom]=useState<number|"fit"|"readable">(initialRoot||initial.mode==="graph"?1:"readable");
   const [query,setQuery]=useState("");
-  const [choicePage,setChoicePage]=useState(0);
+  const [pickingNode,setPickingNode]=useState(false);
   const [searchCursors,setSearchCursors]=useState<(string|null)[]>([null]);
   const [searchPage,setSearchPage]=useState<{key:string;data?:List<SearchHit>;error?:string}|null>(null);
   const [relation,setRelation]=useState(initial.relation);
@@ -91,7 +94,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const [focusedId,setFocusedId]=useState<string|null>(null);
   const [edgeId,setEdgeId]=useState<string|null>(null);
   const [manualPositions,setManualPositions]=useState(()=>new Map<string, Map<string,{x:number;y:number}>>());
-  const [expanded,setExpanded]=useState<Record<string, boolean>>({});
+  const [expanded,setExpanded]=useState(()=>new Map<string,boolean>());
   const [locating,setLocating]=useState<string|null>(null);
   const canvas=useRef<HTMLDivElement>(null);
   const dragging=useRef<number|null>(null);
@@ -99,8 +102,10 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
   const suppressClick=useRef<string|null>(null);
   const tree=treeData?.archived===includeArchived?treeData.items:NO_TREE;
   const paths=useMemo(()=>treePathLabels(tree),[tree]);
-  const chosenRoot=tree.find(({record})=>record.id===selectedRoot)?.record.id??"";
-  const root=mode==="graph" ? selectedRoot || tree.find(({record})=>record.fields.role==="direction")?.record.id || tree[0]?.record.id || "" : chosenRoot;
+  const treeRecords=useMemo(()=>new Map(tree.map(({record})=>[record.id,record])),[tree]);
+  const chosenRoot=treeRecords.get(selectedRoot);
+  const root=mode==="graph" ? selectedRoot || tree.find(({record})=>record.fields.role==="direction")?.record.id || tree[0]?.record.id || "" : chosenRoot?.id??"";
+  const depthLimit=root?levels:overviewLevels;
   const workspaceRoot="workspace:"+workspaceId;
   const graphKey=JSON.stringify([root,hops,limit,includeAttachments,relation,includeArchived,nodeKinds,epoch]);
   const layoutKey=JSON.stringify([mode,root,direction]);
@@ -169,34 +174,23 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
       if(graph?.key!==graphKey)return EMPTY_VIEW;
       return keywords?projectKeywords(graph.data,limit):graph.data;
     }
-    const origin=tree.find(({record})=>record.id===root);
-    const hasVirtualRoot=!origin&&tree.length>0;
-    const roots=origin ? [{record:origin.record,depth:0}] : (treeBranches.get(null)??[]).map(({record})=>({record,depth:0}));
-    const visible=[...roots];
-    const assembled:TreeEntry[]=[];
-    const visited=new Set<string>();
-    for(let index=0;index<visible.length;index++){
-      const node=visible[index];
-      if(!node)break;
-      if(assembled.length>=limit-(hasVirtualRoot?1:0))break;
-      if(visited.has(node.record.id))continue;
-      visited.add(node.record.id);
-      assembled.push(node);
-      if(expanded[node.record.id] ?? node.depth<levels)for(const child of treeBranches.get(node.record.id)??[])visible.push({record:child.record,depth:node.depth+1});
-    }
-    const ids=new Set(assembled.map(node=>node.record.id));
-    const edges:GraphEdge[]=assembled.flatMap(({record})=>{
-      const parent=record.scope_id&&ids.has(record.scope_id)?record.scope_id:hasVirtualRoot&&!record.scope_id?workspaceRoot:null;
-      return parent?[{id:record.id,from:parent,to:record.id,kind:"parent",note:null}]:[];
-    });
-    const nodes:MapView["nodes"]=hasVirtualRoot?[
-      {record:{id:workspaceRoot,kind:"workspace",title:workspaceName},depth:0},
-      ...assembled.map(({record,depth})=>({record,depth:depth+1})),
-    ]:assembled;
-    return {nodes,edges,hidden:Math.max(0,visible.length-assembled.length)};
-  },[expanded,graph,graphKey,levels,limit,mode,root,tree,treeBranches,keywords,workspaceRoot,workspaceName]);
+    return projectTree(treeBranches,chosenRoot,{id:workspaceRoot,title:workspaceName},depthLimit,limit,expanded);
+  },[expanded,graph,graphKey,depthLimit,limit,mode,chosenRoot,treeBranches,keywords,workspaceRoot,workspaceName]);
   const positions=manualPositions.get(layoutKey)??NO_POSITIONS;
   const layout=useMemo(()=>layoutScene(view,direction,positions),[view,direction,positions]);
+  useLayoutEffect(()=>{
+    if(typeof zoom==="number"){setScale(zoom);return;}
+    const viewport=canvas.current;
+    if(!viewport||!layout.width||!layout.height)return;
+    const adjust=()=>{
+      const fit=Math.min(Math.max(1,viewport.clientWidth-36)/layout.width,Math.max(1,viewport.clientHeight-36)/layout.height);
+      setScale(Math.min(1,zoom==="fit"?fit:Math.max(.72,fit)));
+    };
+    adjust();
+    const observer=new ResizeObserver(adjust);
+    observer.observe(viewport);
+    return()=>observer.disconnect();
+  },[layout.width,layout.height,zoom]);
   const totals=useMemo(()=>counts&&mode==="tree"?topicTotals(tree):new Map<string,number>(),[counts,mode,tree]);
   const scoredOwners=useMemo(()=>{
     const owners={direction:[] as string[],topic:[] as string[]};
@@ -235,15 +229,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
     return result;
   },[view,counts,mode,totals,badges,scoreById]);
   const records=useMemo(()=>new Map(view.nodes.map(({record})=>[record.id,record])),[view.nodes]);
-  const normalizedQuery=query.trim().normalize("NFKC").toLocaleLowerCase();
-  const matches=(record:MapRecord)=>mapNodeTitle(record).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery);
-  const choiceMatches=useMemo(()=>normalizedQuery
-    ? tree.filter(({record})=>(paths.get(record.id)??label(record)).normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery))
-    : tree,[tree,paths,normalizedQuery]);
-  const choicePages=Math.max(1,Math.ceil(choiceMatches.length/200));
-  const choiceIndex=Math.min(choicePage,choicePages-1);
-  const filteredChoices=choiceMatches.slice(choiceIndex*200,(choiceIndex+1)*200);
-  const rootRecord=records.get(root)??tree.find(({record})=>record.id===root)?.record;
+  const rootRecord=records.get(root)??treeRecords.get(root);
   const currentFocus=focusedId?records.get(focusedId)??null:null;
   const activeEdge=edgeId?view.edges.find(edge=>edge.id===edgeId)??null:null;
   const neighbors=useMemo(()=>{
@@ -270,20 +256,11 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
 
   function locate() {
     setFailure("");
-    const match=view.nodes.find(({record})=>matches(record));
+    const match=view.nodes.find(({record})=>normalizeMapText(mapNodeTitle(record)).includes(normalizeMapText(query)));
     if(match){setLocating(match.record.id);return;}
-    if(mode==="graph"){
-      const target=matchesPage?.data?.items[0];
-      if(target)locateGraphNode(target.record.id);
-      else if(matchesPage?.data)setFailure("未找到匹配节点");
-      return;
-    }
-    const target=filteredChoices[0];
-    if(!target){setFailure("未找到匹配节点");return;}
-    const targetLayout=locateTreeNode(target.record,tree,treeBranches,limit);
-    setSelectedRoot(targetLayout.root);
-    setExpanded(current=>({...current,...targetLayout.expanded}));
-    setLocating(target.record.id);
+    const target=matchesPage?.data?.items[0];
+    if(target)locateGraphNode(target.record.id);
+    else if(matchesPage?.data)setFailure("未找到匹配节点");
   }
 
   function locateGraphNode(id:string) {
@@ -305,12 +282,19 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
 
   function chooseRoot(id:string) {
     setSelectedRoot(id);setFocusedId(null);setEdgeId(null);setLocating(null);setFailure("");
+    if(mode==="tree"){
+      setExpanded(new Map());setZoom("readable");
+      if(!id)setOverviewLevels(1);
+      canvas.current?.scrollTo(0,0);
+    }
   }
 
   function switchMode(next:"tree"|"graph") {
     if(mode===next)return;
     setSearchCursors([null]);
     setMode(next);setFocusedId(null);setEdgeId(null);setLocating(null);setFailure("");
+    setExpanded(new Map());setZoom(next==="tree"?"readable":1);
+    canvas.current?.scrollTo(0,0);
   }
 
   function returnToRoot() {
@@ -366,21 +350,25 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
         <button type="button" aria-pressed={mode==="graph"} onClick={()=>switchMode("graph")}>科研关系图谱</button>
       </div>
     </header>
+    <div className="map-navigation">
+      {mode==="tree"?<MapBreadcrumbs root={root} records={treeRecords} home="工作区总览" onNavigate={chooseRoot}/>:
+        <div className="map-graph-center"><span className="muted">中心节点</span> {rootRecord?mapNodeTitle(rootRecord):"—"}</div>}
+      <Button icon={Search} disabled={!tree.length} onClick={()=>setPickingNode(true)}>{mode==="tree"?"浏览或搜索节点":"选择中心节点"}</Button>
+    </div>
+    {pickingNode&&<MapNodePicker tree={tree} branches={treeBranches} records={treeRecords} paths={paths} root={chosenRoot?.id??""}
+      onClose={()=>setPickingNode(false)} onChoose={id=>{chooseRoot(id);setPickingNode(false);}}/>}
     <div className="evaluation-controls">
-      <form className="toolbar" onSubmit={event=>{event.preventDefault();locate();}}>
-        <Search size={17}/><input value={query} placeholder={mode==="graph"?"查找文献、资源或科研对象":"查找节点或分类路径"} aria-label="查找图中节点" onChange={event=>{
-          setQuery(event.target.value);setChoicePage(0);setSearchCursors([null]);setFailure("");
+      {mode==="graph"&&<form className="toolbar" onSubmit={event=>{event.preventDefault();locate();}}>
+        <Search size={17}/><input value={query} placeholder="查找文献、资源或科研对象" aria-label="查找图中节点" onChange={event=>{
+          setQuery(event.target.value);setSearchCursors([null]);setFailure("");
         }}/>
         <Button type="submit" disabled={!query.trim()}>定位</Button>
-      </form>
-      <label className="toolbar-label">{mode==="tree"?"范围":"中心节点"}<select className="path-select" value={root} onChange={event=>chooseRoot(event.target.value)}>
-        {mode==="tree"&&<option value="">整个工作区</option>}
-        {root&&!filteredChoices.some(({record})=>record.id===root)&&<option value={root}>{rootRecord?(paths.get(root)??mapNodeTitle(rootRecord)):root}</option>}
-        {filteredChoices.map(({record})=><option key={record.id} value={record.id}>{paths.get(record.id)??label(record)}</option>)}
-      </select></label>
-      <div><span className="muted" role="status">匹配 {choiceMatches.length.toLocaleString()} 个分类树节点</span>
-        <Pagination page={choiceIndex} pages={choicePages} label="地图范围分页" onChange={setChoicePage}/></div>
-      {mode==="tree" ? <label className="toolbar-label">层级<select value={levels} onChange={event=>{setLevels(Number(event.target.value));setExpanded({});}}>
+      </form>}
+      {mode==="tree" ? <label className="toolbar-label">展开层级<select value={depthLimit} onChange={event=>{
+        const depth=Number(event.target.value);
+        if(root)setLevels(depth);else setOverviewLevels(depth);
+        setExpanded(new Map());
+      }}>
         {LEVELS.map(depth=><option key={depth}>{depth}</option>)}
       </select></label> : <>
         <label className="toolbar-label">跳数<select value={hops} onChange={event=>setHops(Number(event.target.value))}>
@@ -403,16 +391,20 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
         onChange={event=>{setDirection(event.target.value==="vertical"?"vertical":"horizontal");canvas.current?.scrollTo(0,0);}}>
         <option value="horizontal">横向</option><option value="vertical">纵向</option></select></label>
       <label className="check-field"><input type="checkbox" checked={includeArchived} onChange={event=>{
-        setIncludeArchived(event.target.checked);setChoicePage(0);setSearchCursors([null]);setLocating(null);setFailure("");
+        setIncludeArchived(event.target.checked);setSearchCursors([null]);setLocating(null);setFailure("");
       }}/>包含归档</label>
-      <Button icon={ZoomOut} aria-label="缩小" onClick={()=>setScale(current=>Math.max(.01,current/1.2))}/>
-      <Button icon={ZoomIn} aria-label="放大" onClick={()=>setScale(current=>Math.min(2,current*1.2))}/>
-      <Button icon={Maximize2} aria-label="适应画布" onClick={()=>{
-        if(canvas.current&&layout.width>0&&layout.height>0)setScale(Math.min(1,
-          Math.max(.01,Math.min((canvas.current.clientWidth-36)/layout.width,(canvas.current.clientHeight-36)/layout.height))));
+      <div className="map-zoom" role="group" aria-label="画布缩放">
+        <Button icon={ZoomOut} aria-label="缩小" onClick={()=>setZoom(scale/1.2)} disabled={!view.nodes.length||scale<=.001}/>
+        <Button aria-label="实际大小" title="恢复实际大小" onClick={()=>setZoom(1)} disabled={!view.nodes.length}>
+          {scale<.01?"<1%":`${Math.round(scale*100)}%`}
+        </Button>
+        <Button icon={ZoomIn} aria-label="放大" onClick={()=>setZoom(Math.min(2,scale*1.2))} disabled={!view.nodes.length||scale>=2}/>
+      </div>
+      <Button icon={Maximize2} disabled={!view.nodes.length} onClick={()=>{
+        setZoom("fit");
         canvas.current?.scrollTo(0,0);
-      }}/>
-      <Button icon={LocateFixed} aria-label="回到根节点" onClick={returnToRoot}/>
+      }}>适应画布</Button>
+      <Button icon={LocateFixed} aria-label="定位中心节点" title="定位中心节点" disabled={!view.nodes.length} onClick={returnToRoot}/>
       {!!positions.size&&<Button onClick={()=>setManualPositions(previous=>{
         const next=new Map(previous);next.delete(layoutKey);return next;
       })}>重置节点位置</Button>}
@@ -458,8 +450,12 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
     </div>}
     {failure&&<p className="form-error" role="alert">{failure}</p>}
     {notice&&<p className="quiet-note" role="status">{notice}</p>}
+    {view.nodes.length>0&&<p className="map-node-count muted" role="status">
+      显示 {view.nodes.filter(({record})=>record.kind!=="workspace").length.toLocaleString()} 个节点
+      {view.hidden>0&&` · ${view.hidden.toLocaleString()} 个${mode==="graph"?"或更多":""}节点因上限未显示。${mode==="tree"?"可浏览或搜索节点，单独查看分支。":""}`}
+    </p>}
     <div className={"map-workspace"+(activeEdge||currentFocus?" with-inspector":"")}>
-    {view.nodes.length ? <div ref={canvas} className="map-canvas research-canvas" aria-label="科研地图画布"
+    {view.nodes.length ? <div ref={canvas} className="map-canvas research-canvas" tabIndex={0} aria-label="科研地图画布"
       onPointerDown={event=>{
         if(event.button!==0||!(event.target instanceof Element)||event.target.closest("button,[data-map-edge]"))return;
         event.currentTarget.setPointerCapture(event.pointerId);dragging.current=event.pointerId;
@@ -489,8 +485,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
           const Icon=record.kind==="keyword"?Hash:record.kind==="reference"?BookOpen:record.kind==="attachment"?Paperclip:
             record.kind==="topic"||record.kind==="section"?FileText:isMapItem(record)&&record.fields.role==="direction"?Target:Folder;
           const canExpand=mode==="tree"&&Boolean(treeBranches.get(record.id)?.length);
-          const depthInTree=root?depth:depth-1;
-          const isExpanded=canExpand&&(expanded[record.id]??depthInTree<levels);
+          const isExpanded=canExpand&&treeNodeExpanded(depth,depthLimit,expanded.get(record.id));
           const tags=nodeLabels.get(record.id)??[];
           const title=mapNodeTitle(record);
           return <div key={record.id} className={"map-node-positioned"+(neighbors&&!neighbors.has(record.id)?" map-dim":"")}
@@ -506,7 +501,7 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
               <Icon size={15}/><span className="map-node-text"><span>{title}</span>{tags.length>0&&<small>{tags.join(" · ")}</small>}</span>
             </button>
             {canExpand&&<button type="button" className="map-expand" aria-expanded={isExpanded}
-              aria-label={(isExpanded?"折叠 ":"展开 ")+title} onClick={()=>setExpanded(current=>({...current,[record.id]:!isExpanded}))}>
+              aria-label={(isExpanded?"折叠 ":"展开 ")+title} onClick={()=>setExpanded(current=>new Map(current).set(record.id,!isExpanded))}>
               {isExpanded?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>}
           </div>;
         })}
@@ -518,6 +513,8 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
       <div className="section-title"><div><h2>{mapNodeTitle(currentFocus)}</h2>
         <p className="muted">{mapNodeType(currentFocus)}{isMapItem(currentFocus)&&currentFocus.archived_at?" · 已归档":""}</p></div>
         <div className="page-actions">
+          {mode==="tree"&&isMapItem(currentFocus)&&currentFocus.id!==root&&
+            <Button icon={LocateFixed} variant="primary" onClick={()=>chooseRoot(currentFocus.id)}>设为中心</Button>}
           {isMapItem(currentFocus)&&<Button onClick={()=>openRecord(currentFocus)}>打开详情</Button>}
           {mode==="graph"&&isMapItem(currentFocus)&&currentFocus.id!==root&&
             <Button onClick={()=>{chooseRoot(currentFocus.id);setLocating(currentFocus.id);}}>设为中心</Button>}
@@ -532,8 +529,74 @@ export function ResearchMap({token,workspaceId,workspaceName,epoch,initialRoot,i
       })}</div>}
     </section>}
     </div>
-    {view.hidden>0&&<p className="muted">达到节点上限，至少 {view.hidden} 个节点未显示。</p>}
   </main>;
+}
+
+function normalizeMapText(value:string) {
+  return value.trim().normalize("NFKC").toLocaleLowerCase();
+}
+
+function MapBreadcrumbs({root,records,home,onNavigate}:{
+  root:string;records:ReadonlyMap<string,Item>;home:string;onNavigate:(id:string)=>void;
+}) {
+  const chain:Item[]=[];
+  const visited=new Set<string>();
+  let current=records.get(root);
+  while(current&&!visited.has(current.id)){
+    chain.push(current);visited.add(current.id);
+    current=records.get(current.scope_id??"");
+  }
+  return <nav className="map-breadcrumbs" aria-label="地图分类路径">
+    <Button aria-current={root?undefined:"location"} onClick={()=>onNavigate("")}>{home}</Button>
+    {chain.reverse().map(record=><span key={record.id} className="map-crumb">
+      <ChevronRight aria-hidden="true" size={14}/>
+      {record.id===root?<strong aria-current="location">{label(record)}</strong>:
+        <Button variant="ghost" onClick={()=>onNavigate(record.id)}>{label(record)}</Button>}
+    </span>)}
+  </nav>;
+}
+
+function MapNodePicker({tree,branches,records,paths,root,onChoose,onClose}:{
+  tree:TreeEntry[];branches:ReadonlyMap<string|null,TreeEntry[]>;records:ReadonlyMap<string,Item>;
+  paths:ReadonlyMap<string,string>;root:string;onChoose:(id:string)=>void;onClose:()=>void;
+}) {
+  const [branch,setBranch]=useState(root);
+  const [query,setQuery]=useState("");
+  const [page,setPage]=useState(0);
+  const term=normalizeMapText(query);
+  const matches=useMemo(()=>term
+    ?tree.filter(({record})=>normalizeMapText(paths.get(record.id)??label(record)).includes(term))
+    :branches.get(branch||null)??[],[term,tree,paths,branches,branch]);
+  const pages=Math.ceil(matches.length/NODE_PAGE_SIZE);
+  const index=Math.min(page,Math.max(0,pages-1));
+  const list=useRef<HTMLDivElement>(null);
+  function browse(id:string) {
+    setBranch(id);setQuery("");setPage(0);list.current?.scrollTo(0,0);
+  }
+  return <Modal title="选择地图节点" onClose={onClose} wide>
+    <label>在工作区搜索<input type="search" autoFocus value={query} placeholder="节点名称或完整分类路径" onChange={event=>{
+      setQuery(event.target.value);setPage(0);list.current?.scrollTo(0,0);
+    }}/></label>
+    <MapBreadcrumbs root={branch} records={records} home="顶层分类" onNavigate={browse}/>
+    <p className="muted map-node-count" role="status">{term?`匹配 ${matches.length.toLocaleString()} 个节点`:
+      branch?`${matches.length.toLocaleString()} 个直接下级`:`${matches.length.toLocaleString()} 个顶层节点`}</p>
+    <div className="map-picker-list" ref={list}>
+      {matches.slice(index*NODE_PAGE_SIZE,(index+1)*NODE_PAGE_SIZE).map(({record})=>{
+        const name=label(record);
+        const Icon=record.kind==="topic"?FileText:record.fields.role==="direction"?Target:Folder;
+        return <div className="map-picker-row" key={record.id}>
+          <button type="button" className="recent-row" onClick={()=>onChoose(record.id)}>
+            <Icon aria-hidden="true" size={16}/><span><strong>{name}</strong>
+              <small>{term?paths.get(record.id)??mapNodeType(record):mapNodeType(record)}</small></span>
+          </button>
+          {!!branches.get(record.id)?.length&&<Button icon={ChevronRight} variant="ghost"
+            aria-label={`浏览 ${name} 的下级`} title="浏览下级" onClick={()=>browse(record.id)}/>}
+        </div>;
+      })}
+      {!matches.length&&<p className="muted">{term?"没有匹配的节点。":"这里没有下级节点。"}</p>}
+    </div>
+    <Pagination label="地图节点分页" page={index} pages={pages} onChange={next=>{setPage(next);list.current?.scrollTo(0,0);}}/>
+  </Modal>;
 }
 
 function edgeLabel(edge:GraphEdge) {
